@@ -1153,6 +1153,34 @@ func LeaseBriefItems(vaultDir, callerConvID string, ttl time.Duration, now time.
 	return rawTok, expStr, leased, nil
 }
 
+// HasActiveBriefLease reports whether callerConvID currently holds an unexpired Morning Brief lease.
+func HasActiveBriefLease(vaultDir, callerConvID string, now time.Time) bool {
+	callerConvID = strings.TrimSpace(callerConvID)
+	if strings.TrimSpace(vaultDir) == "" || callerConvID == "" {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	found := false
+	_ = WithOutboxLock(vaultDir, func() error {
+		items, err := LoadAllUnlocked(vaultDir)
+		if err != nil {
+			return nil
+		}
+		for _, it := range items {
+			if it.Tier == TierBriefRollup && it.Status == StatusPending &&
+				hasActiveBriefLease(it, now) &&
+				strings.EqualFold(strings.TrimSpace(it.BriefLeaseConvID), callerConvID) {
+				found = true
+				return nil
+			}
+		}
+		return nil
+	})
+	return found
+}
+
 // CommitBriefLease atomically marks all items matching rawLeaseToken (and callerConvID when non-empty)
 // as delivered and appends fenced entries to reported.jsonl.
 func CommitBriefLease(vaultDir, rawLeaseToken, callerConvID string, now time.Time) ([]OutboxItem, error) {

@@ -15,8 +15,21 @@
       "path": "",
       "auto_install_plugin": false,
       "verbs": {
-        "freebusy": ["freebusy", "--start={{start}}", "--end={{end}}", "--json"],
-        "events": ["list", "--start={{start}}", "--end={{end}}", "--json"]
+        "freebusy": ["readonly", "freebusy", "--start={{start}}", "--end={{end}}", "--json"],
+        "events": ["readonly", "events", "--start={{start}}", "--end={{end}}", "--json"]
+      },
+      "output": {
+        "events": {
+          "jsonmap": {
+            "item_id": "/id",
+            "thread_key": "/id",
+            "subject_or_room": "/summary",
+            "sender": "/organizer/email",
+            "timestamp": "/start/dateTime",
+            "permalink": "/htmlLink",
+            "body": "/description"
+          }
+        }
       }
     }
   },

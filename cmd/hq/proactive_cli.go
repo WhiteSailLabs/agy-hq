@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,7 @@ func runOutboxCLI(vaultDir string, args []string) {
 		skill := fs.String("skill", "", "Originating skill name")
 		title := fs.String("title", "", "Concise item title")
 		summary := fs.String("summary", "", "Detailed summary or rationale")
+		summaryStdin := fs.Bool("summary-stdin", false, "Read detailed summary from stdin (avoids shell quoting of $, quotes, or newlines)")
 		slug := fs.String("slug", "", "Optional suggested task/topic slug")
 		connectorFlag := fs.String("connector", "", "Optional originating connector ID")
 		accountFlag := fs.String("account", "", "Optional originating account alias")
@@ -53,8 +55,20 @@ func runOutboxCLI(vaultDir string, args []string) {
 		critical := fs.Bool("critical", false, "Critical breach override (bypasses quiet-hours hold)")
 		asJSON := fs.Bool("json", false, "Output JSON")
 		_ = fs.Parse(rest)
+		if *summaryStdin {
+			b, rErr := io.ReadAll(io.LimitReader(os.Stdin, 64*1024))
+			if rErr != nil {
+				fmt.Fprintf(os.Stderr, "hq outbox add: read --summary-stdin failed: %v\n", rErr)
+				os.Exit(1)
+			}
+			if !utf8.Valid(b) {
+				fmt.Fprintln(os.Stderr, "hq outbox add: --summary-stdin must be valid UTF-8")
+				os.Exit(1)
+			}
+			*summary = strings.TrimSpace(string(b))
+		}
 		if strings.TrimSpace(*title) == "" {
-			fmt.Fprintln(os.Stderr, "usage: hq outbox add --title=\"...\" [--tier=brief_rollup|ideas_feed|interrupt|silent_ledger] [--scope=...] [--skill=...] [--summary=\"...\"] [--incident-key=...] [--decisions-json='[...]'] [--critical]")
+			fmt.Fprintln(os.Stderr, "usage: hq outbox add --title=\"...\" [--tier=brief_rollup|ideas_feed|interrupt|silent_ledger] [--scope=...] [--skill=...] [--summary=\"...\" | --summary-stdin] [--incident-key=...] [--decisions-json='[...]'] [--critical]")
 			os.Exit(1)
 		}
 		var decisions []outbox.DecisionOption

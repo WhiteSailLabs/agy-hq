@@ -385,6 +385,54 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 				}
 			}
 		}
+		// D2b: overdue active goal escalation (progressive buckets: 1d, 3d, 7d, 14d, 30d)
+		if g.TargetDate != "" {
+			if targetEnd, ok := kernel.ParseFlexibleEndTime(g.TargetDate, g.Timezone); ok && now.After(targetEnd) {
+				windowStillActive := false
+				if g.WindowEndAt != "" {
+					if winEnd, wOK := kernel.ParseFlexibleEndTime(g.WindowEndAt, g.Timezone); wOK && !now.After(winEnd) {
+						windowStillActive = true
+					}
+				}
+				if !windowStillActive {
+					daysOverdue := int(now.Sub(targetEnd).Hours()/24) + 1
+					if daysOverdue < 1 {
+						daysOverdue = 1
+					}
+					bucket := overdueGoalBucket(daysOverdue)
+					dk := fmt.Sprintf("d2:overdue:%s:%s", g.Slug, bucket)
+					if alreadyFired(dk) {
+						rep.SkippedCount++
+					} else {
+						openMilestones := 0
+						for _, m := range g.Milestones {
+							if !m.Done {
+								openMilestones++
+							}
+						}
+						summary := fmt.Sprintf("Goal %q is %d day(s) past target (%s). Open milestones: %d; checklist: %d/%d confirmed (%d open). Complete, update target, or park.",
+							g.Title, daysOverdue, g.TargetDate, openMilestones, prog.Confirmed, prog.Active, prog.Open)
+						candidates = append(candidates, candidateEmission{
+							detector: "D2:goal_overdue",
+							dedupKey: dk,
+							item: outbox.OutboxItem{
+								SourceSkill:   "pulse",
+								Scope:         g.Scope,
+								Tier:          outbox.TierInterrupt,
+								IncidentKey:   "pulse:overdue:" + g.Slug,
+								Title:         fmt.Sprintf("Overdue Goal (%dd): %s", daysOverdue, g.Title),
+								Summary:       summary,
+								SuggestedSlug: g.Slug,
+								Decisions: []outbox.DecisionOption{
+									{ID: "handled", Label: "Already Handled — Dismiss", Kind: outbox.ActionDismissHandled, Recommended: true},
+									{ID: "park", Label: "Park 7d", Kind: outbox.ActionParkUntil, GoalSlug: g.Slug, ParkHorizon: "168h"},
+								},
+							},
+						})
+					}
+				}
+			}
+		}
 		// Checklist CutoffAt - cutoff_lead
 		for _, item := range g.Checklist {
 			if item.Status != kernel.ChecklistOpen || item.CutoffAt == "" {
@@ -908,4 +956,19 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		}
 	}
 	return rep, nil
+}
+
+func overdueGoalBucket(days int) string {
+	switch {
+	case days >= 30:
+		return "30d"
+	case days >= 14:
+		return "14d"
+	case days >= 7:
+		return "7d"
+	case days >= 3:
+		return "3d"
+	default:
+		return "1d"
+	}
 }

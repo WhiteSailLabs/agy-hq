@@ -224,7 +224,10 @@ func classifyFailureAndSubstrate(cat FrictionCategory, skillOrPkg, cmdLine, errE
 		return "process", "ring3_memory"
 	default: // FrictionErrorRecovery
 		if strings.HasPrefix(skillOrPkg, "internal/") {
-			return "process", "ring1_cli_triage"
+			if strings.TrimSpace(cmdLine) != "" {
+				return "process", "ring1_cli_triage"
+			}
+			return "process", "ring3_memory"
 		}
 		if isOwnedHQCommand(cmdLine) {
 			if strings.Contains(lowerErr, "panic:") || strings.Contains(lowerErr, "runtime error") || !namedSkill {
@@ -1010,9 +1013,25 @@ func mineTranscript(
 	tainted := initialTainted || transcriptTainted
 
 	transientCount := 0
+	var turnFiles []string
+	seenTurnFile := make(map[string]bool)
 	for _, s := range steps {
 		if s.Transient {
 			transientCount++
+		}
+		if s.TargetPath != "" && (s.ToolName == "write_file" || s.ToolName == "edit_file") {
+			if !seenTurnFile[s.TargetPath] {
+				seenTurnFile[s.TargetPath] = true
+				turnFiles = append(turnFiles, s.TargetPath)
+			}
+		}
+		for _, tc := range s.ToolCalls {
+			if tc.TargetPath != "" && (tc.Name == "write_file" || tc.Name == "edit_file") {
+				if !seenTurnFile[tc.TargetPath] {
+					seenTurnFile[tc.TargetPath] = true
+					turnFiles = append(turnFiles, tc.TargetPath)
+				}
+			}
 		}
 	}
 
@@ -1022,7 +1041,7 @@ func mineTranscript(
 			if tool == "" {
 				tool = "run_command"
 			}
-			skill := inferSkillForStep(s.CmdLine, s.Content, je.FilesModified, defaultSkill, vaultSkills)
+			skill := inferSkillForStep(tool, s.CmdLine, s.TargetPath, s.Content, turnFiles, defaultSkill, vaultSkills)
 			excerpt := transcript.FirstLineExcerpt(s.Content, 180)
 			fp := computeFingerprint(FrictionPreTool, skill, tool, s.CmdLine)
 			observedFPs[fp] = true
@@ -1078,7 +1097,7 @@ func mineTranscript(
 		if tool == "" {
 			tool = "run_command"
 		}
-		skill := inferSkillForStep(s.CmdLine, s.Content, je.FilesModified, defaultSkill, vaultSkills)
+		skill := inferSkillForStep(tool, s.CmdLine, s.TargetPath, s.Content, turnFiles, defaultSkill, vaultSkills)
 		fault := attributeFaultLayer(parentConv, je.ModelName, i, wasted, excerpt)
 		sig := s.CmdLine
 		if sig == "" {
@@ -1107,8 +1126,9 @@ func mineTranscript(
 }
 
 // inferSkillForStep attributes the failing step to its own command/file target FIRST (RFC-0029 D10),
-// preventing unrelated keywords in Front Desk summaries from hijacking core CLI or shell failures.
-func inferSkillForStep(cmdLine, content string, filesModified []string, defaultSkill string, vaultSkills []string) string {
+// preventing unrelated keywords in Front Desk summaries or cumulative conversation edits from
+// hijacking core CLI or built-in file-tool failures.
+func inferSkillForStep(toolName, cmdLine, targetPath, content string, turnFiles []string, defaultSkill string, vaultSkills []string) string {
 	stepSkill := inferSkillOrPkg(cmdLine+" "+content, nil, vaultSkills)
 	if stepSkill != "" && stepSkill != "general" {
 		return stepSkill
@@ -1116,11 +1136,21 @@ func inferSkillForStep(cmdLine, content string, filesModified []string, defaultS
 	if isOwnedHQCommand(cmdLine) {
 		return "general"
 	}
-	fileSkill := inferSkillOrPkg("", filesModified, vaultSkills)
-	if fileSkill != "" && fileSkill != "general" {
-		return fileSkill
+	if strings.TrimSpace(targetPath) != "" {
+		if tpSkill := inferSkillOrPkg("", []string{targetPath}, vaultSkills); tpSkill != "" && tpSkill != "general" {
+			return tpSkill
+		}
 	}
-	if defaultSkill != "" {
+	// Built-in file-viewer/editor misses with no shell command should not be blamed on
+	// `internal/hooks` or `internal/kernel` purely from sibling files edited in the turn.
+	isFileTool := toolName == "read_file" || toolName == "edit_file" || toolName == "write_file" || toolName == "view_file"
+	if !isFileTool && len(turnFiles) > 0 {
+		fileSkill := inferSkillOrPkg("", turnFiles, vaultSkills)
+		if fileSkill != "" && fileSkill != "general" {
+			return fileSkill
+		}
+	}
+	if defaultSkill != "" && (!isFileTool || !strings.HasPrefix(defaultSkill, "internal/")) {
 		return defaultSkill
 	}
 	return "general"

@@ -609,6 +609,13 @@ func RunWithObs(vaultDir string, precomputedObs *obs.DashboardSummary) []CheckRe
 			Detail: dItem.Detail,
 		})
 	}
+	for _, cItem := range connector.CheckConnectorContracts(vaultDir) {
+		results = append(results, CheckResult{
+			Name:   "Connector Contract (" + cItem.Name + ")",
+			Status: cItem.Status,
+			Detail: cItem.Detail,
+		})
+	}
 
 	// 17. Check Channel Watcher Health (`hq watch status`)
 	if wRep, wErr := watcher.InspectStatus(context.Background(), vaultDir, "", "", time.Now()); wErr == nil && len(wRep.Accounts) > 0 {

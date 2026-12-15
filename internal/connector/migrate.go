@@ -245,6 +245,49 @@ func CheckDrift(vaultDir string) []ConnectorDoctorItem {
 	return items
 }
 
+// CheckConnectorContracts validates installed/embedded connector manifests against known CLI verb
+// contracts (e.g., catching legacy top-level `gcalendar list` or un-namespaced `freebusy` verbs
+// that fail against `gcalendar readonly events|freebusy`).
+func CheckConnectorContracts(vaultDir string) []ConnectorDoctorItem {
+	conns, err := ListConnectors(vaultDir)
+	if err != nil {
+		return []ConnectorDoctorItem{{Name: "connector.contracts", Status: "FAIL", Detail: err.Error()}}
+	}
+	var items []ConnectorDoctorItem
+	for _, rc := range conns {
+		if !rc.Instance.IsEnabled() || rc.Manifest.Transport.CLI == nil {
+			continue
+		}
+		if rc.ID == "gcalendar" {
+			var issues []string
+			if evVerb, ok := rc.Manifest.Transport.CLI.Verbs["events"]; ok && len(evVerb) > 0 {
+				if evVerb[0] == "list" || (evVerb[0] == "events" && (len(evVerb) == 1 || evVerb[0] != "readonly")) {
+					issues = append(issues, fmt.Sprintf("events verb %q uses legacy/unknown CLI syntax (expected [\"readonly\",\"events\",...])", strings.Join(evVerb, " ")))
+				}
+			}
+			if fbVerb, ok := rc.Manifest.Transport.CLI.Verbs["freebusy"]; ok && len(fbVerb) > 0 {
+				if fbVerb[0] == "freebusy" {
+					issues = append(issues, fmt.Sprintf("freebusy verb %q uses deprecated top-level syntax (expected [\"readonly\",\"freebusy\",...])", strings.Join(fbVerb, " ")))
+				}
+			}
+			if len(issues) > 0 {
+				items = append(items, ConnectorDoctorItem{
+					Name:   "connector.contract:" + rc.ID,
+					Status: "WARN",
+					Detail: strings.Join(issues, "; "),
+				})
+			} else {
+				items = append(items, ConnectorDoctorItem{
+					Name:   "connector.contract:" + rc.ID,
+					Status: "PASS",
+					Detail: "CLI verbs match gcalendar readonly contract",
+				})
+			}
+		}
+	}
+	return items
+}
+
 // DoctorConnectors validates connector manifests, trust pins, CLI availability, and account drift.
 func DoctorConnectors(vaultDir, filterID string) []ConnectorDoctorItem {
 	filterID = strings.TrimSpace(filterID)

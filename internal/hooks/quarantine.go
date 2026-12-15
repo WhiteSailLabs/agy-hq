@@ -210,16 +210,25 @@ func strictArgv(cmdLine string) ([]string, error) {
 			if ch == '\n' || ch == '\r' || ch == 0 {
 				return nil, fmt.Errorf("control characters forbidden in strict argv")
 			}
-			// Forbid $ and ` inside double quotes (command/parameter expansion)
-			if ch == '$' || ch == '`' {
+			// Forbid backticks and shell variable/command expansion inside double quotes while
+			// permitting literal currency/prose `$` (e.g. `"$25"`, `"$1,234.56"`, `"$ "`) since
+			// strictArgv callers canonicalize approved argv through POSIX single-quoting.
+			if ch == '`' {
 				return nil, fmt.Errorf("shell expansion %q forbidden inside double quotes", ch)
+			}
+			if ch == '$' {
+				if isUnsafeDoubleQuoteDollar(s, i) {
+					return nil, fmt.Errorf("shell expansion %q forbidden inside double quotes", ch)
+				}
+				cur.WriteByte(ch)
+				continue
 			}
 			if ch == '\\' {
 				if i+1 >= len(s) {
 					return nil, fmt.Errorf("trailing backslash in double quotes")
 				}
 				next := s[i+1]
-				if next == '"' || next == '\\' {
+				if next == '"' || next == '\\' || next == '$' {
 					cur.WriteByte(next)
 					i++
 					continue
@@ -264,6 +273,25 @@ func strictArgv(cmdLine string) ([]string, error) {
 		return nil, fmt.Errorf("empty argv")
 	}
 	return argv, nil
+}
+
+// isUnsafeDoubleQuoteDollar returns true when `$` at s[idx] inside double quotes could initiate
+// shell command/parameter/special-var expansion (e.g. `$(...)`, `${...}`, `$VAR`, `$$`, `$?`, `$!`,
+// `$*`, `$@`, `$#`, `$-`). Literal currency/prose `$` (e.g. `"$25"`, `"$1,234.56"`, `"$ "`, `"$"`)
+// is allowed because approved strictArgv invocations are always rewritten with POSIX single quotes.
+func isUnsafeDoubleQuoteDollar(s string, idx int) bool {
+	if idx+1 >= len(s) {
+		return false
+	}
+	next := s[idx+1]
+	switch {
+	case next == '(' || next == '{' || next == '$' || next == '?' || next == '!' || next == '*' || next == '@' || next == '#' || next == '-':
+		return true
+	case (next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z') || next == '_':
+		return true
+	default:
+		return false
+	}
 }
 
 // shellQuoteSingle wraps s in POSIX single quotes (`'...'`), escaping embedded single quotes safely.

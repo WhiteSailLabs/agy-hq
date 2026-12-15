@@ -993,3 +993,58 @@ func TestRefreshableOAuthTokenEdgeCases(t *testing.T) {
 	_, err = RefreshableOAuthToken(pDoRefresh)
 	assertProtocolCode(err, "transient")
 }
+
+func TestEmbeddedGCalendarManifestReadonlyVerbsAndFreeBusyNormalization(t *testing.T) {
+	vaultDir := t.TempDir()
+	conns, err := ListConnectors(vaultDir)
+	if err != nil {
+		t.Fatalf("ListConnectors: %v", err)
+	}
+	var gcal *ResolvedConnector
+	for i := range conns {
+		if conns[i].ID == "gcalendar" {
+			gcal = &conns[i]
+			break
+		}
+	}
+	if gcal == nil || gcal.Manifest.Transport.CLI == nil {
+		t.Fatalf("expected embedded gcalendar CLI connector")
+	}
+	evVerb := gcal.Manifest.Transport.CLI.Verbs["events"]
+	if len(evVerb) < 2 || evVerb[0] != "readonly" || evVerb[1] != "events" {
+		t.Fatalf("expected gcalendar events verb to start with [readonly events], got %v", evVerb)
+	}
+	fbVerb := gcal.Manifest.Transport.CLI.Verbs["freebusy"]
+	if len(fbVerb) < 2 || fbVerb[0] != "readonly" || fbVerb[1] != "freebusy" {
+		t.Fatalf("expected gcalendar freebusy verb to start with [readonly freebusy], got %v", fbVerb)
+	}
+
+	// Verify real Google Calendar CLI `readonly freebusy --json` shape normalizes cleanly
+	rawFB := map[string]interface{}{
+		"kind":    "calendar#freeBusy",
+		"timeMin": "2026-12-15T05:00:00Z",
+		"timeMax": "2026-12-15T17:00:00Z",
+		"calendars": map[string]interface{}{
+			"primary": map[string]interface{}{
+				"busy": []interface{}{
+					map[string]interface{}{
+						"start": "2026-12-15T09:00:00Z",
+						"end":   "2026-12-15T10:00:00Z",
+						"title": "MUST_NOT_LEAK",
+					},
+				},
+			},
+		},
+	}
+	norm := normalizeGCalFreeBusyQueryData(rawFB, nil)
+	if norm["start"] != "2026-12-15T05:00:00Z" || norm["end"] != "2026-12-15T17:00:00Z" {
+		t.Fatalf("unexpected start/end normalization: %+v", norm)
+	}
+	busy, ok := norm["busy"].([]map[string]interface{})
+	if !ok || len(busy) != 1 || busy[0]["start"] != "2026-12-15T09:00:00Z" || busy[0]["end"] != "2026-12-15T10:00:00Z" {
+		t.Fatalf("unexpected normalized busy slots: %+v", norm["busy"])
+	}
+	if _, leaked := busy[0]["title"]; leaked {
+		t.Fatalf("expected title field to be stripped from freebusy projection: %+v", busy[0])
+	}
+}

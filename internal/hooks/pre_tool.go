@@ -16,6 +16,9 @@ import (
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/obs"
+	"github.com/zjshen14/agy-hq/internal/obs/metrics"
+	"github.com/zjshen14/agy-hq/internal/outbox"
+	"github.com/zjshen14/agy-hq/internal/routing"
 	"github.com/zjshen14/agy-hq/internal/taint"
 )
 
@@ -462,19 +465,34 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 		model, _ := payload.ToolCall.Args["Model"].(string)
 		prompt, _ := payload.ToolCall.Args["Prompt"].(string)
 
+		effectiveModel := model
+		var overwriteArgs map[string]interface{}
+		if clampedModel, clamped := clampNativeSubagentModel(vaultDir, payload.ConversationID, role, model); clamped {
+			effectiveModel = clampedModel
+			overwriteArgs = make(map[string]interface{}, len(payload.ToolCall.Args)+1)
+			for k, v := range payload.ToolCall.Args {
+				overwriteArgs[k] = v
+			}
+			overwriteArgs["Model"] = clampedModel
+			metrics.Count(vaultDir, "hooks.subagent_tier_clamp", 1, metrics.Attr("target_model", clampedModel))
+		}
+
 		fd, hasFD := kernel.GetFrontDesk(vaultDir)
 		isFrontDesk := hasFD && payload.ConversationID != "" && strings.EqualFold(strings.TrimSpace(fd.ConversationID), strings.TrimSpace(payload.ConversationID))
 
 		if isFrontDesk {
-			_ = kernel.RecordSubagentSpawn(vaultDir, role, model, prompt)
-			_, _ = kernel.QueuePendingSubagentWithParent(vaultDir, payload.ConversationID, role, model, prompt)
+			_ = kernel.RecordSubagentSpawn(vaultDir, role, effectiveModel, prompt)
+			_, _ = kernel.QueuePendingSubagentWithParent(vaultDir, payload.ConversationID, role, effectiveModel, prompt)
 			if mutatedConsole != nil {
 				*mutatedConsole = true
 			}
 		} else {
 			// Descendant subagent spawned by a subagent or secondary task conversation:
 			// do NOT increment daily spawn quota and do NOT queue as a Layer-1 task.
-			_, _ = kernel.QueuePendingNestedSubagent(vaultDir, payload.ConversationID, role, model, prompt)
+			_, _ = kernel.QueuePendingNestedSubagent(vaultDir, payload.ConversationID, role, effectiveModel, prompt)
+		}
+		if overwriteArgs != nil {
+			return writePreToolAllowOverwrite(w, overwriteArgs)
 		}
 		return writePreToolAllow(w)
 	}
@@ -631,6 +649,9 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 		}
 		if hqVerb == "approve" && (ctx.isSubagent() || isUnattended || isTaintedForTamper) {
 			return true, writePreToolDeny(w, "Blocked by agy-hq Human-Presence Approval policy: subagents, autonomous [Auto] runs, and quarantined sessions may never execute `hq approve`.")
+		}
+		if !isTaintedForTamper && isBriefQuarantinedReadArgv(strictParsedArgv) && outbox.HasActiveBriefLease(vaultDir, payload.ConversationID, time.Now()) {
+			return true, writePreToolDeny(w, "Blocked by agy-hq Morning Brief taint boundary: this session holds an active brief lease and must stay untainted to write brief-YYYY-MM-DD.md and run `hq brief commit`. Delegate reading unurged_quarantined_ids to an isolated child subagent via invoke_subagent (Role=\"[quick] brief: Quarantined Digest Reader\", Model=\"flash_lite\") that runs `hq watch read` + `hq brief format-quarantined` and returns only the strict JSON digest.")
 		}
 	} else {
 		if reHQClaimDesk.MatchString(cmdLine) && (ctx.isSubagent() || isUnattended || isTaintedForTamper) {
@@ -1039,4 +1060,50 @@ func enforceFrontDeskGuardrails(w io.Writer, vaultDir string, payload ToolCallPa
 	}
 
 	return writePreToolAllow(w)
+}
+
+func isBriefQuarantinedReadArgv(argv []string) bool {
+	if len(argv) < 3 {
+		return false
+	}
+	top := strings.ToLower(strings.TrimSpace(argv[1]))
+	sub := strings.ToLower(strings.TrimSpace(argv[2]))
+	return (top == "watch" && sub == "read") ||
+		(top == "gchat" && sub == "read-quarantined")
+}
+
+// clampNativeSubagentModel prevents deep/heavy/standard parent conversations from accidentally
+// inheriting an expensive model when spawning a `[quick]` or `[routine]` native `invoke_subagent`
+// with `Model` unset or `"inherit"`. It only clamps downward — never upgrades a cheaper parent.
+func clampNativeSubagentModel(vaultDir, parentConvID, role, model string) (string, bool) {
+	mLow := strings.ToLower(strings.TrimSpace(model))
+	if mLow != "" && mLow != "inherit" {
+		return "", false
+	}
+	roleLow := strings.ToLower(strings.TrimSpace(role))
+	wantTier := ""
+	switch {
+	case strings.Contains(roleLow, "[quick]"):
+		wantTier = "quick"
+	case strings.Contains(roleLow, "[routine]"):
+		wantTier = "routine"
+	default:
+		return "", false
+	}
+	parentModel := kernel.ResolveParentConversationModel(vaultDir, parentConvID, "")
+	if strings.TrimSpace(parentModel) == "" {
+		return "", false
+	}
+	parentParsed := routing.ParseModelID(parentModel)
+	switch wantTier {
+	case "quick":
+		if !parentParsed.IsQuickClass() {
+			return "flash_lite", true
+		}
+	case "routine":
+		if parentParsed.IsDeepClass() || parentParsed.Family == "neon" || parentParsed.Family == "orchestrator-neon" || parentParsed.Kind == routing.ModelKindComposite {
+			return "flash", true
+		}
+	}
+	return "", false
 }

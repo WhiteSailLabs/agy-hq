@@ -11,9 +11,11 @@ This file is the **single source of truth** for tracking what is done, what is i
 
 ## 🎯 Up Next (Immediate Action Queue)
 
-1. **[M4.1]** Ship an optional Telegram companion `hq-channel-bridge/v1` extension pack (building on the `internal/channels/` bridge runtime from [RFC-0023](design/0023-front-desk-channel-bridge.md)) with outbound long-polling and signed `bca_`/`bcr_` approval callbacks.
-2. **[M4.2]** Extend `hq memory eval` into a general `hq eval` task replay runner (`pass^3`) to benchmark model and `SKILL.md` performance across synthetic scenarios.
-3. **[M4.3]** Add optional `local/memory/index.sqlite` SQLite FTS5 index (extending [RFC-0024](design/0024-memory-v2-prediction-and-eval.md)'s pure-Go BM25 `hq memory search`) once journals/facts scale to multi-year corpora.
+> Full external competitive landscape, 7-day telemetry audit, and **RAID (Risks, Assumptions, Issues & Dependencies)** register: [Research 32 — Late-2026 Personal Agent Frontier & `v0.5`–`v0.7` Strategic Roadmap](research/32_personal_agent_frontier_and_v05_roadmap_synthesis.md).
+
+1. **`[M4 — v0.5 Flagship]`** **Pocket Front Desk, Stateless Watch Capsules & Always-On Split Continuity:** Ship the official Telegram `hq-channel-bridge/v1` pack (`owner_chat_id` lock, tainted-forward guard, `bca_`/`bcr_` 1-tap SHA-256 buttons), replace stateful watch thread re-wakes (`~65%` of 7d uncached burn) with `<= 8 KB` taint-fenced Watch Capsules (`hq watch checkpoint` + optional 0-token Stage-0 probes + per-wake ceilings), and enable 24/7 laptop-closed continuity via headless `agy -p --sandbox` / `agy --remote-agent` + pull-only cloud-agent dispatch (`RFC-0028` / `PR #36`).
+2. **`[M5 — v0.6]`** **`"Teach-a-Task"` Demonstration-to-Routine Compiler (`hq teach`) & Eval-Gated Discipline:** Compile one interactive workflow demonstration into a `SKILL.md` + stateless capsule schema + optional Stage-0 probe + least-privilege capability manifest, gated by `hq eval pass^3`, paired with in-tree `internal/kernel` decomposition and 30-day CLI subcommand usage telemetry.
+3. **`[M6 — v0.7+]`** **Portfolio Chief-of-Staff, Cross-Stream Anticipation & Ecosystem Surfaces:** Unify `Goals`, `Living Spaces`, `Entities`, `Timers`, and evidence packets into **Portfolio Matters** (`<= 5 KB` resume capsules), detect cross-stream schedule/travel/deadline contradictions & backward away-window ripples under a calibrated attention budget (`PSIVal`-style `hq eval --horizon`), render inline `generative_ui` / `MCP Apps` decision views, and layer opportunistic extensions (bot-free personal-call copilot, `Poppy`/`WebMCP`/scoped-token purchase proposals, SQLite FTS5, and `hq mcp serve`).
 
 ---
 
@@ -85,8 +87,8 @@ This file is the **single source of truth** for tracking what is done, what is i
 ---
 
 ### M3: Production Integrations, Platform Extensibility, Security Lattice & Proactive v3
-*Goal: Scale `agy-hq` with hybrid Google Chat transport, tiered task board management, embedded sidecar console, recursive self-improvement, CI defense-in-depth, global plugin packaging, modular connectors/bridges/workspaces, Memory v2, unified `authz` & scoped delegates, and Muse proactive actions.*
-- **Specs:** [RFC-0008](design/0008-gchat-integration.md)–[RFC-0033](design/0033-nightly-consolidation-hardening.md) (`RFC-0020` superseded by `RFC-0027`)
+*Goal: Scale `agy-hq` with hybrid Google Chat transport, tiered task board management, embedded sidecar console, recursive self-improvement, CI defense-in-depth, global plugin packaging, modular connectors/bridges/workspaces, Memory v2, unified `authz` & scoped delegates, Muse proactive actions, live voice bridge, unified telemetry, and watcher daemon pre-staging.*
+- **Specs:** [RFC-0008](design/0008-gchat-integration.md)–[RFC-0036](design/0036-watcher-daemon-prestaging.md) (`RFC-0020` superseded by `RFC-0027`)
 
 - [x] **M3.1 (Decoupled Google Chat Integration — RFC-0008):**
   - Hybrid transport in `internal/gchat/`: Workspace OAuth REST API v1 + personal `@gmail.com` `--headless=new` Chrome CDP WebSocket transport (`127.0.0.1:9222`) with network jail and isolated profile in `local/private/gchat/chrome-profile`.
@@ -156,13 +158,57 @@ This file is the **single source of truth** for tracking what is done, what is i
   - Unified `routing.ParseModelID`, `hq models [list|pin|unpin]`, streamlined `heavy` coordinator tier, `0`-hook `/swarm` lineage, `--model=inherit`, `80%/95%` `StepDown` + `60%` context watermark guards, and Round-4 codebase compaction across `56` `TestCUJ*` tests (`CUJs 1–54`).
 - [x] **M3.26 (Nightly Consolidation Hardening & `[Auto]` Sandbox/Lease Safety — RFC-0033, `CUJ-56`–`CUJ-59`):**
   - Unattended No-Prompt invariant (`NI-5` denying `BypassSandbox` across all non-interactive profiles) + `strict_hq_only` on `[Auto]` `sleep-consolidate`, pre-spawn fence-before-respawn (`NI-6`, `fail_closed:superseded:*`, recursive child fencing, hard `max_runtime` reaping, CLI-wide fail-closed gate), single-committer `DreamRun` + CAS `hq memory commit` (`planGeneratedAt` cursor), in-process `RegisteredDreamPrestage` Dream Packet + unified bounded `verify-transcript` + `SANDBOX_DEGRADED` telemetry, silent delivery ceiling + nightly health line + `hq triggers` two-layer display, and schema `v13` migration (`61` `TestCUJ*` tests across `CUJs 1–59`).
+- [x] **M3.27 (Gemini Live Voice-Call Bridge — RFC-0034, `CUJ-60`):**
+  - Zero-dep RFC 6455 `internal/ws` + `internal/voice` (`NativeLiveEngine` on `models/gemini-3.8-live` + opt-in `--voice=my-voice` `ReplicatedVoiceEngine`), macOS Continuity `ProcessTap` + `BlackHole 2ch` helper, Twilio Media Streams `<Conference>` transport, and `HQ_APPROVAL_EXEC_*` `voice_call` gate.
+- [x] **M3.28 (Unified Telemetry & Hot-Path Optimization — RFC-0035, `CUJ-61`):**
+  - Pure-stdlib `internal/obs/metrics` unified with transcript tokens & turn latency waterfalls (`hq obs metrics|latency|tokens`), async daemon console sync, parallel/cached `InspectWorktrees`, and persisted FD/obs/journal caches.
+- [x] **M3.29 (Daemon Pre-Staging for Quarantined Watcher Reads — RFC-0036, `CUJ-62`–`CUJ-63`):**
+  - Protected `<vault>/private/watch_stage/{threads,queries}/` (`NI-4`, opaque `gzip+base64` at rest, schema `v14`), synchronous `RegisteredWatchPrestage` + `desktop_piggyback.go` refresh, and offline sandbox `hq watch read` / `hq offer stage` / `hq watch query freebusy`.
+- [x] **M3.30 (Front Desk Native `schedule` Guardrail & `hq timers` Upgrade — `CUJ-64`–`CUJ-65`):**
+  - `PreToolUse` blocks UI-blocking native `schedule` calls on `[HQ] Front Desk`, routing durable follow-ups and recurring watches through `hq timers set` (`WhenIdle` delivery + console rendering across `65` automated CUJs).
 
 ---
 
-### M4: Future Extensions & Evaluation Harness
-*Goal: Measure reliability (`pass^k`) across model/skill changes, support companion messaging channel packs, and scale memory lookup over multi-year journals.*
-- **Specs:** [ADR-0004](decisions/0004-remote-control-first-pluggable-channels.md), [RFC-0023](design/0023-front-desk-channel-bridge.md), [RFC-0024](design/0024-memory-v2-prediction-and-eval.md)
+### `v0.4.x` Reliability & Hygiene Queue (Pre-`v0.5`, No RFC Required)
+*Goal: Close the 6 empirical last-mile seams audited in [Research 32 §5 (`I1`–`I6`)](research/32_personal_agent_frontier_and_v05_roadmap_synthesis.md) before starting `v0.5` feature work.*
 
-- [ ] **M4.1 (Telegram Companion Bridge Pack):** Ship an optional Telegram `hq-channel-bridge/v1` companion pack (extending `internal/channels/`) with outbound HTTPS long-polling + signed `bca_`/`bcr_` callbacks locked to `owner_chat_id`.
-- [ ] **M4.2 (General Task Eval Suite):** Extend `hq memory eval` into an `hq eval` runner to replay representative tasks (`pass^3`) before promoting proposed `SKILL.md` updates.
-- [ ] **M4.3 (SQLite FTS5 Index):** Add optional `local/memory/index.sqlite` FTS5 index (extending BM25 `hq memory search`) rebuilt from `journal/` and `facts.jsonl` once corpora scale to multi-year logs.
+- [x] **H4.1 (`/morning-brief` Two-Phase Taint Split — `I1`):** Decouple Stage-1 `quarantined_reader` digest extraction (`hq brief format-quarantined`) from Stage-2 untainted brief synthesis off `[HQ] Front Desk` so `/morning-brief` workers never self-taint mid-run.
+- [x] **H4.2 (`gcalendar` Manifest & `doctor` Tests — `I2`):** Fix `templates/connectors/gcalendar/connector.json` to invoke `readonly events` / `readonly freebusy` and add connector-contract + `internal/doctor` unit tests.
+- [x] **H4.3 (Model Family Depth & Subagent Tier Clamps — `I3`):** Clamp requested depth within the same model family (`opus` `xhigh` → `claude-opus-5-5-high`) in `internal/kernel/ls_client.go`, and clamp native `invoke_subagent` `[quick]`/`[routine]` roles to `flash_lite`/`flash` in `PreToolUse` when `Model` is unset/`inherit` on a heavier parent.
+- [x] **H4.4 (`strictArgv` Literal-`$` Canonicalization — `I4`):** Permit literal `$<digit|space>` and `\$` while denying `$(`, backticks, `${`, and `$[A-Za-z_]`, rewrite approved argv via POSIX single-quoting (`wrapScrubbedArgvCommand`), and add `--summary-stdin` to `hq outbox add`.
+- [x] **H4.5 (RSI Attribution & Self-Echo Hygiene — `I5`):** Attribute modified files per turn rather than cumulatively in `internal/rsi/miner.go`, and strip quoted `"Blocked by agy-hq"` self-echoes when mining `hq memory verify-transcript` output.
+- [x] **H4.6 (Overdue `Goal` Escalation — `I6`):** Surface active `Goals` that cross `targetDate` deterministically in `hq pulse` and `hq brief collect`.
+
+---
+
+### M4 (`v0.5` Flagship): Pocket Front Desk, Stateless Watch Capsules & Always-On Split Continuity
+*Goal: Break `agy-hq` out of the IDE sidebar into a 24/7 pocket assistant while cutting recurring watch `ColdCacheThrash` (`~65%` of 7d uncached spend) via taint-fenced stateless capsules.*
+- **Specs:** [ADR-0004](decisions/0004-remote-control-first-pluggable-channels.md), [RFC-0023](design/0023-front-desk-channel-bridge.md), [RFC-0026](design/0026-declarative-scoped-delegates.md), [Research 32](research/32_personal_agent_frontier_and_v05_roadmap_synthesis.md) *(Phase-1 `v0.5` RFC required before implementation)*
+
+- [ ] **M4.1 (Telegram Companion Bridge Pack):** Ship an official Telegram `hq-channel-bridge/v1` pack (extending `internal/channels/`) with proactive outbound alerts, natural horizon holds, signed 36-byte `bca_`/`bcr_` 1-tap SHA-256 approval buttons, strict `owner_chat_id` trust, and automatic tainting of forwarded/group/external-link ingress (`R2`).
+- [ ] **M4.2 (Stateless Watch Capsules & `hq watch checkpoint`):** Replace stateful `--session=<convId>` watch re-wakes with stateless ephemeral runs hydrated from schema-validated `<= 8 KB` Watch Capsules (`hq watch checkpoint`, `R1`), paired with optional 0-token Stage-0 probes (`gmail`, `gcalendar`, `xurl`, `gh`, JSON/HTTP), adaptive quiet-tick backoff, per-wake token ceilings (`#43`, `#51`), and sliding-window exit-0 loop detection (`#50`).
+- [ ] **M4.3 (Always-On Split Continuity & Cloud Federation):** Validate and ship 24/7 laptop-closed continuity using headless `agy -p --output-format json --json-schema --sandbox` / `agy --remote-agent` (`A1`) alongside pull-only external cloud-agent interop (`RFC-0028` / `PR #36`), keeping `<vault>/private/` strictly local and queuing workshop-only tasks cleanly when the workstation sleeps.
+
+---
+
+### M5 (`v0.6`): `"Teach-a-Task"` Demonstration Compiler & Eval-Gated Discipline
+*Goal: Compile demonstrated interactive workflows into least-privilege stateless routines and enforce `pass^3` scenario replay before promoting behavioral or routing changes.*
+- **Specs:** [ADR-0002](decisions/0002-go-microkernel-binary.md), [RFC-0024](design/0024-memory-v2-prediction-and-eval.md), [RFC-0029](design/0029-rsi-v2-trace-eval-and-heldout-ratchet.md), [Research 32](research/32_personal_agent_frontier_and_v05_roadmap_synthesis.md)
+
+- [ ] **M5.1 (`hq teach <conv-id>` Demonstration Compiler):** Compile a completed interactive trajectory into a `SKILL.md`, a Stateless Watch/Task Capsule schema, an optional Stage-0 CLI/HTTP/`WebMCP` probe, and a `PreToolUse`-enforced least-privilege capability manifest (tools, hosts, taint profile, token cap).
+- [ ] **M5.2 (`hq eval` `pass^3` Replay Gate):** Extend `hq memory eval` into a general `hq eval` runner (`pass^3`) gating compiled routines, `SKILL.md` edits, and model-routing changes (demoting open-ended RSI auto-patching to human-reviewed weekly advisories plus `#49` guardrail provenance).
+- [ ] **M5.3 (In-Tree `internal/kernel` Decomposition & Usage Telemetry):** Instrument per-subcommand usage in `internal/obs/metrics` (`R5`) and decompose the `18.7K`-LOC `internal/kernel` package in-tree while preserving single-binary `bin/hq` distribution.
+
+---
+
+### M6 (`v0.7+`): Portfolio Chief-of-Staff, Cross-Stream Anticipation & Ecosystem Surfaces
+*Goal: Target the multi-week horizon & discretion gap (`PSIVal` / `PARE-Bench`) with unified Portfolio Matters, cross-stream contradiction detection, rich inline `generative_ui` views, and portable Vault/MCP adapters.*
+- **Specs:** [RFC-0024](design/0024-memory-v2-prediction-and-eval.md), [RFC-0027](design/0027-muse-proactive-actions.md), [RFC-0031](design/0031-live-monitors-and-verify-before-interrupt.md), [RFC-0034](design/0034-voice-call-bridge.md), [Research 22](research/22_muse_proactive_actions_and_living_artifacts_audit.md), [Research 32](research/32_personal_agent_frontier_and_v05_roadmap_synthesis.md)
+
+- [ ] **M6.1 (Durable Portfolio `Matters` & Resume Capsules):** Unify `Goals`, `Living Spaces`, `Entities`, `Timers`, and Vault evidence folders into stateful case files with `<= 5 KB` Resume Capsules, hard deadline state machines, and packet generators.
+- [ ] **M6.2 (Cross-Stream Contradiction Joiner, Attention Budget & `hq eval --horizon`):** Detect schedule/transit/lodging collisions and backward away-window deadline ripples, frame new opportunities relative to the active portfolio and kill criteria, enforce a daily interruption budget, and benchmark on a local `PSIVal`-style multi-week simulation suite (`hq eval --horizon`).
+- [ ] **M6.3 (Inline `Generative UI` / `MCP Apps` Surfaces):** Render interactive CSP-isolated HTML decision cards, side-by-side approval diffs, comparison matrices, and Matter readiness timelines via Antigravity `generative_ui` and mobile Telegram Mini App views.
+- [ ] **M6.4 (Opportunistic Frontier Adapters — Call Copilot, Commerce, FTS5 & `hq mcp serve`):**
+  - *Bot-Free Personal-Call Copilot:* Reuse [RFC-0034](design/0034-voice-call-bridge.md) audio tap + `internal/ws` Live for explicit-consent personal calls (`R4`) that update Matter capsules and stage follow-up actions.
+  - *Agentic Commerce & Discovery:* Integrate `/.well-known/poppy.json`, `WebMCP`, and single-use scoped payment tokens behind `hq propose --type=purchase`.
+  - *Archive Scale & Portable Safety Kernel:* Add optional `<vault>/memory/index.sqlite` FTS5 (`A3`), rule-vs-memory contradiction audits (`#44`), and **`hq mcp serve`** (read + `hq propose` only) exposing the Two-Layer Vault and SHA-256 approval gate to Claude Code, Gemini CLI, Codex, and OpenClaw.

@@ -1713,7 +1713,79 @@ func evalBuiltinGCalendar(ctx context.Context, vaultDir string, rc ResolvedConne
 		return buildGCalQuarantinedThread(rc.ID, alias, wantKey, listResp.Items), nil
 	}
 
-	return evalJSONMapConnector(ctx, vaultDir, rc, req, allowDesktopScope)
+	resp, err := evalJSONMapConnector(ctx, vaultDir, rc, req, allowDesktopScope)
+	if err != nil {
+		return ProtocolResponse{}, err
+	}
+	if req.Op == "query" && resp.QueryData != nil {
+		resp.QueryData = normalizeGCalFreeBusyQueryData(resp.QueryData, req.Params)
+	}
+	return resp, nil
+}
+
+// normalizeGCalFreeBusyQueryData maps Google Calendar CLI `readonly freebusy --json` output
+// (`{"timeMin":...,"timeMax":...,"calendars":{"primary":{"busy":[{"start":...,"end":...}]}}}`)
+// into strict top-level `{start, end, busy}` slots so `project_fields: ["start","end","busy"]`
+// never drops calendar intervals or leaks titles/attendees under taint.
+func normalizeGCalFreeBusyQueryData(raw map[string]interface{}, params map[string]string) map[string]interface{} {
+	if raw == nil {
+		return nil
+	}
+	startVal := strings.TrimSpace(StringifyJSONValue(raw["start"]))
+	if startVal == "" {
+		startVal = strings.TrimSpace(StringifyJSONValue(raw["timeMin"]))
+	}
+	if startVal == "" && params != nil {
+		startVal = strings.TrimSpace(params["start"])
+	}
+	endVal := strings.TrimSpace(StringifyJSONValue(raw["end"]))
+	if endVal == "" {
+		endVal = strings.TrimSpace(StringifyJSONValue(raw["timeMax"]))
+	}
+	if endVal == "" && params != nil {
+		endVal = strings.TrimSpace(params["end"])
+	}
+	cleanBusy := make([]map[string]interface{}, 0)
+	appendSlots := func(v interface{}) {
+		arr, ok := v.([]interface{})
+		if !ok {
+			return
+		}
+		for _, elem := range arr {
+			m, ok := elem.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			entry := map[string]interface{}{}
+			if s := strings.TrimSpace(StringifyJSONValue(m["start"])); s != "" {
+				entry["start"] = s
+			}
+			if e := strings.TrimSpace(StringifyJSONValue(m["end"])); e != "" {
+				entry["end"] = e
+			}
+			if len(entry) == 2 {
+				cleanBusy = append(cleanBusy, entry)
+			}
+		}
+	}
+	appendSlots(raw["busy"])
+	if cals, ok := raw["calendars"].(map[string]interface{}); ok {
+		keys := make([]string, 0, len(cals))
+		for k := range cals {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if calObj, ok := cals[k].(map[string]interface{}); ok {
+				appendSlots(calObj["busy"])
+			}
+		}
+	}
+	return map[string]interface{}{
+		"start": startVal,
+		"end":   endVal,
+		"busy":  cleanBusy,
+	}
 }
 
 // --- High-Level Typed Wrappers ---

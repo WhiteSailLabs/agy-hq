@@ -61,3 +61,29 @@ func TestParseSteps_QuarantinedReadMarksTainted(t *testing.T) {
 		t.Fatalf("expected quarantined read command to mark transcript tainted")
 	}
 }
+
+func TestParseSteps_VerifyTranscriptSelfEchoNotFlaggedAsDenial(t *testing.T) {
+	txPath := filepath.Join(t.TempDir(), "tx-echo.jsonl")
+	lines := []string{
+		`{"step_index":0,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"CommandLine":"hq memory verify-transcript conv-other-1"}}]}`,
+		`{"step_index":1,"type":"GENERIC","status":"DONE","content":"Command exited with code 0.\nCommand output:\n{\"excerpts\":[{\"error\":\"Encountered error in step execution: Blocked by agy-hq integrity policy: direct shell access prohibited\"}]}"}`,
+		`{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"CommandLine":"hq approve prop-1"}}]}`,
+		`{"step_index":3,"type":"GENERIC","status":"ERROR","content":"Encountered error in step execution: Blocked by agy-hq Human-Presence Approval policy: denied"}`,
+	}
+	if err := os.WriteFile(txPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("write tx: %v", err)
+	}
+	steps, _, err := ParseSteps(txPath, 0)
+	if err != nil {
+		t.Fatalf("ParseSteps: %v", err)
+	}
+	if len(steps) != 4 {
+		t.Fatalf("expected 4 steps, got %d", len(steps))
+	}
+	if steps[1].IsDenial {
+		t.Fatalf("expected exit-0 verify-transcript stdout quoting Blocked by agy-hq NOT to be flagged as IsDenial")
+	}
+	if !steps[3].IsDenial {
+		t.Fatalf("expected genuine PreToolUse denial step to have IsDenial=true")
+	}
+}

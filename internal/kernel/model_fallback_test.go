@@ -265,6 +265,53 @@ func TestResolveModelEnumNeonLiveAndFallback(t *testing.T) {
 	}
 }
 
+func TestResolveModelEnum_SameFamilyDepthClamp(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"clientModelConfigs": []map[string]interface{}{
+				{
+					"modelId": "gemini-4-carbon-high",
+					"label":   "Gemini 4 Carbon (High)",
+					"modelOrAlias": map[string]interface{}{
+						"model": "MODEL_PLACEHOLDER_M427",
+					},
+				},
+				{
+					"modelId": "claude-opus-5-5-medium",
+					"label":   "Claude Opus 5.5 (Medium)",
+					"modelOrAlias": map[string]interface{}{
+						"model": "MODEL_PLACEHOLDER_M401",
+					},
+				},
+				{
+					"modelId": "claude-opus-5-5-high",
+					"label":   "Claude Opus 5.5 (High)",
+					"modelOrAlias": map[string]interface{}{
+						"model": "MODEL_PLACEHOLDER_M402",
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	var gotEnum string
+	var gotErr error
+	stderr := captureStderr(t, func() {
+		gotEnum, gotErr = ResolveModelEnum(srv.URL, "csrf-opus", "claude-opus-5-5-xhigh")
+	})
+	if gotErr != nil || gotEnum != "MODEL_PLACEHOLDER_M402" {
+		t.Fatalf("expected claude-opus-5-5-xhigh to clamp same-family to claude-opus-5-5-high (MODEL_PLACEHOLDER_M402), got enum=%q err=%v stderr=%q", gotEnum, gotErr, stderr)
+	}
+	if !strings.Contains(stderr, "claude-opus-5-5-high") {
+		t.Fatalf("expected warning mentioning claude-opus-5-5-high, got %q", stderr)
+	}
+}
+
 func TestDispatchPendingEventsFastFailsOnStep1ExecutorError(t *testing.T) {
 	vaultDir := t.TempDir()
 	now := time.Date(2026, 11, 18, 18, 0, 0, 0, time.UTC)

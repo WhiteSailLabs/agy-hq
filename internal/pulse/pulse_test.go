@@ -154,3 +154,54 @@ func TestPulseDetectorsD1ThroughD10AndZeroTokenIdempotency(t *testing.T) {
 		t.Fatalf("expected 0 new emissions on second identical tick, got %d: %+v", rep2.EmittedCount, rep2.Findings)
 	}
 }
+
+func TestRunPrecheck_OverdueGoalEscalation(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Minute)
+	overdueDate := now.AddDate(0, 0, -9).Format("2006-01-02")
+
+	if _, err := kernel.AddGoal(vaultDir, "lease-decision", "Vehicle Lease-End Decision", "admin", overdueDate, now); err != nil {
+		t.Fatalf("AddGoal(overdue): %v", err)
+	}
+	if _, _, err := kernel.AddMilestone(vaultDir, "lease-decision", "Close inspection hold", now); err != nil {
+		t.Fatalf("AddMilestone: %v", err)
+	}
+
+	rep1, err := RunPrecheck(context.Background(), vaultDir, PrecheckOptions{Now: now})
+	if err != nil {
+		t.Fatalf("RunPrecheck 1: %v", err)
+	}
+	foundOverdue := false
+	for _, f := range rep1.Findings {
+		if f.Detector == "D2:goal_overdue" && f.DedupKey == "d2:overdue:lease-decision:7d" && f.Tier == outbox.TierInterrupt {
+			foundOverdue = true
+		}
+	}
+	if !foundOverdue {
+		t.Fatalf("expected D2:goal_overdue interrupt in 7d bucket, got %+v", rep1.Findings)
+	}
+
+	// Same bucket 1 hour later MUST be deduplicated (0 emissions)
+	rep2, err := RunPrecheck(context.Background(), vaultDir, PrecheckOptions{Now: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatalf("RunPrecheck 2: %v", err)
+	}
+	if rep2.EmittedCount != 0 {
+		t.Fatalf("expected overdue goal dedup within same bucket, got %+v", rep2.Findings)
+	}
+
+	// 6 days later (15d overdue -> 14d bucket) escalates once more
+	rep3, err := RunPrecheck(context.Background(), vaultDir, PrecheckOptions{Now: now.AddDate(0, 0, 6)})
+	if err != nil {
+		t.Fatalf("RunPrecheck 3: %v", err)
+	}
+	found14d := false
+	for _, f := range rep3.Findings {
+		if f.Detector == "D2:goal_overdue" && f.DedupKey == "d2:overdue:lease-decision:14d" {
+			found14d = true
+		}
+	}
+	if !found14d {
+		t.Fatalf("expected escalation into 14d bucket after 6 more days, got %+v", rep3.Findings)
+	}
+}

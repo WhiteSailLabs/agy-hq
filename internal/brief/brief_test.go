@@ -11,6 +11,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/workspace"
@@ -332,5 +333,30 @@ func TestCollectReloadsBoundedActivePriorities(t *testing.T) {
 	}
 	if pktSym.ActivePriorities != "" {
 		t.Fatalf("expected symlinked MEMORY.md to be ignored, got %q", pktSym.ActivePriorities)
+	}
+}
+
+func TestCollectSurfacesOverdueGoals(t *testing.T) {
+	vaultDir := setupBriefTestVault(t)
+	now := time.Now().UTC().Truncate(time.Minute)
+	overdueDate := now.AddDate(0, 0, -5).Format("2006-01-02")
+
+	if _, err := kernel.AddGoal(vaultDir, "overdue-review", "Quarterly Account Audit", "admin", overdueDate, now); err != nil {
+		t.Fatalf("AddGoal: %v", err)
+	}
+	if _, _, err := kernel.AddMilestone(vaultDir, "overdue-review", "Submit summary", now); err != nil {
+		t.Fatalf("AddMilestone: %v", err)
+	}
+
+	pkt, err := Collect(context.Background(), vaultDir, CollectOptions{Lease: false, Now: now})
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if len(pkt.OverdueGoals) != 1 {
+		t.Fatalf("expected 1 overdue goal in brief packet, got %+v", pkt.OverdueGoals)
+	}
+	og := pkt.OverdueGoals[0]
+	if og.Slug != "overdue-review" || og.DaysOverdue < 4 || og.OpenMilestones != 1 {
+		t.Fatalf("unexpected OverdueGoalAlert: %+v", og)
 	}
 }

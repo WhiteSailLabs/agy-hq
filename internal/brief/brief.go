@@ -180,6 +180,17 @@ type BriefWorkspaceSummary struct {
 	Summary     string `json:"summary,omitempty"`
 }
 
+// OverdueGoalAlert summarizes an active Goal that has crossed its TargetDate.
+type OverdueGoalAlert struct {
+	Slug           string `json:"slug"`
+	Title          string `json:"title"`
+	Scope          string `json:"scope,omitempty"`
+	TargetDate     string `json:"target_date"`
+	DaysOverdue    int    `json:"days_overdue"`
+	OpenMilestones int    `json:"open_milestones"`
+	OpenChecklist  int    `json:"open_checklist"`
+}
+
 // Packet is the structured Morning Brief data packet returned by `hq brief collect`.
 type Packet struct {
 	SchemaVersion         int                            `json:"schema_version"`
@@ -190,6 +201,7 @@ type Packet struct {
 	OutboxItems           []OutboxBriefCard              `json:"outbox_items"`
 	Proposals             []ProposalAlert                `json:"proposals"`
 	DueGoals              []kernel.Goal                  `json:"due_goals"`
+	OverdueGoals          []OverdueGoalAlert             `json:"overdue_goals,omitempty"`
 	OverdueWaiting        []kernel.OverdueWaitingSummary `json:"overdue_waiting"`
 	ActiveWorktrees       []string                       `json:"active_worktrees"`
 	ActiveWorkspaces      []BriefWorkspaceSummary        `json:"active_workspaces"`
@@ -528,6 +540,33 @@ func Collect(parentCtx context.Context, vaultDir string, opts CollectOptions) (P
 	if dueGoals, overdue, gErr := kernel.DueGoals(vaultDir, 72*time.Hour, now); gErr == nil {
 		if dueGoals != nil {
 			pkt.DueGoals = dueGoals
+			for _, g := range dueGoals {
+				if g.Status != "active" || g.TargetDate == "" || g.IsParked(dueGoals, now) {
+					continue
+				}
+				if targetEnd, ok := kernel.ParseFlexibleEndTime(g.TargetDate, g.Timezone); ok && now.After(targetEnd) {
+					daysOverdue := int(now.Sub(targetEnd).Hours()/24) + 1
+					if daysOverdue < 1 {
+						daysOverdue = 1
+					}
+					openMs := 0
+					for _, m := range g.Milestones {
+						if !m.Done {
+							openMs++
+						}
+					}
+					prog := g.Readiness()
+					pkt.OverdueGoals = append(pkt.OverdueGoals, OverdueGoalAlert{
+						Slug:           g.Slug,
+						Title:          g.Title,
+						Scope:          g.Scope,
+						TargetDate:     g.TargetDate,
+						DaysOverdue:    daysOverdue,
+						OpenMilestones: openMs,
+						OpenChecklist:  prog.Open,
+					})
+				}
+			}
 		}
 		if overdue != nil {
 			pkt.OverdueWaiting = overdue

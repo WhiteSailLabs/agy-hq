@@ -806,6 +806,43 @@ func matchLiveModelConfig(configs []lsModelConfig, candidate string) (lsModelCon
 	return lsModelConfig{}, false
 }
 
+// selectSameFamilyDepthFallback clamps an unavailable thinking depth within the exact same
+// (Vendor, Family) before falling back cross-family (e.g. `claude-opus-5-5-xhigh` ->
+// `claude-opus-5-5-high` rather than jumping to `gemini-4-carbon-high`).
+func selectSameFamilyDepthFallback(parsed routing.ParsedModel, configs []lsModelConfig) (lsModelConfig, bool) {
+	if parsed.Family == "" || parsed.Kind == routing.ModelKindComposite {
+		return lsModelConfig{}, false
+	}
+	var depthOrder []string
+	switch parsed.Depth {
+	case "max", "xhigh":
+		depthOrder = []string{"high", "medium", "low"}
+	case "high":
+		depthOrder = []string{"medium", "low"}
+	case "medium":
+		depthOrder = []string{"high", "low"}
+	case "low":
+		depthOrder = []string{"medium", "high"}
+	default:
+		depthOrder = []string{"high", "medium", "low"}
+	}
+	for _, wantDepth := range depthOrder {
+		for _, cfg := range configs {
+			cfgP := routing.ParseModelID(cfg.ModelID)
+			if cfgP.Kind == routing.ModelKindComposite || cfgP.Family != parsed.Family {
+				continue
+			}
+			if parsed.Vendor != "" && cfgP.Vendor != "" && cfgP.Vendor != parsed.Vendor {
+				continue
+			}
+			if cfgP.Depth == wantDepth {
+				return cfg, true
+			}
+		}
+	}
+	return lsModelConfig{}, false
+}
+
 func selectLiveFallbackModelConfig(requestedNorm string, customCandidates []string, configs []lsModelConfig, defaultOverrideModel string) (lsModelConfig, bool) {
 	if len(configs) == 0 {
 		return lsModelConfig{}, false
@@ -816,6 +853,9 @@ func selectLiveFallbackModelConfig(requestedNorm string, customCandidates []stri
 		}
 	}
 	parsed := routing.ParseModelID(requestedNorm)
+	if cfg, ok := selectSameFamilyDepthFallback(parsed, configs); ok {
+		return cfg, true
+	}
 	var candidates []string
 	var familyKeywords []string
 	switch {

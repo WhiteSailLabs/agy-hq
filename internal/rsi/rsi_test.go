@@ -578,3 +578,29 @@ func TestRSIV2_FingerprintNormCausalCanaryGUARDTombstoneAndCompact(t *testing.T)
 		t.Fatalf("expected non-empty EvalReport")
 	}
 }
+
+func TestMinePerTurnAttributionAndFileToolSubstrate(t *testing.T) {
+	// Generic read_file miss in a conversation whose cumulative FilesModified included internal/hooks
+	// must NOT be blamed on internal/hooks or classified as ring1_cli_triage.
+	gotSkill := inferSkillForStep(
+		"read_file",
+		"",
+		"/workspace/docs/missing.md",
+		"Encountered error in step execution: file does not exist",
+		[]string{"/workspace/internal/hooks/pre_tool.go"},
+		"internal/hooks",
+		nil,
+	)
+	if gotSkill != "general" {
+		t.Fatalf("expected read_file miss to attribute to general rather than internal/hooks, got %q", gotSkill)
+	}
+
+	_, subFile := classifyFailureAndSubstrate(FrictionErrorRecovery, "internal/hooks", "", "file does not exist")
+	if subFile == "ring1_cli_triage" {
+		t.Fatalf("expected empty-cmdline file-tool error NOT to route to ring1_cli_triage, got %q", subFile)
+	}
+	_, subCLI := classifyFailureAndSubstrate(FrictionErrorRecovery, "internal/hooks", "hq hook pre-tool", "panic: nil pointer")
+	if subCLI != "ring1_cli_triage" {
+		t.Fatalf("expected real CLI command error in internal/hooks to route to ring1_cli_triage, got %q", subCLI)
+	}
+}

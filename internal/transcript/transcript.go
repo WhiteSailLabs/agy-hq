@@ -102,23 +102,25 @@ func ScanRawSteps(transcriptPath string, maxLineBytes int, fn func(lineIdx int, 
 
 // ToolCall represents a single tool invocation recorded on a PLANNER_RESPONSE transcript step.
 type ToolCall struct {
-	Name    string                 `json:"name"`
-	Args    map[string]interface{} `json:"args"`
-	CmdLine string                 `json:"-"`
+	Name       string                 `json:"name"`
+	Args       map[string]interface{} `json:"args"`
+	CmdLine    string                 `json:"-"`
+	TargetPath string                 `json:"-"`
 }
 
 // Step represents a normalized step extracted from transcript.jsonl with 1:1 tool-call pairing.
 type Step struct {
-	StepIndex int
-	Type      string
-	Status    string
-	Content   string
-	ToolName  string
-	CmdLine   string
-	ToolCalls []ToolCall
-	IsError   bool
-	Transient bool
-	IsDenial  bool
+	StepIndex  int
+	Type       string
+	Status     string
+	Content    string
+	ToolName   string
+	CmdLine    string
+	TargetPath string
+	ToolCalls  []ToolCall
+	IsError    bool
+	Transient  bool
+	IsDenial   bool
 }
 
 // IsQuarantinedReadCmd returns true if cmdLine invokes a quarantined untrusted-content reader.
@@ -169,10 +171,42 @@ func IsPreToolDenialStep(status, content string) bool {
 	if strings.HasPrefix(content, "Showing lines ") || strings.Contains(content, "\nShowing lines ") {
 		return false
 	}
+	// A succeeded command (exit code 0) quoting past denial strings (e.g. `hq memory verify-transcript`,
+	// `hq rsi context`, or `hq obs`) is never itself a PreToolUse denial.
+	if !strings.EqualFold(strings.TrimSpace(status), "ERROR") &&
+		(strings.Contains(content, "Command exited with code 0") || strings.Contains(content, "Command exited with code 0.")) {
+		return false
+	}
 	return strings.EqualFold(strings.TrimSpace(status), "ERROR") ||
 		strings.Contains(content, "Encountered error") ||
 		strings.HasPrefix(strings.TrimSpace(content), "Blocked by agy-hq") ||
 		strings.Contains(content, `"decision":"deny"`)
+}
+
+func extractToolTargetPath(args map[string]interface{}) string {
+	for _, key := range []string{"Path", "TargetFile", "AbsolutePath", "SearchPath"} {
+		if p, ok := args[key].(string); ok && strings.TrimSpace(p) != "" {
+			return strings.TrimSpace(p)
+		}
+	}
+	return ""
+}
+
+func isDiagnosticReadHQCmd(cmdLine string) bool {
+	lower := strings.ToLower(strings.TrimSpace(cmdLine))
+	if idx := strings.LastIndex(lower, "&&"); idx >= 0 {
+		lower = strings.TrimSpace(lower[idx+2:])
+	}
+	for _, prefix := range []string{
+		"hq memory verify-transcript", "./bin/hq memory verify-transcript", "bin/hq memory verify-transcript",
+		"hq rsi ", "./bin/hq rsi ", "bin/hq rsi ",
+		"hq obs ", "./bin/hq obs ", "bin/hq obs ",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsStepError reports whether a transcript step represents a tool or command error.
@@ -257,7 +291,8 @@ func ParseSteps(transcriptPath string, minStepIdx int) ([]Step, bool, error) {
 						}
 					}
 				}
-				call := ToolCall{Name: tc.Name, Args: tc.Args, CmdLine: cmdLine}
+				targetPath := extractToolTargetPath(tc.Args)
+				call := ToolCall{Name: tc.Name, Args: tc.Args, CmdLine: cmdLine, TargetPath: targetPath}
 				calls = append(calls, call)
 				pendingCalls = append(pendingCalls, call)
 			}
@@ -273,6 +308,7 @@ func ParseSteps(transcriptPath string, minStepIdx int) ([]Step, bool, error) {
 
 		toolName := ""
 		cmdLine := ""
+		targetPath := ""
 		isRunCmd := false
 		hasPairedTool := false
 
@@ -280,6 +316,7 @@ func ParseSteps(transcriptPath string, minStepIdx int) ([]Step, bool, error) {
 			if len(calls) > 0 {
 				toolName = calls[0].Name
 				cmdLine = calls[0].CmdLine
+				targetPath = calls[0].TargetPath
 			}
 		} else if raw.Type != "USER_INPUT" && len(pendingCalls) > 0 {
 			// Pair 1:1 in FIFO order with the exact tool call from the preceding PLANNER_RESPONSE.
@@ -298,6 +335,7 @@ func ParseSteps(transcriptPath string, minStepIdx int) ([]Step, bool, error) {
 			pendingCalls = append(pendingCalls[:pickIdx], pendingCalls[pickIdx+1:]...)
 			toolName = paired.Name
 			cmdLine = paired.CmdLine
+			targetPath = paired.TargetPath
 			isRunCmd = paired.Name == "run_command"
 			hasPairedTool = true
 		}
@@ -305,20 +343,23 @@ func ParseSteps(transcriptPath string, minStepIdx int) ([]Step, bool, error) {
 		isReadViewer := IsReadOnlyFileViewerOutput(raw.Content, hasPairedTool, isRunCmd)
 		isErr := raw.Type != "USER_INPUT" && raw.Type != "PLANNER_RESPONSE" &&
 			IsStepError(raw.Status, raw.Content, hasPairedTool, isRunCmd)
-		isDenial := !isReadViewer && IsPreToolDenialStep(raw.Status, raw.Content)
+		isDenial := !isReadViewer &&
+			!(isRunCmd && isDiagnosticReadHQCmd(cmdLine) && !strings.EqualFold(strings.TrimSpace(raw.Status), "ERROR") && !HasCommandExitNonZeroLine(raw.Content)) &&
+			IsPreToolDenialStep(raw.Status, raw.Content)
 		isTransient := IsTransientExternalError(raw.Content)
 
 		steps = append(steps, Step{
-			StepIndex: raw.StepIndex,
-			Type:      raw.Type,
-			Status:    raw.Status,
-			Content:   raw.Content,
-			ToolName:  toolName,
-			CmdLine:   cmdLine,
-			ToolCalls: calls,
-			IsError:   isErr,
-			Transient: isTransient,
-			IsDenial:  isDenial,
+			StepIndex:  raw.StepIndex,
+			Type:       raw.Type,
+			Status:     raw.Status,
+			Content:    raw.Content,
+			ToolName:   toolName,
+			CmdLine:    cmdLine,
+			TargetPath: targetPath,
+			ToolCalls:  calls,
+			IsError:    isErr,
+			Transient:  isTransient,
+			IsDenial:   isDenial,
 		})
 		return true
 	})
