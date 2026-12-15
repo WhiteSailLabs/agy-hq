@@ -120,6 +120,7 @@ Welcome to the engineering and product documentation for **`agy-hq` (Headquarter
 - [29 — Gemini Live Voice-Call Bridge: Pure-Stdlib Architecture, macOS Continuity + BlackHole Audio Topology, Approval Safety & Pluggable PSTN Transports](research/voice-call-bridge.md)
 - [30 — Empirical Audit of `agy-hq` Telemetry Coverage, End-to-End Hot-Path Benchmarks & Bottleneck Analysis](research/30_generic_telemetry_and_latency_benchmark_audit.md)
 - [31 — Forensic Audit: Quarantined Watcher Sandbox Network Isolation, Dead-Lettered Channel Triage & Sibling Live-Connector Calls](research/31_quarantined_watcher_sandbox_network_isolation_audit.md)
+- [32 — Late-2026 Personal Agent Frontier, Empirical Telemetry Audit & `v0.5`–`v0.7` Strategic Roadmap (with RAID Register)](research/32_personal_agent_frontier_and_v05_roadmap_synthesis.md)
 
 ---
 
