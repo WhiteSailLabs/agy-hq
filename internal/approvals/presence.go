@@ -499,17 +499,54 @@ func verifyCapExpiryTokenAndVault(label, expiresAt, rawTok, wantSHA, capVaultCan
 	return nil
 }
 
+func peekCapJSON(capPath string, dst interface{}) error {
+	st, err := os.Lstat(capPath)
+	if err != nil {
+		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		return fmt.Errorf("refusing non-regular capability path")
+	}
+	raw, err := os.ReadFile(capPath)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, dst)
+}
+
+func validateApprovalCapRecord(vaultDir, id, shaPrefix, rawCap, callerConv string, capRec CapRecord, now time.Time) error {
+	if err := verifyCapExpiryTokenAndVault("approval capability for "+id, capRec.ExpiresAt, rawCap, capRec.CapSHA256, capRec.VaultCanon, vaultDir, now); err != nil {
+		return err
+	}
+	if capRec.ProposalID != id {
+		return fmt.Errorf("approval capability proposal mismatch (%s != %s)", capRec.ProposalID, id)
+	}
+	if recConv := strings.TrimSpace(capRec.ConvID); recConv != "" && callerConv != "" && !strings.EqualFold(recConv, callerConv) {
+		return fmt.Errorf("approval capability conversation mismatch for %s", id)
+	}
+	normPrefix := strings.ToLower(strings.TrimSpace(shaPrefix))
+	if !strings.HasPrefix(strings.ToLower(capRec.FullSHA256), normPrefix) {
+		return fmt.Errorf("approval capability sha256 mismatch for %s", id)
+	}
+	pendingPath := filepath.Join(vaultDir, "memory", "pending", id+".json")
+	if _, pErr := os.Stat(pendingPath); pErr != nil {
+		return fmt.Errorf("read proposal %s: %w", id, pErr)
+	}
+	return nil
+}
+
 // ApproveFromCLI enforces one-shot human-presence capability verification (`--cap`) for all live Vaults
-// and whenever HQ_FORCE_CAP_CHECK=1 or ANTIGRAVITY_CONVERSATION_ID is set.
+// and whenever HQ_FORCE_CAP_CHECK=1 or an Antigravity conversation ID is set.
 func ApproveFromCLI(vaultDir, id, shaPrefix, rawCap string) (string, error) {
 	id = strings.TrimSpace(id)
 	if err := ValidateProposalID(id); err != nil {
 		return "", err
 	}
+	callerConv := hostpaths.ResolveConversationID()
 	rawCap = strings.TrimSpace(rawCap)
 	if rawCap == "" {
 		allowCaplessTest := os.Getenv("HQ_FORCE_CAP_CHECK") == "" &&
-			(store.InGoTest() || (strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")) == "" && hostpaths.IsTempPath(vaultDir)))
+			(store.InGoTest() || (callerConv == "" && hostpaths.IsTempPath(vaultDir)))
 		if allowCaplessTest {
 			return ApproveProposal(vaultDir, id, shaPrefix)
 		}
@@ -518,6 +555,20 @@ func ApproveFromCLI(vaultDir, id, shaPrefix, rawCap string) (string, error) {
 
 	capsDir := approvalCapsDir(vaultDir)
 	capPath := filepath.Join(capsDir, id+".json")
+	now := time.Now()
+	// Peek and verify ownership/token/digest before atomically claiming capPath so an
+	// unauthorized or mismatched caller cannot consume a legitimate pending capability.
+	var peekRec CapRecord
+	if err := peekCapJSON(capPath, &peekRec); err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("invalid or already-consumed approval capability for %s: %w", id, err)
+		}
+		return "", fmt.Errorf("corrupt or unreadable approval capability for %s: %w", id, err)
+	}
+	if err := validateApprovalCapRecord(vaultDir, id, shaPrefix, rawCap, callerConv, peekRec, now); err != nil {
+		return "", err
+	}
+
 	var rnd [6]byte
 	_, _ = rand.Read(rnd[:])
 	claimedCapPath := filepath.Join(capsDir, fmt.Sprintf(".claimed-%s-%s.json", id, hex.EncodeToString(rnd[:])))
@@ -528,23 +579,8 @@ func ApproveFromCLI(vaultDir, id, shaPrefix, rawCap string) (string, error) {
 		}
 		return "", fmt.Errorf("corrupt or unreadable approval capability for %s: %w", id, err)
 	}
-	now := time.Now()
-	if err := verifyCapExpiryTokenAndVault("approval capability for "+id, capRec.ExpiresAt, rawCap, capRec.CapSHA256, capRec.VaultCanon, vaultDir, now); err != nil {
+	if err := validateApprovalCapRecord(vaultDir, id, shaPrefix, rawCap, callerConv, capRec, now); err != nil {
 		return "", err
-	}
-	if capRec.ProposalID != id {
-		return "", fmt.Errorf("approval capability proposal mismatch (%s != %s)", capRec.ProposalID, id)
-	}
-
-	normPrefix := strings.ToLower(strings.TrimSpace(shaPrefix))
-	if !strings.HasPrefix(strings.ToLower(capRec.FullSHA256), normPrefix) {
-		return "", fmt.Errorf("approval capability sha256 mismatch for %s", id)
-	}
-
-	// Verify the pending proposal file exists before committing one-shot replay marker.
-	pendingPath := filepath.Join(vaultDir, "memory", "pending", id+".json")
-	if _, pErr := os.Stat(pendingPath); pErr != nil {
-		return "", fmt.Errorf("read proposal %s: %w", id, pErr)
 	}
 
 	usedMarker := filepath.Join(approvalAsksDir(vaultDir), ".used-"+sha256HexString(capRec.ConvID+":"+strconv.Itoa(capRec.StepIndex)+":"+id))

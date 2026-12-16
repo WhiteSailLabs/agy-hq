@@ -13,11 +13,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/taint"
 	"github.com/zjshen14/agy-hq/internal/vault"
+	"github.com/zjshen14/agy-hq/internal/webui"
 )
 
 type repeatFlag []string
@@ -264,6 +266,46 @@ func denyIfCallerTainted(vaultDir, verb string) {
 		fmt.Fprintf(os.Stderr, "hq %s blocked: conversation %s is quarantined (%s)\n", verb, rec.ConvID, rec.Source)
 		os.Exit(1)
 	}
+}
+
+func callerTrustState(vaultDir string) (convID string, isTainted, isAuto, isSubagent bool) {
+	convID = hostpaths.ResolveConversationID()
+	_, isTainted = checkCallerTaintedEnv(vaultDir)
+	if convID != "" {
+		isAuto = kernel.IsAutoAttempt(vaultDir, convID)
+		isSubagent = kernel.IsSubagentConversation(vaultDir, convID)
+	}
+	return convID, isTainted, isAuto, isSubagent
+}
+
+func isCallerRestricted(vaultDir string) bool {
+	_, isTainted, isAuto, isSubagent := callerTrustState(vaultDir)
+	return isTainted || isAuto || isSubagent
+}
+
+func syncConsoleIfAllowed(vaultDir string) {
+	if isCallerRestricted(vaultDir) {
+		return
+	}
+	_ = webui.SyncMarkdownConsole(vaultDir)
+}
+
+func resolvePinnedCallerSkill(vaultDir, convID string) string {
+	convID = strings.TrimSpace(convID)
+	if convID == "" || strings.TrimSpace(vaultDir) == "" {
+		return ""
+	}
+	if leased, err := events.ListLeasedByConversation(vaultDir, convID); err == nil {
+		for _, ev := range leased {
+			if sk := strings.TrimSpace(ev.Skill); sk != "" {
+				return sk
+			}
+		}
+	}
+	if rec, ok := taint.Check(vaultDir, convID); ok && rec.Grant != nil && len(rec.Grant.Skills) == 1 {
+		return strings.TrimSpace(rec.Grant.Skills[0])
+	}
+	return ""
 }
 
 func denyIfCallerRestricted(vaultDir, verb string) {

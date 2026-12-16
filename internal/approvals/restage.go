@@ -130,6 +130,7 @@ func RestageExpiredProposal(vaultDir, expiredID string, now time.Time) (Proposal
 	for k, v := range target.Metadata {
 		meta[k] = v
 	}
+	delete(meta, "expiresAt")
 	meta["restagedFrom"] = expiredID
 	meta["restagedAt"] = now.UTC().Format(time.RFC3339)
 

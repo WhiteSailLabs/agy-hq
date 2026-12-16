@@ -130,6 +130,19 @@ func verifyTaintedOfferScope(connID, acct, threadKey string, leased []events.Eve
 	return fmt.Errorf("quarantined offer scope violation: session has no bound thread keys")
 }
 
+// VerifyTaintedThreadScope checks that (connID, acct, threadKey) falls within the
+// quarantined caller's leased watcher batch or recorded taint keys.
+func VerifyTaintedThreadScope(vaultDir, convID, connID, acct, threadKey string, rec taint.Record) error {
+	connID = strings.TrimSpace(connID)
+	acct = strings.TrimSpace(acct)
+	threadKey = strings.TrimSpace(threadKey)
+	if connID == "" || threadKey == "" {
+		return fmt.Errorf("quarantined scope violation: connector and thread are required (got connector=%q thread=%q)", connID, threadKey)
+	}
+	leased, _ := events.ListLeasedByConversation(vaultDir, convID)
+	return verifyTaintedOfferScope(connID, acct, threadKey, leased, rec)
+}
+
 // StageOffer (`hq offer stage`) validates provenance taint scope, RFC 5322 `AuthenticatedParticipants`,
 // and remote `HeadItemID`, then stages a side-effect-free `HashVersion: 2` proposal whose immutable payload
 // is stored in `<vault>/approvals/payloads/<id>.json` and piped via `/dev/fd/3` at `hq approve` time.
@@ -377,7 +390,19 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 		summary = fmt.Sprintf("%s:%s %s -> %s", rc.ID, acct, action, recipLabel)
 	}
 	originSkill := strings.TrimSpace(req.OriginSkill)
-	if originSkill == "" {
+	if isTainted {
+		pinnedSkill := ""
+		for _, ev := range leased {
+			if sk := strings.TrimSpace(ev.Skill); sk != "" {
+				pinnedSkill = sk
+				break
+			}
+		}
+		if pinnedSkill == "" {
+			pinnedSkill = "inbox-triage"
+		}
+		originSkill = pinnedSkill
+	} else if originSkill == "" {
 		originSkill = "inbox-triage"
 	}
 

@@ -59,6 +59,9 @@ func RecordReportedBatch(vaultDir string, items []OutboxItem, now time.Time) err
 		}
 		changed := false
 		for _, it := range items {
+			if it.Tainted {
+				continue
+			}
 			if it.ID != "" && seenIDs[it.ID] {
 				continue
 			}

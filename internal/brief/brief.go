@@ -193,26 +193,27 @@ type OverdueGoalAlert struct {
 
 // Packet is the structured Morning Brief data packet returned by `hq brief collect`.
 type Packet struct {
-	SchemaVersion         int                            `json:"schema_version"`
-	GeneratedAt           string                         `json:"generated_at"`
-	Mode                  string                         `json:"mode"` // "peek" | "lease"
-	LeaseToken            string                         `json:"lease_token,omitempty"`
-	LeaseExpiresAt        string                         `json:"lease_expires_at,omitempty"`
-	OutboxItems           []OutboxBriefCard              `json:"outbox_items"`
-	Proposals             []ProposalAlert                `json:"proposals"`
-	DueGoals              []kernel.Goal                  `json:"due_goals"`
-	OverdueGoals          []OverdueGoalAlert             `json:"overdue_goals,omitempty"`
-	OverdueWaiting        []kernel.OverdueWaitingSummary `json:"overdue_waiting"`
-	ActiveWorktrees       []string                       `json:"active_worktrees"`
-	ActiveWorkspaces      []BriefWorkspaceSummary        `json:"active_workspaces"`
-	ActivePriorities      string                         `json:"active_priorities,omitempty"`
-	NightlyConsolidation  string                         `json:"nightly_consolidation,omitempty"`
-	TokenTelemetry        *TokenDigest                   `json:"token_telemetry,omitempty"`
-	Connectors            []ConnectorBriefSection        `json:"connectors"`
-	Extensions            []ExtensionBriefSection        `json:"extensions"`
-	TrustedChecklists     []ChecklistRef                 `json:"trusted_checklists,omitempty"`
-	UnurgedQuarantinedIDs []string                       `json:"unurged_quarantined_ids,omitempty"`
-	Warnings              []string                       `json:"warnings,omitempty"`
+	SchemaVersion              int                            `json:"schema_version"`
+	GeneratedAt                string                         `json:"generated_at"`
+	Mode                       string                         `json:"mode"` // "peek" | "lease"
+	LeaseToken                 string                         `json:"lease_token,omitempty"`
+	LeaseExpiresAt             string                         `json:"lease_expires_at,omitempty"`
+	OutboxItems                []OutboxBriefCard              `json:"outbox_items"`
+	Proposals                  []ProposalAlert                `json:"proposals"`
+	UntrustedProposalsWithheld int                            `json:"untrusted_proposals_withheld,omitempty"`
+	DueGoals                   []kernel.Goal                  `json:"due_goals"`
+	OverdueGoals               []OverdueGoalAlert             `json:"overdue_goals,omitempty"`
+	OverdueWaiting             []kernel.OverdueWaitingSummary `json:"overdue_waiting"`
+	ActiveWorktrees            []string                       `json:"active_worktrees"`
+	ActiveWorkspaces           []BriefWorkspaceSummary        `json:"active_workspaces"`
+	ActivePriorities           string                         `json:"active_priorities,omitempty"`
+	NightlyConsolidation       string                         `json:"nightly_consolidation,omitempty"`
+	TokenTelemetry             *TokenDigest                   `json:"token_telemetry,omitempty"`
+	Connectors                 []ConnectorBriefSection        `json:"connectors"`
+	Extensions                 []ExtensionBriefSection        `json:"extensions"`
+	TrustedChecklists          []ChecklistRef                 `json:"trusted_checklists,omitempty"`
+	UnurgedQuarantinedIDs      []string                       `json:"unurged_quarantined_ids,omitempty"`
+	Warnings                   []string                       `json:"warnings,omitempty"`
 }
 
 // CommitResult summarizes `hq brief commit`.
@@ -324,11 +325,17 @@ func loadBoundedActivePriorities(vaultDir string) string {
 	return strings.TrimSpace(trimmed)
 }
 
-func collectProposalAlerts(vaultDir string, now time.Time) []ProposalAlert {
+func collectProposalAlerts(vaultDir string, now time.Time) ([]ProposalAlert, int) {
 	var alerts []ProposalAlert
+	withheld := 0
 	seen := make(map[string]bool)
 	if pending, err := approvals.List(vaultDir); err == nil {
 		for _, p := range pending {
+			seen[p.ID] = true
+			if approvals.IsUntrustedProposal(vaultDir, p) {
+				withheld++
+				continue
+			}
 			warn := ""
 			if expStr := strings.TrimSpace(p.ExpiresAt); expStr != "" {
 				if expAt, pErr := time.Parse(time.RFC3339, expStr); pErr == nil {
@@ -339,7 +346,6 @@ func collectProposalAlerts(vaultDir string, now time.Time) []ProposalAlert {
 				}
 			}
 			alerts = append(alerts, newProposalAlert(p, p.Status, warn))
-			seen[p.ID] = true
 		}
 	}
 	if expiredRecs, err := approvals.ListExpiredProposals(vaultDir, 7*24*time.Hour, now); err == nil {
@@ -347,18 +353,22 @@ func collectProposalAlerts(vaultDir string, now time.Time) []ProposalAlert {
 			if seen[rec.Proposal.ID] {
 				continue
 			}
+			seen[rec.Proposal.ID] = true
+			if approvals.IsUntrustedProposal(vaultDir, rec.Proposal) {
+				withheld++
+				continue
+			}
 			warn := "expired_unrestaged"
 			if ts, pErr := time.Parse(time.RFC3339, rec.Timestamp); pErr == nil && now.Sub(ts) <= 12*time.Hour {
 				warn = "expired_overnight"
 			}
 			alerts = append(alerts, newProposalAlert(rec.Proposal, "expired", warn))
-			seen[rec.Proposal.ID] = true
 		}
 	}
 	if alerts == nil {
 		alerts = []ProposalAlert{}
 	}
-	return alerts
+	return alerts, withheld
 }
 
 type discoveredBriefExt struct {
@@ -536,7 +546,7 @@ func Collect(parentCtx context.Context, vaultDir string, opts CollectOptions) (P
 	}
 
 	// 2. Core OS state: Proposals (with <4h TTL alerts & overnight expiries), Goals/SLAs, Worktrees, Stat-Cached Tokens
-	pkt.Proposals = collectProposalAlerts(vaultDir, now)
+	pkt.Proposals, pkt.UntrustedProposalsWithheld = collectProposalAlerts(vaultDir, now)
 	if dueGoals, overdue, gErr := kernel.DueGoals(vaultDir, 72*time.Hour, now); gErr == nil {
 		if dueGoals != nil {
 			pkt.DueGoals = dueGoals

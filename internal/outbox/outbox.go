@@ -754,6 +754,9 @@ func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time,
 			}
 			for i := len(existing) - 1; i >= 0; i-- {
 				prev := existing[i]
+				if !sameTrustPartition(prev, item) {
+					continue
+				}
 				if prev.DowngradedBy == "topic_cooldown" || prev.DowngradedBy == "semantic_dedup" || prev.DowngradedBy == "thread_cooldown" || prev.DowngradedBy == "entity_state_cooldown" || prev.DowngradedBy == "burst_coalesced" {
 					continue
 				}
@@ -789,6 +792,9 @@ func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time,
 
 		for i := len(existing) - 1; i >= 0; i-- {
 			prev := existing[i]
+			if !sameTrustPartition(prev, item) {
+				continue
+			}
 			if prev.DowngradedBy == "topic_cooldown" || prev.DowngradedBy == "semantic_dedup" || prev.DowngradedBy == "thread_cooldown" || prev.DowngradedBy == "entity_state_cooldown" || prev.DowngradedBy == "burst_coalesced" {
 				continue
 			}
@@ -855,7 +861,7 @@ func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time,
 			if cfg.CoalesceWindow > 0 && !item.Critical && !item.Force {
 				for i := len(existing) - 1; i >= 0; i-- {
 					prev := existing[i]
-					if prev.Tier != TierInterrupt || prev.Status != StatusPending {
+					if !sameTrustPartition(prev, item) || prev.Tier != TierInterrupt || prev.Status != StatusPending {
 						continue
 					}
 					if !strings.EqualFold(strings.TrimSpace(prev.IncidentKey), incKey) {
@@ -879,7 +885,7 @@ func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time,
 			var lastID string
 			for i := len(existing) - 1; i >= 0; i-- {
 				prev := existing[i]
-				if prev.Tier != TierInterrupt || prev.DowngradedBy == "burst_coalesced" {
+				if !sameTrustPartition(prev, item) || prev.Tier != TierInterrupt || prev.DowngradedBy == "burst_coalesced" {
 					continue
 				}
 				if !strings.EqualFold(strings.TrimSpace(prev.IncidentKey), incKey) {
@@ -921,7 +927,7 @@ func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time,
 		}
 		for i := len(existing) - 1; i >= 0; i-- {
 			prev := existing[i]
-			if prev.Tier != TierBriefRollup || prev.Status != StatusPending {
+			if !sameTrustPartition(prev, item) || prev.Tier != TierBriefRollup || prev.Status != StatusPending {
 				continue
 			}
 			if !strings.EqualFold(strings.TrimSpace(prev.IncidentKey), incKey) {
@@ -976,7 +982,7 @@ func Add(vaultDir string, item OutboxItem, now time.Time) (OutboxItem, bool, err
 		evaluated, cooled = EvaluateDelivery(existing, cfg, now, item)
 		if cooled && evaluated.DowngradedBy == "burst_coalesced" && evaluated.CorrelatedFromID != "" {
 			for i := len(existing) - 1; i >= 0; i-- {
-				if existing[i].ID == evaluated.CorrelatedFromID {
+				if existing[i].ID == evaluated.CorrelatedFromID && sameTrustPartition(existing[i], item) {
 					existing[i].CoalescedCount++
 					existing[i].CoalescedItems = append(existing[i].CoalescedItems, CoalescedBullet{
 						Title:     SanitizeAntiCue(item.Title, 160),
@@ -994,7 +1000,7 @@ func Add(vaultDir string, item OutboxItem, now time.Time) (OutboxItem, bool, err
 		}
 		if cooled && evaluated.DowngradedBy == "semantic_dedup" {
 			for i := len(existing) - 1; i >= 0; i-- {
-				if isNearDuplicateTitle(existing[i], item) {
+				if sameTrustPartition(existing[i], item) && isNearDuplicateTitle(existing[i], item) {
 					existing[i].CoalescedCount++
 					existing[i].UpdatedAt = nowStr
 					break
@@ -1010,6 +1016,23 @@ func Add(vaultDir string, item OutboxItem, now time.Time) (OutboxItem, bool, err
 		return OutboxItem{}, false, err
 	}
 	return evaluated, cooled, nil
+}
+
+// sameTrustPartition ensures dedup, coalescing, incident correlation, and late-arrival
+// reconciliation never cross tainted/untainted boundaries or unrelated tainted connector accounts.
+func sameTrustPartition(a, b OutboxItem) bool {
+	if a.Tainted != b.Tainted {
+		return false
+	}
+	if !a.Tainted {
+		return true
+	}
+	ac, bc := strings.TrimSpace(a.Connector), strings.TrimSpace(b.Connector)
+	aa, ba := strings.TrimSpace(a.Account), strings.TrimSpace(b.Account)
+	if ac == "" || bc == "" || aa == "" || ba == "" {
+		return false
+	}
+	return strings.EqualFold(ac, bc) && strings.EqualFold(aa, ba)
 }
 
 func appendUniqueStr(slice []string, val string) []string {

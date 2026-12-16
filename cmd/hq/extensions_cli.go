@@ -798,7 +798,7 @@ func runOfferCLI(vaultDir string, args []string) {
 		fmt.Fprintf(os.Stderr, "hq offer stage failed: %v\n", err)
 		os.Exit(1)
 	}
-	_ = webui.SyncMarkdownConsole(vaultDir)
+	syncConsoleIfAllowed(vaultDir)
 	if *asJSON {
 		printJSON(prop)
 		return

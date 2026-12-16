@@ -536,12 +536,20 @@ func HandleSessionStart(r io.Reader, w io.Writer, vaultDir string) error {
 		}
 		if pending, err := approvals.List(vaultDir); err == nil && len(pending) > 0 {
 			var lines []string
+			withheldUntrusted := 0
 			for _, p := range pending {
+				if approvals.IsUntrustedProposal(vaultDir, p) {
+					withheldUntrusted++
+					continue
+				}
 				short := p.SHA256
 				if len(short) > 12 {
 					short = short[:12]
 				}
 				lines = append(lines, fmt.Sprintf("- `%s` (%s · sha256:%s): %s — `%s`", p.ID, p.ActionType, short, p.Summary, approvals.DisplayCommand(p.Command, p.CommandArgv)))
+			}
+			if withheldUntrusted > 0 {
+				lines = append(lines, fmt.Sprintf("- %d untrusted staged offer proposal(s) withheld (review in HQ Console)", withheldUntrusted))
 			}
 			zone2Sections = append(zone2Sections, "## Pending Approvals in Queue\n"+trimBytesPreservingLines(strings.Join(lines, "\n"), 1200))
 		}

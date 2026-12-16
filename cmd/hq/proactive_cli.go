@@ -14,10 +14,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/offer"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/pulse"
 	"github.com/zjshen14/agy-hq/internal/routing"
@@ -83,7 +85,9 @@ func runOutboxCLI(vaultDir string, args []string) {
 		if strings.TrimSpace(*proposalIDsRaw) != "" {
 			propIDs = splitCSV(*proposalIDsRaw)
 		}
-		taintRec, isTainted := checkCallerTaintedEnv(vaultDir)
+		taintRec, _ := checkCallerTaintedEnv(vaultDir)
+		callerConv, isTainted, isAuto, isSubagent := callerTrustState(vaultDir)
+		isRestricted := isTainted || isAuto || isSubagent
 		obItem := outbox.OutboxItem{
 			SourceSkill:   *skill,
 			Scope:         *scope,
@@ -115,6 +119,55 @@ func runOutboxCLI(vaultDir string, args []string) {
 			if obItem.ThreadKey == "" && len(taintRec.ItemKeys) > 0 {
 				obItem.ThreadKey = taintRec.ItemKeys[0]
 			}
+			if sErr := offer.VerifyTaintedThreadScope(vaultDir, taintRec.ConvID, obItem.Connector, obItem.Account, obItem.ThreadKey, taintRec); sErr != nil {
+				fmt.Fprintf(os.Stderr, "hq outbox add blocked: %v\n", sErr)
+				os.Exit(1)
+			}
+			if pinned := resolvePinnedCallerSkill(vaultDir, callerConv); pinned != "" {
+				obItem.SourceSkill = pinned
+			} else {
+				obItem.SourceSkill = "inbox-triage"
+			}
+		} else if isAuto || isSubagent {
+			if pinned := resolvePinnedCallerSkill(vaultDir, callerConv); pinned != "" {
+				obItem.SourceSkill = pinned
+			}
+		}
+		if isRestricted && len(obItem.ProposalIDs) > 0 {
+			pending, pErr := approvals.List(vaultDir)
+			if pErr != nil {
+				fmt.Fprintf(os.Stderr, "hq outbox add blocked: failed to verify proposal ownership: %v\n", pErr)
+				os.Exit(1)
+			}
+			byID := make(map[string]approvals.Proposal, len(pending))
+			for _, p := range pending {
+				byID[p.ID] = p
+			}
+			for _, pid := range obItem.ProposalIDs {
+				prop, ok := byID[pid]
+				if !ok {
+					fmt.Fprintf(os.Stderr, "hq outbox add blocked: proposal %q is not a pending proposal\n", pid)
+					os.Exit(1)
+				}
+				if callerConv == "" || !strings.EqualFold(strings.TrimSpace(prop.ConversationID), callerConv) {
+					fmt.Fprintf(os.Stderr, "hq outbox add blocked: proposal %q does not belong to caller conversation\n", pid)
+					os.Exit(1)
+				}
+				if isTainted {
+					if tc := strings.TrimSpace(prop.TargetConnector); tc != "" && !strings.EqualFold(tc, obItem.Connector) {
+						fmt.Fprintf(os.Stderr, "hq outbox add blocked: proposal %q connector %q mismatches outbox connector %q\n", pid, tc, obItem.Connector)
+						os.Exit(1)
+					}
+					if ta := strings.TrimSpace(prop.TargetAccount); ta != "" && obItem.Account != "" && !strings.EqualFold(ta, obItem.Account) {
+						fmt.Fprintf(os.Stderr, "hq outbox add blocked: proposal %q account %q mismatches outbox account %q\n", pid, ta, obItem.Account)
+						os.Exit(1)
+					}
+					if tt := strings.TrimSpace(prop.TargetThreadKey); tt != "" && tt != obItem.ThreadKey && obItem.ThreadKey != obItem.Connector+":thread:"+tt && obItem.ThreadKey != obItem.Connector+":space:"+tt {
+						fmt.Fprintf(os.Stderr, "hq outbox add blocked: proposal %q thread %q mismatches outbox thread %q\n", pid, tt, obItem.ThreadKey)
+						os.Exit(1)
+					}
+				}
+			}
 		}
 		if *noCorroborate {
 			obItem.Corroboration = &outbox.CorroborationSpec{Disabled: true}
@@ -129,7 +182,7 @@ func runOutboxCLI(vaultDir string, args []string) {
 				HoldWindow:     outbox.DefaultCorroborationHoldWindow.String(),
 			}
 		}
-		if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" {
+		if callerConv != "" {
 			if evID, isSilent := kernel.HasSilentDeliveryAutoAttempt(vaultDir, callerConv); isSilent {
 				if evID == "sleep-consolidate" {
 					if dr, ok := vault.LoadDreamRun(vaultDir); ok && strings.TrimSpace(dr.EventID) != "" {
@@ -144,7 +197,7 @@ func runOutboxCLI(vaultDir string, args []string) {
 			fmt.Fprintf(os.Stderr, "hq outbox add failed: %v\n", err)
 			os.Exit(1)
 		}
-		_ = webui.SyncMarkdownConsole(vaultDir)
+		syncConsoleIfAllowed(vaultDir)
 		if *asJSON {
 			printJSON(map[string]interface{}{"item": item, "cooledDown": cooledDown})
 			return
@@ -226,7 +279,7 @@ func runOutboxCLI(vaultDir string, args []string) {
 			fmt.Fprintf(os.Stderr, "hq outbox act failed: %v\n", err)
 			os.Exit(1)
 		}
-		_ = webui.SyncMarkdownConsole(vaultDir)
+		syncConsoleIfAllowed(vaultDir)
 		if *asJSON {
 			printJSON(res)
 			return

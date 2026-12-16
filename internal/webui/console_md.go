@@ -113,7 +113,12 @@ func syncMarkdownConsoleWithTrigger(vaultDir string, obsCacheMaxAge time.Duratio
 
 	if len(state.Pending) > 0 {
 		fmt.Fprintf(&b, "> [!IMPORTANT]\n> **Pending Approvals (`%d` item(s) waiting):**\n", len(state.Pending))
+		withheldPending := 0
 		for _, p := range state.Pending {
+			if approvals.IsUntrustedProposal(vaultDir, p) {
+				withheldPending++
+				continue
+			}
 			short := p.SHA256
 			if len(short) > 12 {
 				short = short[:12]
@@ -135,6 +140,9 @@ func syncMarkdownConsoleWithTrigger(vaultDir string, obsCacheMaxAge time.Duratio
 				}
 			}
 		}
+		if withheldPending > 0 {
+			fmt.Fprintf(&b, "> - %d untrusted staged offer proposal(s) withheld (review in Live HQ Console)\n", withheldPending)
+		}
 		b.WriteString("\n---\n\n")
 	} else {
 		b.WriteString("> [!NOTE]\n> **Pending Approvals (`0` items):** All staged actions have been resolved.\n\n")
@@ -142,9 +150,17 @@ func syncMarkdownConsoleWithTrigger(vaultDir string, obsCacheMaxAge time.Duratio
 
 	if len(state.ProactiveV3.ExpiredProposals) > 0 {
 		fmt.Fprintf(&b, "> [!WARNING]\n> **Timed-Out Approvals Unsent (`%d` item(s)):**\n", len(state.ProactiveV3.ExpiredProposals))
+		withheldExpired := 0
 		for _, rec := range state.ProactiveV3.ExpiredProposals {
+			if approvals.IsUntrustedProposal(vaultDir, rec.Proposal) {
+				withheldExpired++
+				continue
+			}
 			fmt.Fprintf(&b, "> - **`%s`** (`%s` · expired `%s`): %s — run `./bin/hq approvals restage %s`\n",
 				rec.Proposal.ID, rec.Proposal.ActionType, rec.Timestamp, rec.Proposal.Summary, rec.Proposal.ID)
+		}
+		if withheldExpired > 0 {
+			fmt.Fprintf(&b, "> - %d untrusted timed-out offer proposal(s) withheld (review in Live HQ Console)\n", withheldExpired)
 		}
 		b.WriteString("\n")
 	}

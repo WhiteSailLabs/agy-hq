@@ -449,12 +449,17 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 			return writePreToolDeny(w, "Blocked by agy-hq Unattended [Auto] policy: background [Auto] sessions and their subagents cannot prompt via ask_question; route findings via `hq outbox add` or `hq offer stage`.")
 		}
 		if pending, err := approvals.List(vaultDir); err == nil && len(pending) > 0 {
-			if matchedID := askQuestionsReferenceProposal(payload.ToolCall.Args, pending); matchedID != "" {
+			if matchedIDs := askQuestionsReferenceProposals(payload.ToolCall.Args, pending); len(matchedIDs) > 0 {
 				if _, isTaintedCaller := ctx.tainted(); isTaintedCaller || ctx.isSubagent() {
-					return writePreToolDeny(w, fmt.Sprintf("Blocked by agy-hq Human-Presence Approval policy: subagents and quarantined sessions cannot bind or execute 1-tap approval challenges directly for %s. Report %s back to your parent Task Conversation or `[HQ] Front Desk` so the user can approve it there (or approve in the :4242 Console).", matchedID, matchedID))
+					joined := strings.Join(matchedIDs, ", ")
+					return writePreToolDeny(w, fmt.Sprintf("Blocked by agy-hq Human-Presence Approval policy: subagents and quarantined sessions cannot bind or execute 1-tap approval challenges directly for %s. Report %s back to your parent Task Conversation or `[HQ] Front Desk` so the user can approve it there (or approve in the :4242 Console).", joined, joined))
 				}
 			}
-			if overwriteArgs, ok := rewriteAskQuestionsSurgical(vaultDir, payload.ToolCall.Args, pending, payload.ConversationID, payload.TranscriptPath); ok {
+			overwriteArgs, ok, rwErr := rewriteAskQuestionsSurgical(vaultDir, payload.ToolCall.Args, pending, payload.ConversationID, payload.TranscriptPath)
+			if rwErr != nil {
+				return writePreToolDeny(w, fmt.Sprintf("Blocked by agy-hq Human-Presence Approval policy: %v", rwErr))
+			}
+			if ok {
 				return writePreToolAllowOverwrite(w, overwriteArgs)
 			}
 		}

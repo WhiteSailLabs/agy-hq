@@ -79,7 +79,20 @@ func runProposeCLI(rootDir, vaultDir string, args []string) {
 		fmt.Fprintf(os.Stderr, "hq propose failed: %v\n", vErr)
 		os.Exit(1)
 	}
-	if *convID == "" {
+	callerConv, _, isAuto, isSubagent := callerTrustState(vaultDir)
+	isRestrictedCaller := isAuto || isSubagent
+	if isRestrictedCaller && callerConv != "" {
+		if trimmed := strings.TrimSpace(*convID); trimmed != "" && !strings.EqualFold(trimmed, callerConv) {
+			fmt.Fprintf(os.Stderr, "hq propose blocked: restricted callers cannot override --conv (got %q, expected %q)\n", trimmed, callerConv)
+			os.Exit(1)
+		}
+		*convID = callerConv
+		*resumeOnDecide = false
+		*continuation = ""
+		if pinned := resolvePinnedCallerSkill(vaultDir, callerConv); pinned != "" {
+			*originSkill = pinned
+		}
+	} else if *convID == "" {
 		*convID = vault.ResolveConversationID()
 	}
 	if *rsiID != "" {
@@ -89,7 +102,7 @@ func runProposeCLI(rootDir, vaultDir string, args []string) {
 			fmt.Fprintf(os.Stderr, "hq propose --rsi-id=%s failed: %v\n", *rsiID, err)
 			os.Exit(1)
 		}
-		_ = webui.SyncMarkdownConsole(vaultDir)
+		syncConsoleIfAllowed(vaultDir)
 		fmt.Printf("Staged proposal %s (sha256: %s)\n", prop.ID, shortPrefix(prop.SHA256, 12))
 		fmt.Printf("  Approve with: %s approve %s --sha256=%s\n", displayHQCmd(rootDir), prop.ID, shortPrefix(prop.SHA256, 12))
 		return
@@ -157,9 +170,9 @@ func runProposeCLI(rootDir, vaultDir string, args []string) {
 		CommandArgv:       cmdArgv,
 		WorkDir:           *workDir,
 		ConversationID:    *convID,
-		SupersedeConvType: *draftID == "" && *rsiID == "" && !*keepPrior,
+		SupersedeConvType: !isRestrictedCaller && *draftID == "" && *rsiID == "" && !*keepPrior,
 		KeepPrior:         *keepPrior,
-		ResumeOnDecide:    *resumeOnDecide,
+		ResumeOnDecide:    !isRestrictedCaller && *resumeOnDecide,
 		ContinuationNote:  *continuation,
 		OriginSkill:       *originSkill,
 		Metadata:          meta,
@@ -168,7 +181,7 @@ func runProposeCLI(rootDir, vaultDir string, args []string) {
 		fmt.Fprintf(os.Stderr, "hq propose failed: %v\n", err)
 		os.Exit(1)
 	}
-	_ = webui.SyncMarkdownConsole(vaultDir)
+	syncConsoleIfAllowed(vaultDir)
 	fmt.Printf("Staged proposal %s (sha256: %s)\n", prop.ID, shortPrefix(prop.SHA256, 12))
 	if len(prop.RiskFlags) > 0 {
 		fmt.Printf("  ⚠️ Contextual PII Warning: %s\n", strings.Join(prop.RiskFlags, ", "))
@@ -193,7 +206,7 @@ func runApproveCLI(vaultDir string, args []string) {
 		os.Exit(1)
 	}
 	out, err := approvals.ApproveFromCLI(vaultDir, id, *shaPrefix, *capTok)
-	_ = webui.SyncMarkdownConsole(vaultDir)
+	syncConsoleIfAllowed(vaultDir)
 	if out != "" {
 		fmt.Print(out)
 	}

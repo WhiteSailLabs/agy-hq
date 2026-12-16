@@ -426,6 +426,9 @@ func ReconcileLateArrivalUnlocked(existing []OutboxItem, incoming OutboxItem, no
 	nowStr := now.UTC().Format(time.RFC3339)
 	for i := len(existing) - 1; i >= 0; i-- {
 		prev := &existing[i]
+		if !sameTrustPartition(*prev, incoming) {
+			continue
+		}
 		if prev.Tier != TierInterrupt {
 			continue
 		}

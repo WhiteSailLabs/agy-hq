@@ -288,6 +288,8 @@ func Test24hAskTTLAndIssue28TwoPhaseCapRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("live VerifyAskAndMintCap: %v", err)
 	}
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-issue-28")
+	t.Setenv("ANTIGRAVITY_SOURCE_METADATA", "")
 	out, err := approvals.ApproveFromCLI(vaultDir, prop.ID, prop.SHA256[:12], liveCap)
 	if err != nil || !strings.Contains(out, "published-v1.2.0") {
 		t.Fatalf("ApproveFromCLI failed: out=%q err=%v", out, err)

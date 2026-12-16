@@ -570,19 +570,24 @@ func extractQuestionStringOptions(qMap map[string]interface{}) []string {
 	return opts
 }
 
-func findMatchingPendingProposal(qText string, opts []string, pending []approvals.Proposal) *approvals.Proposal {
+func findAllMatchingPendingProposals(qText string, opts []string, pending []approvals.Proposal) []approvals.Proposal {
+	var matched []approvals.Proposal
 	for idx := range pending {
 		pid := pending[idx].ID
-		if strings.Contains(qText, pid) {
-			return &pending[idx]
-		}
-		for _, o := range opts {
-			if strings.Contains(o, pid) {
-				return &pending[idx]
+		found := strings.Contains(qText, pid)
+		if !found {
+			for _, o := range opts {
+				if strings.Contains(o, pid) {
+					found = true
+					break
+				}
 			}
 		}
+		if found {
+			matched = append(matched, pending[idx])
+		}
 	}
-	return nil
+	return matched
 }
 
 func buildCanonicalProposalQuestion(vaultDir string, prop approvals.Proposal, convID, transcriptPath string, origOpts []string) map[string]interface{} {
@@ -697,28 +702,33 @@ func buildCanonicalProposalQuestion(vaultDir string, prop approvals.Proposal, co
 	}
 }
 
-func askQuestionsReferenceProposal(args map[string]interface{}, pending []approvals.Proposal) string {
+func askQuestionsReferenceProposals(args map[string]interface{}, pending []approvals.Proposal) []string {
 	rawList, ok := args["questions"].([]interface{})
 	if !ok || len(rawList) == 0 || len(pending) == 0 {
-		return ""
+		return nil
 	}
+	seen := make(map[string]bool)
+	var ids []string
 	for _, item := range rawList {
 		qMap, isMap := item.(map[string]interface{})
 		if !isMap {
 			continue
 		}
 		qText, _ := qMap["question"].(string)
-		if matched := findMatchingPendingProposal(qText, extractQuestionStringOptions(qMap), pending); matched != nil {
-			return matched.ID
+		for _, matched := range findAllMatchingPendingProposals(qText, extractQuestionStringOptions(qMap), pending) {
+			if !seen[matched.ID] {
+				seen[matched.ID] = true
+				ids = append(ids, matched.ID)
+			}
 		}
 	}
-	return ""
+	return ids
 }
 
-func rewriteAskQuestionsSurgical(vaultDir string, args map[string]interface{}, pending []approvals.Proposal, convID, transcriptPath string) (map[string]interface{}, bool) {
+func rewriteAskQuestionsSurgical(vaultDir string, args map[string]interface{}, pending []approvals.Proposal, convID, transcriptPath string) (map[string]interface{}, bool, error) {
 	rawList, ok := args["questions"].([]interface{})
 	if !ok || len(rawList) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
 	updatedList := make([]interface{}, len(rawList))
 	modifiedAny := false
@@ -731,8 +741,16 @@ func rewriteAskQuestionsSurgical(vaultDir string, args map[string]interface{}, p
 		}
 		qText, _ := qMap["question"].(string)
 		origOpts := extractQuestionStringOptions(qMap)
-		if matchedProp := findMatchingPendingProposal(qText, origOpts, pending); matchedProp != nil {
-			updatedList[i] = buildCanonicalProposalQuestion(vaultDir, *matchedProp, convID, transcriptPath, origOpts)
+		matchedProps := findAllMatchingPendingProposals(qText, origOpts, pending)
+		if len(matchedProps) > 1 {
+			ids := make([]string, len(matchedProps))
+			for j, mp := range matchedProps {
+				ids[j] = mp.ID
+			}
+			return nil, false, fmt.Errorf("ask_question entry %d references multiple pending proposals (%s); present each proposal in its own question", i+1, strings.Join(ids, ", "))
+		}
+		if len(matchedProps) == 1 {
+			updatedList[i] = buildCanonicalProposalQuestion(vaultDir, matchedProps[0], convID, transcriptPath, origOpts)
 			modifiedAny = true
 		} else {
 			updatedList[i] = qMap
@@ -740,12 +758,12 @@ func rewriteAskQuestionsSurgical(vaultDir string, args map[string]interface{}, p
 	}
 
 	if !modifiedAny {
-		return nil, false
+		return nil, false, nil
 	}
 	overwriteArgs := make(map[string]interface{}, len(args))
 	for k, v := range args {
 		overwriteArgs[k] = v
 	}
 	overwriteArgs["questions"] = updatedList
-	return overwriteArgs, true
+	return overwriteArgs, true, nil
 }

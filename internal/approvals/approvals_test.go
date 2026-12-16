@@ -251,6 +251,8 @@ func TestHumanPresenceProofIdempotencySupersedeAndHashV2(t *testing.T) {
 	}
 
 	// ApproveFromCLI with minted capTok succeeds once, then rejects replay
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", convID)
+	t.Setenv("ANTIGRAVITY_SOURCE_METADATA", "")
 	out, err := ApproveFromCLI(vaultDir, p2.ID, p2.SHA256[:12], capTok)
 	if err != nil || !strings.Contains(out, "sent-v2") {
 		t.Fatalf("ApproveFromCLI with valid cap failed: out=%q err=%v", out, err)

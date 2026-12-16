@@ -298,6 +298,9 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		}
 		var expiredID string
 		for _, rec := range expiredProps {
+			if approvals.IsUntrustedProposal(vaultDir, rec.Proposal) {
+				continue
+			}
 			if strings.Contains(matchedText, strings.ToLower(rec.Proposal.Summary)) || (rec.Proposal.TargetThreadKey != "" && len(ctxBullets) > 0) {
 				expiredID = rec.Proposal.ID
 				ctxBullets = append(ctxBullets, fmt.Sprintf("Prior staged draft `%s` expired unsent", expiredID))
@@ -695,22 +698,33 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 				if len(sha8) > 12 {
 					sha8 = sha8[:12]
 				}
+				untrusted := approvals.IsUntrustedProposal(vaultDir, p)
+				item := outbox.OutboxItem{
+					SourceSkill: "pulse",
+					Scope:       "approvals",
+					Tier:        outbox.TierInterrupt,
+					IncidentKey: "pulse:proposal:" + p.ID,
+					ProposalIDs: []string{p.ID},
+					Title:       fmt.Sprintf("Approval Expiring in %dm: %s", int(rem.Minutes()), p.Summary),
+					Summary:     fmt.Sprintf("Staged proposal `%s` (%s) expires at %s.", p.ID, p.ActionType, p.ExpiresAt),
+					Decisions: []outbox.DecisionOption{
+						{ID: "approve", Label: "Approve & Execute", Kind: outbox.ActionApproveProposal, ProposalID: p.ID, ProposalSHA: sha8, Recommended: true},
+						{ID: "reject", Label: "Reject / Dismiss", Kind: outbox.ActionRejectProposal, ProposalID: p.ID},
+					},
+				}
+				if untrusted {
+					item.Tainted = true
+					item.Tier = outbox.TierBriefRollup
+					item.Connector = strings.TrimSpace(p.TargetConnector)
+					item.Account = strings.TrimSpace(p.TargetAccount)
+					item.ThreadKey = strings.TrimSpace(p.TargetThreadKey)
+					item.SourceConvID = strings.TrimSpace(p.ConversationID)
+					item.Title = fmt.Sprintf("Staged Offer Expiring in %dm (%s)", int(rem.Minutes()), p.ActionType)
+				}
 				candidates = append(candidates, candidateEmission{
 					detector: "D6:proposal_ttl",
 					dedupKey: dk,
-					item: outbox.OutboxItem{
-						SourceSkill: "pulse",
-						Scope:       "approvals",
-						Tier:        outbox.TierInterrupt,
-						IncidentKey: "pulse:proposal:" + p.ID,
-						ProposalIDs: []string{p.ID},
-						Title:       fmt.Sprintf("Approval Expiring in %dm: %s", int(rem.Minutes()), p.Summary),
-						Summary:     fmt.Sprintf("Staged proposal `%s` (%s) expires at %s.", p.ID, p.ActionType, p.ExpiresAt),
-						Decisions: []outbox.DecisionOption{
-							{ID: "approve", Label: "Approve & Execute", Kind: outbox.ActionApproveProposal, ProposalID: p.ID, ProposalSHA: sha8, Recommended: true},
-							{ID: "reject", Label: "Reject / Dismiss", Kind: outbox.ActionRejectProposal, ProposalID: p.ID},
-						},
-					},
+					item:     item,
 				})
 			}
 		}
@@ -718,22 +732,33 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 	for _, rec := range expiredProps {
 		dk := "d6:expired:" + rec.Proposal.ID
 		if !alreadyFired(dk) {
+			untrusted := approvals.IsUntrustedProposal(vaultDir, rec.Proposal)
+			item := outbox.OutboxItem{
+				SourceSkill: "pulse",
+				Scope:       "approvals",
+				Tier:        outbox.TierInterrupt,
+				IncidentKey: "pulse:proposal:" + rec.Proposal.ID,
+				ProposalIDs: []string{rec.Proposal.ID},
+				Title:       fmt.Sprintf("Staged Approval Expired Unsent: %s", rec.Proposal.Summary),
+				Summary:     fmt.Sprintf("Proposal `%s` (%s) expired at %s without being sent. Re-open a fresh 24h approval card or dismiss if no longer needed.", rec.Proposal.ID, rec.Proposal.ActionType, rec.Timestamp),
+				Decisions: []outbox.DecisionOption{
+					{ID: "restage", Label: "Re-open Timed-Out Card", Kind: outbox.ActionRestageProposal, ProposalID: rec.Proposal.ID, Recommended: true},
+					{ID: "handled", Label: "No Longer Needed — Dismiss", Kind: outbox.ActionDismissHandled},
+				},
+			}
+			if untrusted {
+				item.Tainted = true
+				item.Tier = outbox.TierBriefRollup
+				item.Connector = strings.TrimSpace(rec.Proposal.TargetConnector)
+				item.Account = strings.TrimSpace(rec.Proposal.TargetAccount)
+				item.ThreadKey = strings.TrimSpace(rec.Proposal.TargetThreadKey)
+				item.SourceConvID = strings.TrimSpace(rec.Proposal.ConversationID)
+				item.Title = fmt.Sprintf("Staged Offer Expired Unsent (%s)", rec.Proposal.ActionType)
+			}
 			candidates = append(candidates, candidateEmission{
 				detector: "D6:proposal_expired",
 				dedupKey: dk,
-				item: outbox.OutboxItem{
-					SourceSkill: "pulse",
-					Scope:       "approvals",
-					Tier:        outbox.TierInterrupt,
-					IncidentKey: "pulse:proposal:" + rec.Proposal.ID,
-					ProposalIDs: []string{rec.Proposal.ID},
-					Title:       fmt.Sprintf("Staged Approval Expired Unsent: %s", rec.Proposal.Summary),
-					Summary:     fmt.Sprintf("Proposal `%s` (%s) expired at %s without being sent. Re-open a fresh 24h approval card or dismiss if no longer needed.", rec.Proposal.ID, rec.Proposal.ActionType, rec.Timestamp),
-					Decisions: []outbox.DecisionOption{
-						{ID: "restage", Label: "Re-open Timed-Out Card", Kind: outbox.ActionRestageProposal, ProposalID: rec.Proposal.ID, Recommended: true},
-						{ID: "handled", Label: "No Longer Needed — Dismiss", Kind: outbox.ActionDismissHandled},
-					},
-				},
+				item:     item,
 			})
 		} else {
 			rep.SkippedCount++
