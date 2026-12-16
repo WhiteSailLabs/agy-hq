@@ -541,7 +541,7 @@ func HandleSessionStart(r io.Reader, w io.Writer, vaultDir string) error {
 				if len(short) > 12 {
 					short = short[:12]
 				}
-				lines = append(lines, fmt.Sprintf("- `%s` (%s · sha256:%s): %s — `%s`", p.ID, p.ActionType, short, p.Summary, p.Command))
+				lines = append(lines, fmt.Sprintf("- `%s` (%s · sha256:%s): %s — `%s`", p.ID, p.ActionType, short, p.Summary, approvals.DisplayCommand(p.Command, p.CommandArgv)))
 			}
 			zone2Sections = append(zone2Sections, "## Pending Approvals in Queue\n"+trimBytesPreservingLines(strings.Join(lines, "\n"), 1200))
 		}

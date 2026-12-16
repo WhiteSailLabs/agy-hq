@@ -69,6 +69,16 @@ func runProposeCLI(rootDir, vaultDir string, args []string) {
 	originSkill := fs.String("skill", "", "Optional originating skill slug for signal-to-noise attribution")
 	keepPrior := fs.Bool("keep-prior", false, "Retain older pending proposals of the same type in this conversation")
 	_ = fs.Parse(proposeFlagArgs)
+	if vErr := approvals.ValidateProposeFlags(
+		*actionType,
+		strings.TrimSpace(*cmdStr) != "",
+		len(cmdArgv) > 0,
+		strings.TrimSpace(*draftID) != "",
+		strings.TrimSpace(*rsiID) != "",
+	); vErr != nil {
+		fmt.Fprintf(os.Stderr, "hq propose failed: %v\n", vErr)
+		os.Exit(1)
+	}
 	if *convID == "" {
 		*convID = vault.ResolveConversationID()
 	}

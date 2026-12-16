@@ -347,20 +347,7 @@ func ReadTemplateFile(templateDir, relPath string) ([]byte, error) {
 // ResolveConversationID resolves the active Antigravity conversation ID from the environment
 // (checking ANTIGRAVITY_CONVERSATION_ID first, then ANTIGRAVITY_SOURCE_METADATA JSON).
 func ResolveConversationID() string {
-	if convID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); convID != "" {
-		return convID
-	}
-	if metaRaw := strings.TrimSpace(os.Getenv("ANTIGRAVITY_SOURCE_METADATA")); metaRaw != "" {
-		var meta struct {
-			Tool struct {
-				ConversationID string `json:"conversationId"`
-			} `json:"tool"`
-		}
-		if json.Unmarshal([]byte(metaRaw), &meta) == nil && strings.TrimSpace(meta.Tool.ConversationID) != "" {
-			return strings.TrimSpace(meta.Tool.ConversationID)
-		}
-	}
-	return ""
+	return hostpaths.ResolveConversationID()
 }
 
 // ResolveArtifactDir determines the artifact directory for a conversation ID.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -269,6 +270,24 @@ func EnsureOverlaySkeletonContent(absPath, relTarget string) (string, error) {
 	return "", os.ErrNotExist
 }
 
+var reSafeRSISkillSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+func pathStaysWithinDir(baseDir, targetPath string) bool {
+	baseAbs, err := filepath.Abs(baseDir)
+	if err != nil {
+		return false
+	}
+	targetAbs, err := filepath.Abs(targetPath)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(baseAbs, targetAbs)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 // ResolveTier1Target selects the Tier 1 personal mutation path for a named skillSlug inside vaultDir:
 // - Tier 1A: local/skills/<slug>/SKILL.md when installed in Vault user space (and not a Core OS skill)
 // - Tier 1B: local/memory/rsi/rules/<slug>.md for Core OS skills or plugin skills without a Vault SKILL.md
@@ -278,17 +297,28 @@ func ResolveTier1Target(vaultDir, skillSlug string) (relTarget string, absTarget
 	if slug == "" || slug == "general" || strings.HasPrefix(slug, "internal/") {
 		return "", "", false, fmt.Errorf("general.md overlay is retired; RSI rules must target a named skill slug (got %q; store cross-cutting preferences in Ring-3 memory)", skillSlug)
 	}
+	if !reSafeRSISkillSlug.MatchString(slug) {
+		return "", "", false, fmt.Errorf("invalid RSI skill slug %q (expected lowercase slug matching ^[a-z0-9][a-z0-9_-]{0,63}$)", skillSlug)
+	}
 	if extension.NonOverridableCoreSkills[slug] {
 		return "", "", false, fmt.Errorf("quarantine skill %q is non-overridable", slug)
 	}
 	if !vault.IsCoreOSSkill(slug) {
-		vaultSkillAbs := filepath.Join(vaultDir, "skills", slug, "SKILL.md")
+		skillsRoot := filepath.Join(vaultDir, "skills")
+		vaultSkillAbs := filepath.Clean(filepath.Join(skillsRoot, slug, "SKILL.md"))
+		if !pathStaysWithinDir(skillsRoot, vaultSkillAbs) {
+			return "", "", false, fmt.Errorf("skill path %q escapes Vault skills directory", skillSlug)
+		}
 		if _, sErr := os.Stat(vaultSkillAbs); sErr == nil {
 			return filepath.ToSlash(filepath.Join("local", "skills", slug, "SKILL.md")), vaultSkillAbs, false, nil
 		}
 	}
+	rulesRoot := filepath.Join(vaultDir, "memory", "rsi", "rules")
 	relOverlay := filepath.ToSlash(filepath.Join("local", "memory", "rsi", "rules", slug+".md"))
-	absOverlay := filepath.Join(vaultDir, "memory", "rsi", "rules", slug+".md")
+	absOverlay := filepath.Clean(filepath.Join(rulesRoot, slug+".md"))
+	if !pathStaysWithinDir(rulesRoot, absOverlay) {
+		return "", "", false, fmt.Errorf("overlay path %q escapes Vault RSI rules directory", skillSlug)
+	}
 	return relOverlay, absOverlay, true, nil
 }
 

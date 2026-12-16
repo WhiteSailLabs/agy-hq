@@ -368,7 +368,7 @@
         <blockquote class="preview-quote">{{draftPayload .}}</blockquote>
       </div>
       {{end}}
-      <pre class="code-block">{{.Command}}</pre>
+      <pre class="code-block">{{displayCmd .}}</pre>
       <div class="actions">
         <button type="button" class="btn btn-approve" data-hq-action="approve" data-id="{{.ID}}" data-sha="{{shortSHA .SHA256}}">
           ✓ Approve ({{shortSHA .SHA256}})
@@ -1900,12 +1900,15 @@ function renderAllFromState(state) {
         const previewHtml = preview
           ? '<div class="preview-box"><div class="preview-title">💬 Message Preview</div><blockquote class="preview-quote">' + escapeHTML(preview) + '</blockquote></div>'
           : '';
+        const dispCmd = (Array.isArray(p.commandArgv) && p.commandArgv.length > 0)
+          ? p.commandArgv.map(a => /^[A-Za-z0-9_./:@=+-]+$/.test(a) ? a : "'" + String(a).replace(/'/g, "'\\''") + "'").join(' ')
+          : (p.command || '');
         html += '<div class="card pending-hero" id="proposal-' + escapeHTML(p.id) + '">' +
           '<div class="meta-row"><div><strong style="font-size:13px">' + escapeHTML(p.summary) + '</strong></div>' +
           '<span class="badge badge-warn">' + escapeHTML(p.actionType) + '</span></div>' +
           '<div class="muted" style="margin:4px 0">ID: <code>' + escapeHTML(p.id) + '</code> · SHA-256: <code title="' + escapeHTML(p.sha256) + '">' + escapeHTML(shortSha) + '</code>' + expHtml + '</div>' +
           piiHtml + previewHtml +
-          '<pre class="code-block">' + escapeHTML(p.command) + '</pre>' +
+          '<pre class="code-block">' + escapeHTML(dispCmd) + '</pre>' +
           '<div class="actions">' +
           '<button type="button" class="btn btn-approve" data-hq-action="approve" data-id="' + escapeHTML(p.id) + '" data-sha="' + escapeHTML(shortSha) + '">✓ Approve (' + escapeHTML(shortSha) + ')</button>' +
           '<button type="button" class="btn btn-reject" data-hq-action="reject" data-id="' + escapeHTML(p.id) + '">✕ Reject</button>' +

@@ -126,7 +126,7 @@ func syncMarkdownConsoleWithTrigger(vaultDir string, obsCacheMaxAge time.Duratio
 			if p.ExpiresAt != "" {
 				expBadge = fmt.Sprintf(" · `expires:%s`", p.ExpiresAt)
 			}
-			fmt.Fprintf(&b, "> - **`%s`** (`%s` · `sha256:%s`%s%s): %s — `%s`\n", p.ID, p.ActionType, short, expBadge, piiBadge, p.Summary, p.Command)
+			fmt.Fprintf(&b, "> - **`%s`** (`%s` · `sha256:%s`%s%s): %s — `%s`\n", p.ID, p.ActionType, short, expBadge, piiBadge, p.Summary, approvals.DisplayCommand(p.Command, p.CommandArgv))
 			if payload := proposalDraftPayload(p); payload != "" {
 				previewText := store.TruncateRunes(payload, 600)
 				b.WriteString(">   > **Message Preview:**\n")

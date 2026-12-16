@@ -16,6 +16,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/pulse"
@@ -210,6 +211,7 @@ func runOutboxCLI(vaultDir string, args []string) {
 		}
 
 	case "act":
+		denyIfCallerRestricted(vaultDir, "outbox act")
 		itemID, flagArgs := splitFirstPositionalAndFlags(rest)
 		fs := flag.NewFlagSet("outbox act", flag.ExitOnError)
 		optID := fs.String("option", "", "DecisionOption ID to execute in 0 LLM tokens")
@@ -219,7 +221,7 @@ func runOutboxCLI(vaultDir string, args []string) {
 			fmt.Fprintln(os.Stderr, "usage: hq outbox act <item-id> --option=<opt-id> [--json]")
 			os.Exit(1)
 		}
-		res, err := pulse.ExecuteDecision(vaultDir, itemID, *optID, now)
+		res, err := pulse.ExecuteDecisionWithContext(vaultDir, itemID, *optID, pulse.DecisionExecContext{Source: pulse.DecisionSourceCLI}, now)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq outbox act failed: %v\n", err)
 			os.Exit(1)
@@ -279,6 +281,18 @@ func runIdeasCLI(vaultDir string, args []string) {
 			fmt.Fprintln(os.Stderr, "usage: hq ideas promote <idea-id> [--spawn] [--dry-run] [--json]")
 			os.Exit(1)
 		}
+		if *spawn {
+			denyIfCallerRestricted(vaultDir, "ideas promote --spawn")
+			existing, gErr := outbox.GetByID(vaultDir, id)
+			if gErr != nil {
+				fmt.Fprintf(os.Stderr, "hq ideas promote failed: %v\n", gErr)
+				os.Exit(1)
+			}
+			if existing.Tainted {
+				fmt.Fprintf(os.Stderr, "hq ideas promote --spawn denied: tainted item %s cannot spawn an interactive task conversation\n", id)
+				os.Exit(1)
+			}
+		}
 		item, err := outbox.PromoteIdea(vaultDir, id, now)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq ideas promote failed: %v\n", err)
@@ -286,11 +300,6 @@ func runIdeasCLI(vaultDir string, args []string) {
 		}
 		var spawnOut string
 		if *spawn {
-			denyIfCallerTainted(vaultDir, "ideas promote --spawn")
-			if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
-				fmt.Fprintln(os.Stderr, "hq ideas promote --spawn denied: autonomous [Auto] workers cannot spawn interactive task conversations")
-				os.Exit(1)
-			}
 			slug := item.SuggestedSlug
 			if slug == "" {
 				slug = item.Scope + "-" + strings.ToLower(item.ID)
@@ -1035,6 +1044,10 @@ func runEventsCLI(vaultDir string, args []string) {
 
 	case "token":
 		denyIfCallerTainted(vaultDir, "events token")
+		if hostpaths.HasAgentSessionEnv() {
+			fmt.Fprintln(os.Stderr, "hq events token blocked: daemon_token cannot be read or rotated inside an agent session")
+			os.Exit(1)
+		}
 		fs := flag.NewFlagSet("events token", flag.ExitOnError)
 		rotate := fs.Bool("rotate", false, "Regenerate local/private/daemon_token")
 		asJSON := fs.Bool("json", false, "Output JSON")

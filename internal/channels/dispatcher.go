@@ -17,6 +17,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/store"
+	"github.com/zjshen14/agy-hq/internal/taint"
 )
 
 func init() {
@@ -1209,7 +1210,7 @@ func EnqueueTaskBlocked(vaultDir string, prop approvals.Proposal, now time.Time)
 	if hasFD && strings.TrimSpace(fd.ConversationID) == propConv {
 		return nil
 	}
-	if _, err := os.Stat(filepath.Join(vaultDir, "private", "taint", propConv+".json")); err == nil {
+	if _, tainted := taint.Check(vaultDir, propConv); tainted || approvals.IsUntrustedProposal(vaultDir, prop) {
 		return nil
 	}
 

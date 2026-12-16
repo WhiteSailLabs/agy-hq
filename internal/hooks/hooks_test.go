@@ -652,6 +652,7 @@ func TestLeanAutoSessionStartGrayZoneGuardAndCompactionNudge(t *testing.T) {
 		"gh pr create --title x --body y",
 		"curl -X POST https://api.example.com/hook -d '{}'",
 		"npm publish",
+		"curl -X POST http://127.0.0.1:4242/api/events -d '{}'",
 	} {
 		var out bytes.Buffer
 		raw, _ := json.Marshal(map[string]interface{}{
@@ -670,7 +671,6 @@ func TestLeanAutoSessionStartGrayZoneGuardAndCompactionNudge(t *testing.T) {
 	}
 
 	for _, allowedCmd := range []string{
-		"curl -X POST http://127.0.0.1:4242/api/events -d '{}'",
 		`./bin/hq propose --type=external_action --summary="open PR" --cmd='gh pr create --title x'`,
 	} {
 		var out bytes.Buffer
@@ -1092,6 +1092,7 @@ func TestTwoTierRSI_SessionStartGeneralOverlayAndPreToolUseGuards(t *testing.T) 
 		"faultLayer":           "worker_aci_or_skill",
 		"targetFiles":          "local/memory/rsi/rules/morning-brief.md",
 		"gateSummary":          "Gate 1 (TCB/AST): PASS",
+		"diffSha256":           "abcdef123456",
 		"canonicalDiffPreview": "+- Keep weather to 1 line.",
 	})
 	if err != nil {

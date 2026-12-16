@@ -204,7 +204,10 @@ func consoleTemplateFuncs() template.FuncMap {
 			return s
 		},
 		"draftPayload": proposalDraftPayload,
-		"base":         filepath.Base,
+		"displayCmd": func(p approvals.Proposal) string {
+			return approvals.DisplayCommand(p.Command, p.CommandArgv)
+		},
+		"base": filepath.Base,
 		"mulf": func(a, b float64) float64 {
 			return a * b
 		},

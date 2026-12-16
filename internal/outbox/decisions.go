@@ -118,10 +118,20 @@ func ValidateDecisionOptions(item *OutboxItem) error {
 				return fmt.Errorf("tainted outbox item may not emit skip_checklist decision %q", opt.ID)
 			}
 		case ActionSpawnInvestigation:
+			if item.Tainted {
+				return fmt.Errorf("tainted outbox item may not emit spawn_investigation decision %q", opt.ID)
+			}
 			if !reSafeSkillSlug.MatchString(opt.SkillSlug) {
 				return fmt.Errorf("decision %q (spawn_investigation) requires valid skillSlug", opt.ID)
 			}
+		case ActionPromoteGoal:
+			if item.Tainted {
+				return fmt.Errorf("tainted outbox item may not emit promote_goal decision %q", opt.ID)
+			}
 		case ActionParkUntil:
+			if item.Tainted && opt.GoalSlug != "" {
+				return fmt.Errorf("tainted outbox item may not emit park_until decision %q targeting a goal", opt.ID)
+			}
 			if opt.ParkHorizon == "" {
 				opt.ParkHorizon = "24h"
 			}

@@ -62,8 +62,8 @@ func TestExecuteDecisionOptionsZeroToken(t *testing.T) {
 	if len(goals) != 1 || goals[0].Checklist[0].Status != kernel.ChecklistSkipped {
 		t.Fatalf("expected checklist item skipped, got %+v", goals)
 	}
-	// 3. Execute spawn_investigation
-	r3, err := ExecuteDecision(vaultDir, item.ID, "inv", now)
+	// 3. Execute spawn_investigation (restricted to Console daemon HTTP)
+	r3, err := ExecuteDecisionWithContext(vaultDir, item.ID, "inv", DecisionExecContext{Source: DecisionSourceDaemonHTTP}, now)
 	if err != nil || r3.EventID == "" {
 		t.Fatalf("spawn_investigation failed: %+v (%v)", r3, err)
 	}

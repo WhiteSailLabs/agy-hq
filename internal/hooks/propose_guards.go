@@ -14,10 +14,10 @@ import (
 )
 
 var (
-	reHQPropose    = regexp.MustCompile(`(?i)(?:^|&&|;)\s*(?:\S+/)?hq\s+propose\b`)
-	reCmdFlagValue = regexp.MustCompile(`--cmd=(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s;&|$` + "`" + `<>()#'"]+)`)
+	reHQPropose = regexp.MustCompile(`(?i)(?:^|&&|;)\s*(?:\S+/)?hq\s+propose\b`)
 
 	reChannelAPIRoute = regexp.MustCompile(`(?i)/api/channels(?:/|%2f|%5c|$|[\s"'])`)
+	reEventsAPIRoute  = regexp.MustCompile(`(?i)/api/events(?:/|%2f|%5c|$|[\s"'?])`)
 
 	reDoubleQuotedCmdSubst = regexp.MustCompile(`--cmd="(?:\\.|[^"\\])*(?:\$\(|` + "`" + `)`)
 	reHQOutboundBodyCmd    = regexp.MustCompile(`(?i)(?:^|[\s;&|])(?:go\s+run\s+\./cmd/hq|(?:\S+/)?hq)\s+(?:gchat\s+(?:propose|stage-send|draft)|propose|gmail\s+(?:draft|propose))\b`)
@@ -67,89 +67,119 @@ func isBlockedDelegateGatewayShell(cmdLine string) bool {
 	})
 }
 
-func hasBlockedHQSubcommandPair(cmdLine, topCmd string, blockedSubs map[string]bool) bool {
-	for _, seg := range obs.SplitShellSegmentsUnquoted(cmdLine) {
-		toks, _ := approvals.TokenizeShellWords(seg, false)
-		// Strip leading env assignments (`FOO=bar`), `env [-u X / --unset=X / -i / --]`, `command`, `exec`, `nohup`, `nice`, `timeout <dur>`
-		i := 0
-		for i < len(toks) {
-			t := toks[i]
-			if strings.Contains(t, "=") && !strings.HasPrefix(t, "-") {
-				i++
-				continue
-			}
-			switch t {
-			case "env":
-				i++
-				for i < len(toks) {
-					et := toks[i]
-					if et == "--" {
-						i++
-						break
-					}
-					if et == "-u" || et == "--unset" || et == "-C" || et == "--chdir" || et == "-S" {
-						i += 2
-						continue
-					}
-					if strings.HasPrefix(et, "-") || strings.Contains(et, "=") {
-						i++
-						continue
-					}
-					break
-				}
-				continue
-			case "command", "exec", "nohup", "builtin":
-				i++
-				for i < len(toks) && strings.HasPrefix(toks[i], "-") {
-					i++
-				}
-				continue
-			case "nice":
-				i++
-				if i < len(toks) && (toks[i] == "-n" || strings.HasPrefix(toks[i], "--adjustment")) {
-					if toks[i] == "-n" {
-						i += 2
-					} else {
-						i++
-					}
-				}
-				continue
-			case "timeout":
-				i++
-				for i < len(toks) && strings.HasPrefix(toks[i], "-") {
-					if toks[i] == "-k" || toks[i] == "-s" {
-						i += 2
-					} else {
-						i++
-					}
-				}
-				if i < len(toks) {
-					i++ // duration arg
-				}
-				continue
-			}
-			break
-		}
-		if i >= len(toks) {
+// isBlockedOutboxActShell detects quote/env/`go run`-wrapped invocations of `hq outbox act`.
+func isBlockedOutboxActShell(cmdLine string) bool {
+	return hasBlockedHQSubcommandPair(cmdLine, "outbox", map[string]bool{
+		"act": true,
+	})
+}
+
+// isBlockedEventsTokenShell detects quote/env/`go run`-wrapped invocations of `hq events token`.
+func isBlockedEventsTokenShell(cmdLine string) bool {
+	return hasBlockedHQSubcommandPair(cmdLine, "events", map[string]bool{
+		"token": true,
+	})
+}
+
+// isBlockedEventsAPIShell detects direct shell references to the daemon `/api/events` endpoint.
+func isBlockedEventsAPIShell(cmdLine string) bool {
+	return reEventsAPIRoute.MatchString(cmdLine)
+}
+
+func extractHQSegmentArgs(seg string) ([]string, bool) {
+	toks, ok := approvals.TokenizeShellWords(seg, false)
+	if !ok {
+		return nil, false
+	}
+	// Strip leading env assignments (`FOO=bar`), `env [-u X / --unset=X / -i / --]`, `command`, `exec`, `nohup`, `nice`, `timeout <dur>`
+	i := 0
+	for i < len(toks) {
+		t := toks[i]
+		if strings.Contains(t, "=") && !strings.HasPrefix(t, "-") {
+			i++
 			continue
 		}
-		rest := toks[i:]
-		// Normalize `go run [flags] ./cmd/hq[/] <args...>` -> `hq <args...>`
-		base0 := strings.ToLower(strings.TrimSuffix(filepath.Base(rest[0]), ".exe"))
-		if base0 == "go" && len(rest) >= 3 && rest[1] == "run" {
-			j := 2
-			for j < len(rest) && strings.HasPrefix(rest[j], "-") {
-				j++
+		switch t {
+		case "env":
+			i++
+			for i < len(toks) {
+				et := toks[i]
+				if et == "--" {
+					i++
+					break
+				}
+				if et == "-u" || et == "--unset" || et == "-C" || et == "--chdir" || et == "-S" {
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(et, "-") || strings.Contains(et, "=") {
+					i++
+					continue
+				}
+				break
 			}
-			if j < len(rest) {
-				pkgClean := strings.TrimSuffix(filepath.ToSlash(strings.TrimSpace(rest[j])), "/")
-				if strings.HasSuffix(pkgClean, "cmd/hq") {
-					rest = append([]string{"hq"}, rest[j+1:]...)
-					base0 = "hq"
+			continue
+		case "command", "exec", "nohup", "builtin":
+			i++
+			for i < len(toks) && strings.HasPrefix(toks[i], "-") {
+				i++
+			}
+			continue
+		case "nice":
+			i++
+			if i < len(toks) && (toks[i] == "-n" || strings.HasPrefix(toks[i], "--adjustment")) {
+				if toks[i] == "-n" {
+					i += 2
+				} else {
+					i++
 				}
 			}
+			continue
+		case "timeout":
+			i++
+			for i < len(toks) && strings.HasPrefix(toks[i], "-") {
+				if toks[i] == "-k" || toks[i] == "-s" {
+					i += 2
+				} else {
+					i++
+				}
+			}
+			if i < len(toks) {
+				i++ // duration arg
+			}
+			continue
 		}
-		if base0 != "hq" {
+		break
+	}
+	if i >= len(toks) {
+		return nil, true
+	}
+	rest := toks[i:]
+	// Normalize `go run [flags] ./cmd/hq[/] <args...>` -> `hq <args...>`
+	base0 := strings.ToLower(strings.TrimSuffix(filepath.Base(rest[0]), ".exe"))
+	if base0 == "go" && len(rest) >= 3 && rest[1] == "run" {
+		j := 2
+		for j < len(rest) && strings.HasPrefix(rest[j], "-") {
+			j++
+		}
+		if j < len(rest) {
+			pkgClean := strings.TrimSuffix(filepath.ToSlash(strings.TrimSpace(rest[j])), "/")
+			if strings.HasSuffix(pkgClean, "cmd/hq") {
+				rest = append([]string{"hq"}, rest[j+1:]...)
+				base0 = "hq"
+			}
+		}
+	}
+	if base0 != "hq" {
+		return nil, true
+	}
+	return rest, true
+}
+
+func hasBlockedHQSubcommandPair(cmdLine, topCmd string, blockedSubs map[string]bool) bool {
+	for _, seg := range obs.SplitShellSegmentsUnquoted(cmdLine) {
+		rest, ok := extractHQSegmentArgs(seg)
+		if !ok || len(rest) == 0 {
 			continue
 		}
 		// Find first positional subcommands after `hq`
@@ -214,26 +244,106 @@ func hasUnsafeDoubleQuotedDollar(cmdLine string) bool {
 	return false
 }
 
-func extractProposeCmdForValidation(cmdLine string) (hasCmd bool, cmdVal string, argv []string) {
-	if strings.Contains(cmdLine, "--draft") || strings.Contains(cmdLine, "--rsi-id") {
-		return false, "", nil
+type proposeCmdSpec struct {
+	cmd  string
+	argv []string
+}
+
+func isHQProposeShell(cmdLine string) bool {
+	if reHQPropose.MatchString(cmdLine) {
+		return true
 	}
-	if m := reCmdFlagValue.FindString(cmdLine); m != "" {
-		raw := strings.TrimPrefix(m, "--cmd=")
-		if len(raw) >= 2 && raw[0] == '\'' && raw[len(raw)-1] == '\'' {
-			raw = raw[1 : len(raw)-1]
-		} else if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
-			raw = strings.ReplaceAll(strings.ReplaceAll(raw[1:len(raw)-1], `\"`, `"`), `\\`, `\`)
-		}
-		return true, raw, nil
-	}
-	if idx := strings.Index(cmdLine, " -- "); idx >= 0 {
-		rest := strings.TrimSpace(cmdLine[idx+4:])
-		if rest != "" {
-			return true, "", strings.Fields(rest)
+	for _, seg := range obs.SplitShellSegmentsUnquoted(cmdLine) {
+		rest, ok := extractHQSegmentArgs(seg)
+		if ok && len(rest) >= 2 && strings.EqualFold(strings.TrimSpace(rest[1]), "propose") {
+			return true
 		}
 	}
-	return false, "", nil
+	return false
+}
+
+func inspectProposeShellCommands(cmdLine string) ([]proposeCmdSpec, error) {
+	var specs []proposeCmdSpec
+	for _, seg := range obs.SplitShellSegmentsUnquoted(cmdLine) {
+		rest, ok := extractHQSegmentArgs(seg)
+		if !ok {
+			if reHQPropose.MatchString(seg) {
+				return nil, fmt.Errorf("malformed or unclosed quote in `hq propose` command")
+			}
+			continue
+		}
+		if len(rest) < 2 || !strings.EqualFold(strings.TrimSpace(rest[1]), "propose") {
+			continue
+		}
+		var (
+			hasCmd     bool
+			cmdVal     string
+			argv       []string
+			hasDraft   bool
+			hasRSI     bool
+			actionType string
+		)
+		args := rest[2:]
+		for i := 0; i < len(args); i++ {
+			tok := args[i]
+			if tok == "--" {
+				argv = args[i+1:]
+				break
+			}
+			if !strings.HasPrefix(tok, "-") || tok == "-" {
+				continue
+			}
+			norm := strings.TrimPrefix(strings.TrimPrefix(tok, "-"), "-")
+			name := norm
+			val := ""
+			hasEq := false
+			if eq := strings.IndexByte(norm, '='); eq >= 0 {
+				name = norm[:eq]
+				val = norm[eq+1:]
+				hasEq = true
+			}
+			readNext := func() string {
+				if hasEq {
+					return val
+				}
+				if i+1 < len(args) {
+					i++
+					return args[i]
+				}
+				return ""
+			}
+			switch name {
+			case "cmd":
+				v := readNext()
+				if strings.TrimSpace(v) != "" {
+					hasCmd = true
+					cmdVal = v
+				}
+			case "draft":
+				v := readNext()
+				if strings.TrimSpace(v) != "" {
+					hasDraft = true
+				}
+			case "rsi-id":
+				v := readNext()
+				if strings.TrimSpace(v) != "" {
+					hasRSI = true
+				}
+			case "type":
+				actionType = strings.TrimSpace(readNext())
+			case "summary", "account", "workdir", "conv", "ttl", "continuation", "skill", "message", "body":
+				_ = readNext()
+			}
+		}
+		hasArgv := len(argv) > 0
+		if err := approvals.ValidateProposeFlags(actionType, hasCmd, hasArgv, hasDraft, hasRSI); err != nil {
+			return nil, err
+		}
+		if !hasDraft && !hasRSI && (hasCmd || hasArgv) {
+			specs = append(specs, proposeCmdSpec{cmd: cmdVal, argv: argv})
+		}
+	}
+	return specs, nil
 }
 
 // hasUnquotedShellChainingOrSubst reports whether s contains any shell chaining/piping operator outside quotes
@@ -514,30 +624,39 @@ func buildCanonicalProposalQuestion(vaultDir string, prop approvals.Proposal, co
 		shaShort = shaShort[:12]
 	}
 	var canonicalQ string
+	hasVerifiedDraftMeta := meta["draftId"] != "" && strings.TrimSpace(bodyPreview) != "" && hashShort != ""
+	hasVerifiedRSIMeta := meta["rsiId"] != "" && strings.TrimSpace(meta["canonicalDiffPreview"]) != "" && hashShort != ""
 	switch prop.ActionType {
 	case "gchat_send":
-		threadLabel := meta["threadId"]
-		if threadLabel == "" {
-			threadLabel = "(new message)"
+		if hasVerifiedDraftMeta {
+			threadLabel := meta["threadId"]
+			if threadLabel == "" {
+				threadLabel = "(new message)"
+			}
+			canonicalQ = fmt.Sprintf(
+				"Approve sending Google Chat Message %s?\n• Account: %s (%s)\n• Space: %s [%s]\n• Thread: %s\n• Message: %s\n• Draft Hash: %s",
+				meta["draftId"], meta["account"], fromVal, spaceName, spaceID, threadLabel, bodyPreview, hashShort,
+			)
 		}
-		canonicalQ = fmt.Sprintf(
-			"Approve sending Google Chat Message %s?\n• Account: %s (%s)\n• Space: %s [%s]\n• Thread: %s\n• Message: %s\n• Draft Hash: %s",
-			meta["draftId"], meta["account"], fromVal, spaceName, spaceID, threadLabel, bodyPreview, hashShort,
-		)
 	case "rsi_patch", "rsi_skill_patch", "rsi_overlay":
-		canonicalQ = fmt.Sprintf(
-			"Approve RSI Self-Improvement Patch %s (%s)?\n• Hypothesis: %s (%s)\n• Fault Layer: %s\n• Target Files: %s\n• Verification Scorecard: %s\n• Diff SHA-256: %s\n• Diff Preview:\n%s",
-			prop.ID, meta["ringLabel"], meta["rsiId"], meta["title"], meta["faultLayer"], meta["targetFiles"], meta["gateSummary"], hashShort, meta["canonicalDiffPreview"],
-		)
+		if hasVerifiedRSIMeta {
+			canonicalQ = fmt.Sprintf(
+				"Approve RSI Self-Improvement Patch %s (%s)?\n• Hypothesis: %s (%s)\n• Fault Layer: %s\n• Target Files: %s\n• Verification Scorecard: %s\n• Diff SHA-256: %s\n• Diff Preview:\n%s",
+				prop.ID, meta["ringLabel"], meta["rsiId"], meta["title"], meta["faultLayer"], meta["targetFiles"], meta["gateSummary"], hashShort, meta["canonicalDiffPreview"],
+			)
+		}
 	case "gmail_send":
-		canonicalQ = fmt.Sprintf(
-			"Approve sending Gmail Draft %s?\n• From: %s\n• To: %s\n• Subject: %s\n• Body: %s\n• Draft Hash: %s",
-			meta["draftId"], fromVal, toVal, subjVal, bodyPreview, hashShort,
-		)
-	default:
+		if hasVerifiedDraftMeta {
+			canonicalQ = fmt.Sprintf(
+				"Approve sending Gmail Draft %s?\n• From: %s\n• To: %s\n• Subject: %s\n• Body: %s\n• Draft Hash: %s",
+				meta["draftId"], fromVal, toVal, subjVal, bodyPreview, hashShort,
+			)
+		}
+	}
+	if canonicalQ == "" {
 		canonicalQ = fmt.Sprintf(
 			"Approve outbound action %s (%s)?\n• Summary: %s\n• Command: %s",
-			prop.ID, prop.ActionType, prop.Summary, prop.Command,
+			prop.ID, prop.ActionType, prop.Summary, approvals.DisplayCommand(prop.Command, prop.CommandArgv),
 		)
 	}
 	if hasPIIWarning {

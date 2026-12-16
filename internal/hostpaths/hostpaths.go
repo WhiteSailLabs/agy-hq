@@ -11,6 +11,33 @@ import (
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
+// ResolveConversationID resolves the active Antigravity conversation ID from the environment
+// (checking ANTIGRAVITY_CONVERSATION_ID first, then ANTIGRAVITY_SOURCE_METADATA JSON).
+func ResolveConversationID() string {
+	if convID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); convID != "" {
+		return convID
+	}
+	if metaRaw := strings.TrimSpace(os.Getenv("ANTIGRAVITY_SOURCE_METADATA")); metaRaw != "" {
+		var meta struct {
+			Tool struct {
+				ConversationID string `json:"conversationId"`
+			} `json:"tool"`
+		}
+		if json.Unmarshal([]byte(metaRaw), &meta) == nil && strings.TrimSpace(meta.Tool.ConversationID) != "" {
+			return strings.TrimSpace(meta.Tool.ConversationID)
+		}
+	}
+	return ""
+}
+
+// HasAgentSessionEnv reports whether the current process carries Antigravity agent session
+// environment markers (conversation ID, source metadata, or trajectory ID).
+func HasAgentSessionEnv() bool {
+	return ResolveConversationID() != "" ||
+		strings.TrimSpace(os.Getenv("ANTIGRAVITY_SOURCE_METADATA")) != "" ||
+		strings.TrimSpace(os.Getenv("ANTIGRAVITY_TRAJECTORY_ID")) != ""
+}
+
 // Roots holds canonical resolved Antigravity host directories across standard and enterprise layouts.
 type Roots struct {
 	HomeDir       string `json:"homeDir"`

@@ -157,7 +157,10 @@ func registerProactiveV3Routes(mux *http.ServeMux, vaultDir, csrfToken string) {
 	})
 
 	registerCSRFPost(mux, vaultDir, csrfToken, "/api/outbox/act", true, func(p postActionPayload) csrfPostResult {
-		res, err := pulse.ExecuteDecision(vaultDir, p.ID, p.Option, time.Now())
+		res, err := pulse.ExecuteDecisionWithContext(vaultDir, p.ID, p.Option, pulse.DecisionExecContext{
+			Source:              pulse.DecisionSourceDaemonHTTP,
+			ExpectedProposalSHA: p.SHA256,
+		}, time.Now())
 		if err != nil {
 			return csrfPostResult{OK: false, StatusCode: http.StatusBadRequest, Message: "Decision failed: " + err.Error(), ErrMsg: err.Error()}
 		}

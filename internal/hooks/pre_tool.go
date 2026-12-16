@@ -626,11 +626,20 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 	if isBlockedDelegateGatewayShell(cmdLine) {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Scoped Delegate policy: `hq delegate poll|sync-snapshots|apply-policy|apply-reply` are daemon/approval-only gateways and may never be invoked directly by an LLM session (use `hq delegate configure` to update delegate policies).")
 	}
+	if isBlockedEventsTokenShell(cmdLine) {
+		return true, writePreToolDeny(w, "Blocked by agy-hq Daemon Auth policy: `hq events token` exposes or rotates the raw daemon bearer token and may never be invoked directly by an LLM session.")
+	}
 	if voiceReason := blockedVoiceCallShellReason(cmdLine); voiceReason != "" {
 		return true, writePreToolDeny(w, voiceReason)
 	}
 	isUnattended := ctx.isUnattendedOrDescendant()
 	_, isTaintedForTamper := ctx.tainted()
+	if (ctx.isSubagent() || isUnattended || isTaintedForTamper) && isBlockedOutboxActShell(cmdLine) {
+		return true, writePreToolDeny(w, "Blocked by agy-hq Human-Presence Decision policy: subagents, autonomous [Auto] workers, and quarantined sessions cannot execute `hq outbox act`.")
+	}
+	if (isUnattended || isTaintedForTamper) && isBlockedEventsAPIShell(cmdLine) {
+		return true, writePreToolDeny(w, "Blocked by agy-hq Daemon Auth policy: autonomous [Auto] workers and quarantined sessions cannot call `/api/events` directly via shell.")
+	}
 	strictParsedArgv, strictErr := strictArgv(cmdLine)
 	isStrictHQ := strictErr == nil && len(strictParsedArgv) >= 2 && authz.IsHQBinaryToken(strictParsedArgv[0]) && !strings.EqualFold(strictParsedArgv[1], "exec-sandboxed")
 	if isStrictHQ {
@@ -709,13 +718,17 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 
 	pol, _, _ := approvals.LoadPolicy(vaultDir)
 	checkLine := cmdLine
-	if reHQPropose.MatchString(cmdLine) {
+	if isHQProposeShell(cmdLine) {
 		if reDoubleQuotedCmdSubst.MatchString(cmdLine) {
 			return true, writePreToolDeny(w, "Blocked by agy-hq approval policy: command substitution ($(...) or backticks) inside double-quoted `hq propose --cmd=\"...\"` executes immediately before approval. Use single quotes (`--cmd='...'`) or literal strings.")
 		}
+		specs, pErr := inspectProposeShellCommands(cmdLine)
+		if pErr != nil {
+			return true, writePreToolDeny(w, fmt.Sprintf("Blocked by agy-hq approval policy: %v", pErr))
+		}
 		if pol.RejectNoopCommands {
-			if hasCmd, cmdVal, argvVal := extractProposeCmdForValidation(cmdLine); hasCmd {
-				if vErr := approvals.ValidateDeterministicCommand(cmdVal, argvVal); vErr != nil {
+			for _, spec := range specs {
+				if vErr := approvals.ValidateDeterministicCommand(spec.cmd, spec.argv); vErr != nil {
 					return true, writePreToolDeny(w, fmt.Sprintf("Blocked by agy-hq approval policy: %v", vErr))
 				}
 			}

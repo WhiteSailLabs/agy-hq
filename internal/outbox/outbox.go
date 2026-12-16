@@ -162,6 +162,7 @@ type SkillDismissalStat struct {
 	ProposalExpiredRate    float64 `json:"proposalExpiredRate,omitempty"`
 	SampleReasons          string  `json:"sampleReasons,omitempty"`
 	LastSeenAt             string  `json:"lastSeenAt,omitempty"`
+	Tainted                bool    `json:"tainted,omitempty"`
 }
 
 // DefaultAttentionConfig returns safe defaults when local/config.yaml has no attention: block.
@@ -1330,6 +1331,9 @@ func ComputeSkillDismissalStats(vaultDir string) ([]SkillDismissalStat, error) {
 			switch it.Status {
 			case StatusActedHandled, StatusPromoted:
 				entry := ensureSkill(it.SourceSkill)
+				if it.Tainted {
+					entry.stat.Tainted = true
+				}
 				entry.stat.InterruptActedCount++
 				entry.stat.InterruptResolvedCount++
 				if it.UpdatedAt > entry.stat.LastSeenAt {
@@ -1338,6 +1342,9 @@ func ComputeSkillDismissalStats(vaultDir string) ([]SkillDismissalStat, error) {
 			case StatusSnoozed:
 				if strings.TrimSpace(it.ParkHorizon) != "" || strings.TrimSpace(it.SnoozeUntil) != "" {
 					entry := ensureSkill(it.SourceSkill)
+					if it.Tainted {
+						entry.stat.Tainted = true
+					}
 					entry.stat.InterruptParkedCount++
 					entry.stat.InterruptResolvedCount++
 					if it.UpdatedAt > entry.stat.LastSeenAt {
@@ -1346,10 +1353,15 @@ func ComputeSkillDismissalStats(vaultDir string) ([]SkillDismissalStat, error) {
 				}
 			case StatusDismissed:
 				entry := ensureSkill(it.SourceSkill)
+				if it.Tainted {
+					entry.stat.Tainted = true
+				}
 				entry.stat.InterruptNoisyCount++
 				entry.stat.InterruptResolvedCount++
-				if r := strings.TrimSpace(it.DismissReason); r != "" && len(entry.reasons) < 3 {
-					entry.reasons = append(entry.reasons, r)
+				if !it.Tainted {
+					if r := strings.TrimSpace(it.DismissReason); r != "" && len(entry.reasons) < 3 {
+						entry.reasons = append(entry.reasons, r)
+					}
 				}
 				if it.UpdatedAt > entry.stat.LastSeenAt {
 					entry.stat.LastSeenAt = it.UpdatedAt
@@ -1360,13 +1372,18 @@ func ComputeSkillDismissalStats(vaultDir string) ([]SkillDismissalStat, error) {
 			continue
 		}
 		entry := ensureSkill(it.SourceSkill)
+		if it.Tainted {
+			entry.stat.Tainted = true
+		}
 		entry.stat.TotalResolved++
 		if it.Status == StatusPromoted {
 			entry.stat.PromotedCount++
 		} else if it.Status == StatusDismissed {
 			entry.stat.DismissedCount++
-			if r := strings.TrimSpace(it.DismissReason); r != "" && len(entry.reasons) < 3 {
-				entry.reasons = append(entry.reasons, r)
+			if !it.Tainted {
+				if r := strings.TrimSpace(it.DismissReason); r != "" && len(entry.reasons) < 3 {
+					entry.reasons = append(entry.reasons, r)
+				}
 			}
 		}
 		if it.UpdatedAt > entry.stat.LastSeenAt {
@@ -1388,6 +1405,10 @@ func ComputeSkillDismissalStats(vaultDir string) ([]SkillDismissalStat, error) {
 				continue
 			}
 			entry := ensureSkill(origin)
+			untrustedProp := approvals.IsUntrustedProposal(vaultDir, rec.Proposal)
+			if untrustedProp {
+				entry.stat.Tainted = true
+			}
 			entry.stat.ProposalTotalCount++
 			switch rec.Decision {
 			case "approved":
@@ -1397,8 +1418,10 @@ func ComputeSkillDismissalStats(vaultDir string) ([]SkillDismissalStat, error) {
 				entry.stat.TotalResolved++
 				entry.stat.RejectedCount++
 				entry.stat.DismissedCount++
-				if r := strings.TrimSpace(rec.Output); r != "" && len(entry.reasons) < 3 {
-					entry.reasons = append(entry.reasons, r)
+				if !untrustedProp {
+					if r := strings.TrimSpace(rec.Output); r != "" && len(entry.reasons) < 3 {
+						entry.reasons = append(entry.reasons, r)
+					}
 				}
 			case "expired":
 				entry.stat.ProposalExpiredCount++
@@ -1422,7 +1445,7 @@ func ComputeSkillDismissalStats(vaultDir string) ([]SkillDismissalStat, error) {
 		if entry.stat.ProposalTotalCount > 0 {
 			entry.stat.ProposalExpiredRate = float64(entry.stat.ProposalExpiredCount) / float64(entry.stat.ProposalTotalCount)
 		}
-		if len(entry.reasons) > 0 {
+		if !entry.stat.Tainted && len(entry.reasons) > 0 {
 			entry.stat.SampleReasons = strings.Join(entry.reasons, "; ")
 		}
 		out = append(out, entry.stat)

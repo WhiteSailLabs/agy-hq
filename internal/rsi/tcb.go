@@ -47,6 +47,8 @@ var Ring0ProtectedPaths = []string{
 	"LICENSE",
 	"SECURITY.md",
 	"local/.gitignore",
+	"local/memory/rules/",
+	"local/USER.md",
 	"scripts/bootstrap.sh",
 	"templates/embed.go",
 	"templates/gitignore.tmpl",
@@ -180,6 +182,9 @@ func checkTierAndQuarantineTargets(h *RSIHypothesis) error {
 	}
 	for _, tf := range h.TargetFiles {
 		slash := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(tf)), "./")
+		if slash == ".." || strings.HasPrefix(slash, "../") {
+			return fmt.Errorf("Gate 1 violation: target file %q escapes repository root", tf)
+		}
 		if slash == "local/memory/rsi/rules/general.md" || strings.HasSuffix(slash, "/memory/rsi/rules/general.md") {
 			if h.DeltaOp == nil || h.DeltaOp.Op != "deprecate_skill_rule" {
 				return fmt.Errorf("Gate 1 violation: general.md overlay is retired; RSI rules must target a named skill")
@@ -198,6 +203,9 @@ func checkTierAndQuarantineTargets(h *RSIHypothesis) error {
 		for _, line := range strings.Split(h.ProposedDiff, "\n") {
 			if strings.HasPrefix(line, "--- a/") || strings.HasPrefix(line, "+++ b/") {
 				p := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(strings.TrimSpace(line[6:]))), "./")
+				if p == ".." || strings.HasPrefix(p, "../") {
+					return fmt.Errorf("Gate 1 violation: Tier 1 diff header %q escapes repository root", p)
+				}
 				if isTrackedSkillPath(p) {
 					return fmt.Errorf("Gate 1 violation: Tier 1 diff header %q targets tracked skill outside personal Vault", p)
 				}

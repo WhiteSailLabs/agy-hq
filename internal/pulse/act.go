@@ -23,8 +23,35 @@ type DecisionExecResult struct {
 	Summary       string `json:"summary"`
 }
 
-// ExecuteDecision executes a validated DecisionOption on an OutboxItem in 0 LLM tokens.
+// DecisionSource identifies the trust boundary invoking ExecuteDecisionWithContext.
+type DecisionSource string
+
+const (
+	DecisionSourceCLI        DecisionSource = "cli"
+	DecisionSourceDaemonHTTP DecisionSource = "daemon_http"
+)
+
+// DecisionExecContext carries caller provenance and optional digest binding for ExecuteDecisionWithContext.
+type DecisionExecContext struct {
+	Source              DecisionSource
+	ExpectedProposalSHA string
+}
+
+func decisionSHAMatches(fullSHA, want string) bool {
+	f := strings.ToLower(strings.TrimSpace(fullSHA))
+	w := strings.ToLower(strings.TrimSpace(want))
+	return len(w) >= 12 && len(w) <= len(f) && strings.HasPrefix(f, w)
+}
+
+// ExecuteDecision executes a validated DecisionOption on an OutboxItem in 0 LLM tokens
+// under the fail-closed CLI caller context.
 func ExecuteDecision(vaultDir, itemID, optID string, now time.Time) (DecisionExecResult, error) {
+	return ExecuteDecisionWithContext(vaultDir, itemID, optID, DecisionExecContext{Source: DecisionSourceCLI}, now)
+}
+
+// ExecuteDecisionWithContext executes a validated DecisionOption on an OutboxItem in 0 LLM tokens,
+// enforcing caller-source and taint boundaries on privileged decision kinds.
+func ExecuteDecisionWithContext(vaultDir, itemID, optID string, ctx DecisionExecContext, now time.Time) (DecisionExecResult, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -48,22 +75,28 @@ func ExecuteDecision(vaultDir, itemID, optID string, now time.Time) (DecisionExe
 
 	switch opt.Kind {
 	case outbox.ActionApproveProposal:
-		sha := strings.TrimSpace(opt.ProposalSHA)
-		if sha == "" {
-			pending, pErr := approvals.List(vaultDir)
-			if pErr == nil {
-				for _, p := range pending {
-					if p.ID == opt.ProposalID {
-						sha = p.SHA256
-						break
-					}
+		if ctx.Source != DecisionSourceDaemonHTTP {
+			return res, fmt.Errorf("approve_proposal is not permitted via CLI `hq outbox act`; run `hq approve %s --sha256=<prefix>` or approve in HQ Console", opt.ProposalID)
+		}
+		var pendingSHA string
+		if pending, pErr := approvals.List(vaultDir); pErr == nil {
+			for _, p := range pending {
+				if p.ID == opt.ProposalID {
+					pendingSHA = strings.TrimSpace(p.SHA256)
+					break
 				}
 			}
 		}
-		if sha == "" {
+		if pendingSHA == "" {
 			return res, fmt.Errorf("proposal %q not pending or missing sha256", opt.ProposalID)
 		}
-		outStr, aErr := approvals.ApproveProposal(vaultDir, opt.ProposalID, sha)
+		if optSHA := strings.TrimSpace(opt.ProposalSHA); optSHA != "" && !decisionSHAMatches(pendingSHA, optSHA) {
+			return res, fmt.Errorf("proposal %q sha256 mismatch against decision option", opt.ProposalID)
+		}
+		if wantSHA := strings.TrimSpace(ctx.ExpectedProposalSHA); wantSHA != "" && !decisionSHAMatches(pendingSHA, wantSHA) {
+			return res, fmt.Errorf("proposal %q sha256 mismatch against expected digest", opt.ProposalID)
+		}
+		outStr, aErr := approvals.ApproveFromTrustedDaemon(vaultDir, opt.ProposalID, pendingSHA)
 		if aErr != nil {
 			return res, aErr
 		}
@@ -74,6 +107,9 @@ func ExecuteDecision(vaultDir, itemID, optID string, now time.Time) (DecisionExe
 
 	case outbox.ActionRejectProposal:
 		reason := opt.Reason
+		if item.Tainted {
+			reason = ""
+		}
 		if reason == "" {
 			reason = "Rejected via decision card"
 		}
@@ -117,6 +153,9 @@ func ExecuteDecision(vaultDir, itemID, optID string, now time.Time) (DecisionExe
 			horizon = "24h"
 		}
 		if strings.TrimSpace(opt.GoalSlug) != "" {
+			if item.Tainted {
+				return res, fmt.Errorf("tainted outbox item may not park goal %q", opt.GoalSlug)
+			}
 			// If horizon is a relative duration like "24h", convert to RFC3339 for Goal.ParkedUntil
 			goalHorizon := horizon
 			if d, dErr := time.ParseDuration(horizon); dErr == nil && d > 0 {
@@ -145,6 +184,9 @@ func ExecuteDecision(vaultDir, itemID, optID string, now time.Time) (DecisionExe
 
 	case outbox.ActionDismissNoisy:
 		reason := opt.Reason
+		if item.Tainted {
+			reason = ""
+		}
 		if reason == "" {
 			reason = "noisy: user muted similar alerts"
 		}
@@ -170,6 +212,12 @@ func ExecuteDecision(vaultDir, itemID, optID string, now time.Time) (DecisionExe
 		return res, err
 
 	case outbox.ActionPromoteGoal:
+		if item.Tainted {
+			return res, fmt.Errorf("tainted outbox item may not execute promote_goal")
+		}
+		if ctx.Source != DecisionSourceDaemonHTTP {
+			return res, fmt.Errorf("promote_goal is only permitted via HQ Console HTTP")
+		}
 		slug := strings.TrimSpace(opt.GoalSlug)
 		if slug == "" {
 			slug = strings.TrimSpace(item.SuggestedSlug)
@@ -188,6 +236,12 @@ func ExecuteDecision(vaultDir, itemID, optID string, now time.Time) (DecisionExe
 		return res, err
 
 	case outbox.ActionSpawnInvestigation:
+		if item.Tainted {
+			return res, fmt.Errorf("tainted outbox item may not execute spawn_investigation")
+		}
+		if ctx.Source != DecisionSourceDaemonHTTP {
+			return res, fmt.Errorf("spawn_investigation is only permitted via HQ Console HTTP")
+		}
 		scope := strings.TrimSpace(opt.Scope)
 		if scope == "" {
 			scope = item.Scope

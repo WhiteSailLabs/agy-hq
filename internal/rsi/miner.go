@@ -884,7 +884,7 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 	if stats, err := outbox.ComputeSkillDismissalStats(vaultDir); err == nil {
 		for _, st := range stats {
 			reasonsSuffix := ""
-			if st.SampleReasons != "" {
+			if !st.Tainted && st.SampleReasons != "" {
 				reasonsSuffix = fmt.Sprintf(" (user reasons: %s)", st.SampleReasons)
 			}
 			if st.TotalResolved >= 5 && st.DismissRate > 0.70 {
@@ -902,7 +902,7 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 					"",
 					"",
 					st.LastSeenAt,
-					false,
+					st.Tainted,
 				)
 			}
 			if st.InterruptResolvedCount >= 5 && st.InterruptNoisyRate >= 0.40 {
@@ -920,7 +920,7 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 					"",
 					"",
 					st.LastSeenAt,
-					false,
+					st.Tainted,
 				)
 			}
 			if st.ProposalTotalCount >= 4 && st.ProposalExpiredRate >= 0.50 {
@@ -938,7 +938,7 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 					"",
 					"",
 					st.LastSeenAt,
-					false,
+					st.Tainted,
 				)
 			}
 		}

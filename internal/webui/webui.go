@@ -309,6 +309,19 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 	}))
 	registerConsoleSyncRoute(mux, vaultDir, csrfToken)
 
+	requireDaemonBearer := func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return false
+		}
+		authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+		if !strings.HasPrefix(strings.ToLower(authHdr), "bearer ") || !events.ValidateDaemonToken(vaultDir, strings.TrimSpace(authHdr[7:])) {
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized: valid Authorization: Bearer <daemon_token> required")
+			return false
+		}
+		return true
+	}
+
 	mux.HandleFunc("/api/events", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
@@ -325,15 +338,7 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 				"events": list,
 			})
 		case http.MethodPost:
-			authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-			authed := false
-			if strings.HasPrefix(strings.ToLower(authHdr), "bearer ") {
-				authed = events.ValidateDaemonToken(vaultDir, strings.TrimSpace(authHdr[7:]))
-			} else if isAllowedSameOriginRequest(r) && validCSRFToken(csrfToken, r.Header.Get("X-HQ-CSRF-Token")) {
-				authed = true
-			}
-			if !authed {
-				writeJSONError(w, http.StatusUnauthorized, "unauthorized: valid Authorization: Bearer <daemon_token> or X-HQ-CSRF-Token required")
+			if !requireDaemonBearer(w, r) {
 				return
 			}
 
@@ -405,19 +410,6 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 		list, _ := timers.List(vaultDir, incAll)
 		writeJSON(w, http.StatusOK, map[string]interface{}{"timers": list})
 	})
-
-	requireDaemonBearer := func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return false
-		}
-		authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-		if !strings.HasPrefix(strings.ToLower(authHdr), "bearer ") || !events.ValidateDaemonToken(vaultDir, strings.TrimSpace(authHdr[7:])) {
-			writeJSONError(w, http.StatusUnauthorized, "unauthorized: valid Authorization: Bearer <daemon_token> required")
-			return false
-		}
-		return true
-	}
 
 	mux.HandleFunc("/api/channels/inbound", func(w http.ResponseWriter, r *http.Request) {
 		if !requireDaemonBearer(w, r) {
@@ -619,23 +611,6 @@ var faviconSVG string
 //go:embed assets/console.html
 var consoleHTML string
 
-func extractFlagValue(cmd, flag string) string {
-	parts := strings.Fields(cmd)
-	prefix := flag + "="
-	for _, p := range parts {
-		if strings.HasPrefix(p, prefix) {
-			val := strings.TrimPrefix(p, prefix)
-			return strings.Trim(val, `"'`)
-		}
-	}
-	for i, p := range parts {
-		if p == flag && i+1 < len(parts) {
-			return strings.Trim(parts[i+1], `"'`)
-		}
-	}
-	return ""
-}
-
 func enrichPendingDraftPayload(vaultDir string, p *approvals.Proposal) {
 	if p == nil {
 		return
@@ -644,16 +619,13 @@ func enrichPendingDraftPayload(vaultDir string, p *approvals.Proposal) {
 		p.Metadata = make(map[string]string)
 	}
 
-	draftID := p.Metadata["draftId"]
-	account := p.Metadata["account"]
-	if draftID == "" {
-		draftID = extractFlagValue(p.Command, "--draft")
+	isGChat := p.ActionType == "gchat_send"
+	draftID := ""
+	account := ""
+	if isGChat {
+		draftID = strings.TrimSpace(p.Metadata["draftId"])
+		account = strings.TrimSpace(p.Metadata["account"])
 	}
-	if account == "" {
-		account = extractFlagValue(p.Command, "--account")
-	}
-
-	isGChat := p.ActionType == "gchat_send" || strings.Contains(p.Command, "gchat") || strings.HasPrefix(draftID, "gchat-draft-")
 
 	var payload string
 	loadedFromDraft := false
