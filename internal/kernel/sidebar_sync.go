@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/authz"
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
@@ -209,7 +210,7 @@ func NewSidebarSyncClient(cfg SidebarSyncConfig) *SidebarSyncClient {
 
 	caller := strings.TrimSpace(cfg.CallerConvID)
 	if !cfg.CallerOverride && caller == "" {
-		caller = strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+		caller = hostpaths.ResolveConversationID()
 	}
 
 	nowFn := cfg.Now

@@ -1,8 +1,9 @@
 package kernel
 
 import (
-	"os"
 	"strings"
+
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 )
 
 // maxOwnerWalkHops bounds the nested-subagent parent walk (the same bound AttachWorktreeToTaskWithOptions uses).
@@ -47,7 +48,7 @@ func findOwningTaskIndex(tasks []ActiveTask, nestedMap map[string]NestedConversa
 func ResolveOwningTask(vaultDir, convOrTaskID string) (ActiveTask, bool) {
 	cur := strings.TrimSpace(convOrTaskID)
 	if cur == "" {
-		cur = strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+		cur = hostpaths.ResolveConversationID()
 	}
 	if cur == "" || IsFrontDeskConversation(vaultDir, cur) {
 		return ActiveTask{}, false

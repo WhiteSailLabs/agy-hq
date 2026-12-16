@@ -80,7 +80,7 @@ type StageRequest struct {
 }
 
 func resolveOfferCallerConvID(vaultDir, flagConv string) (string, error) {
-	if strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")) != "" || strings.TrimSpace(flagConv) != "" {
+	if hostpaths.ResolveConversationID() != "" || strings.TrimSpace(flagConv) != "" {
 		return taint.ResolveCallerConvID(vaultDir, flagConv)
 	}
 	if os.Getenv("HQ_STRICT_CALLER_ENV") != "1" && hostpaths.IsTempPath(vaultDir) {

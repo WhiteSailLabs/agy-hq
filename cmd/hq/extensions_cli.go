@@ -15,6 +15,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/brief"
 	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/offer"
 	"github.com/zjshen14/agy-hq/internal/vault"
@@ -670,7 +671,7 @@ func runWatchCLI(vaultDir string, args []string) {
 
 	case "stage":
 		denyIfCallerTainted(vaultDir, "watch stage")
-		if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+		if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 			fmt.Fprintf(os.Stderr, "hq watch stage blocked: autonomous [Auto] conversation %s cannot invoke `hq watch stage`\n", callerConv)
 			os.Exit(1)
 		}

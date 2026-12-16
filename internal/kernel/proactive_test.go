@@ -269,6 +269,7 @@ func TestLSSessionPersistenceHydrationAndPrecheckEnqueues(t *testing.T) {
 
 	// Sentinel/quarantined invocation without desktop scope must NEVER clobber persisted desktop coords.
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("ANTIGRAVITY_SOURCE_METADATA", "")
 	t.Setenv("ANTIGRAVITY_PROJECT_ID", "")
 	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")

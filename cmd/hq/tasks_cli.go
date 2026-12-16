@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/routing"
@@ -260,7 +261,7 @@ func runClaimDeskCLI(vaultDir string, args []string) {
 
 func runReleaseDeskCLI(vaultDir string) {
 	denyIfCallerTainted(vaultDir, "release-desk")
-	if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" &&
+	if callerConv := hostpaths.ResolveConversationID(); callerConv != "" &&
 		(kernel.IsAutoAttempt(vaultDir, callerConv) || kernel.IsSubagentConversation(vaultDir, callerConv)) {
 		fmt.Fprintln(os.Stderr, "hq release-desk blocked: autonomous [Auto] workers and subagents cannot release the Front Desk lease")
 		os.Exit(1)
@@ -280,7 +281,7 @@ func runReleaseDeskCLI(vaultDir string) {
 
 func runAdoptCLI(vaultDir string, args []string) {
 	denyIfCallerTainted(vaultDir, "adopt")
-	callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+	callerConv := hostpaths.ResolveConversationID()
 	if callerConv != "" && (kernel.IsAutoAttempt(vaultDir, callerConv) || kernel.IsSubagentConversation(vaultDir, callerConv)) {
 		fmt.Fprintf(os.Stderr, "hq adopt blocked: autonomous [Auto] workers and subagents cannot adopt or promote sessions\n")
 		os.Exit(1)
@@ -436,7 +437,7 @@ func runSpawnCLI(rootDir, vaultDir string, args []string) {
 		os.Exit(1)
 	}
 	isForced := *force || *ignoreBudget
-	callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+	callerConv := hostpaths.ResolveConversationID()
 	if callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 		if !*asSubagent {
 			fmt.Fprintln(os.Stderr, "hq spawn blocked: autonomous [Auto] workers cannot spawn interactive top-level tasks")
@@ -577,7 +578,7 @@ func runSubagentCLI(rootDir, vaultDir string, args []string) {
 		os.Exit(1)
 	}
 	isForced := *force || *ignoreBudget
-	if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+	if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 		*parentConv = callerConv
 	}
 	resolvedModel, resolvedTier := resolveSpawnModelAndTier(vaultDir, *prompt, *model, *depth, *tier, *orchestrator, isForced, *parentConv)

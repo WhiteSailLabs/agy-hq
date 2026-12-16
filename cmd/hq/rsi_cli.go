@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/rsi"
 	"github.com/zjshen14/agy-hq/internal/vault"
@@ -272,7 +273,7 @@ func runRSICLI(rootDir, vaultDir string, args []string) {
 
 	case "apply":
 		denyIfCallerTainted(vaultDir, "rsi apply")
-		if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+		if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 			fmt.Fprintln(os.Stderr, "hq rsi apply denied: autonomous [Auto] workers cannot directly apply RSI proposals")
 			os.Exit(1)
 		}

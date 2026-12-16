@@ -173,6 +173,7 @@ func newCLIWorkspaceEnv(t *testing.T) *cliWorkspaceEnv {
 	cliFakeStates.Unlock()
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
 	t.Setenv("ANTIGRAVITY_SOURCE_METADATA", "")
+	t.Setenv("ANTIGRAVITY_SOURCE_METADATA", "")
 	prevSync := syncConsoleFn
 	prevVerify := verifyWorkspaceExecApprovalFn
 	syncConsoleFn = func(string) error { return nil }

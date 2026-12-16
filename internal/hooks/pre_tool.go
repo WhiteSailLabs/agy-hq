@@ -50,6 +50,7 @@ var (
 		`delegates_state\.json`,
 		`\.delegates\.lock`,
 		`delegates_audit\.jsonl`,
+		`c\.sock`,
 	}
 
 	reLocalCredentialShell = compileLocalCredentialShellRegex()
@@ -73,6 +74,51 @@ func compileLocalCredentialShellRegex() *regexp.Regexp {
 		quoteJoin(memSubs),
 		strings.Join(protectedBareShellPatterns, "|"),
 	))
+}
+
+func isBlockedSidecarAPIShell(cmdLine string) bool {
+	port := strings.TrimSpace(os.Getenv("ANTIGRAVITY_SIDECAR_PORT"))
+	if port == "" {
+		return false
+	}
+	for i := 0; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return false
+		}
+	}
+	re, err := regexp.Compile(`(?i)(?:127(?:\.\d{1,3}){3}|localhost|\[::1\]|0\.0\.0\.0):` + port + `(?:/|%2f)api(?:/|%2f|\b)`)
+	if err != nil {
+		return false
+	}
+	return re.MatchString(cmdLine)
+}
+
+func isMCPOrBrowserTool(toolName string) bool {
+	low := strings.ToLower(strings.TrimSpace(toolName))
+	if low == "" {
+		return false
+	}
+	if strings.HasPrefix(low, "mcp_") || strings.HasPrefix(low, "mcp__") ||
+		strings.HasPrefix(low, "mcp:") || strings.HasPrefix(low, "mcp-") ||
+		strings.HasPrefix(low, "browser_") || strings.HasPrefix(low, "chrome_") ||
+		strings.HasPrefix(low, "playwright_") || strings.HasPrefix(low, "puppeteer_") ||
+		strings.Contains(low, "chrome-devtools") || strings.Contains(low, "devtools") {
+		return true
+	}
+	switch low {
+	case "call_mcp_tool", "read_resource", "list_resources", "list_resource_templates",
+		"get_prompt", "list_prompts",
+		"navigate_page", "new_page", "close_page", "select_page", "list_pages", "resize_page",
+		"evaluate_script", "click", "hover", "fill", "fill_form", "drag", "press_key",
+		"type_text", "upload_file", "handle_dialog", "wait_for", "take_screenshot",
+		"take_snapshot", "take_heapsnapshot", "emulate", "get_console_message",
+		"list_console_messages", "get_network_request", "list_network_requests",
+		"get_css_styles", "lighthouse_audit", "screencast_start", "screencast_stop",
+		"performance_start_trace", "performance_stop_trace", "performance_analyze_insight",
+		"open_browser_url", "read_browser_page", "capture_browser_screenshot":
+		return true
+	}
+	return false
 }
 
 type preToolSessionCtx struct {
@@ -318,7 +364,7 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 	}
 
 	if strings.TrimSpace(payload.ConversationID) == "" {
-		payload.ConversationID = strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+		payload.ConversationID = hostpaths.ResolveConversationID()
 	}
 	if strings.TrimSpace(payload.ConversationID) == "" {
 		return writePreToolDeny(w, "Blocked by agy-hq PreToolUse safety policy: missing conversationId in hook payload (fail-closed).")
@@ -349,6 +395,15 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 		case "read_file", "write_file", "edit_file", "grep_search", "find_by_name", "run_command", "update_focus", "update_steps":
 		default:
 			return writePreToolDeny(w, fmt.Sprintf("Blocked by agy-hq sleep-consolidate tool allowlist policy: tool %q is not permitted during nightly consolidation.", payload.ToolCall.Name))
+		}
+	}
+
+	// RFC-0037 S-10: positive read-only tool allowlist for `[Auto]` `work-ahead-prep` workers.
+	if kernel.IsWorkAheadPrepAutoAttempt(vaultDir, payload.ConversationID) {
+		switch payload.ToolCall.Name {
+		case "read_file", "grep_search", "find_by_name", "run_command", "update_focus", "update_steps":
+		default:
+			return writePreToolDeny(w, fmt.Sprintf("Blocked by agy-hq work-ahead-prep tool allowlist policy: tool %q is not permitted during background prep.", payload.ToolCall.Name))
 		}
 	}
 
@@ -431,6 +486,11 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 		default:
 			return writePreToolDeny(w, fmt.Sprintf("Blocked by agy-hq %s policy (%s): tool %q is disabled in tainted sessions (deny-by-default).", authzPol.Profile, authzPol.TaintReason, payload.ToolCall.Name))
 		}
+	}
+
+	// RFC-0037 S-10: unattended [Auto] workers (and descendants) may not invoke MCP or browser tools directly.
+	if ctx.isUnattendedOrDescendant() && isMCPOrBrowserTool(payload.ToolCall.Name) {
+		return writePreToolDeny(w, fmt.Sprintf("Blocked by agy-hq Unattended [Auto] policy: MCP and browser tool %q is not permitted in background [Auto] sessions.", payload.ToolCall.Name))
 	}
 
 	// W1 (RFC-0025 §10 / §16.3): single-writer lease on lease-enforced provider workspaces for write_file /
@@ -602,6 +662,20 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 				}
 				return writePreToolAllowOverwrite(w, scrubbed)
 			}
+			if kernel.IsWorkAheadPrepAutoAttempt(vaultDir, payload.ConversationID) {
+				argv, aErr := strictArgv(cmdLine)
+				if aErr != nil {
+					return writePreToolDeny(w, fmt.Sprintf("Blocked by agy-hq work-ahead-prep strict_hq_only policy: %v", aErr))
+				}
+				if vErr := authz.EvalHQArgvWithAllowlist(ctx.authzPolicy().Profile, authz.WorkAheadPrepAllowedHQVerbs, argv); vErr != nil {
+					return writePreToolDeny(w, fmt.Sprintf("Blocked by agy-hq work-ahead-prep allowlist policy: %v", vErr))
+				}
+				scrubbed := map[string]interface{}{"CommandLine": wrapScrubbedArgvCommand(argv, payload.ConversationID)}
+				if apprPol, _, _ := approvals.LoadPolicy(vaultDir); ctx.authzPolicy().Exec.PreToolAutoApproveHQ && (apprPol.HostPresetBridge || apprPol.InteractiveGateMode == approvals.InteractiveGateNativeForceAsk) {
+					return writePreToolAutoApproveOverwrite(w, scrubbed)
+				}
+				return writePreToolAllowOverwrite(w, scrubbed)
+			}
 			if argv, aErr := strictArgv(cmdLine); aErr == nil && len(argv) >= 1 && authz.IsHQBinaryToken(argv[0]) && !(len(argv) >= 2 && strings.EqualFold(argv[1], "exec-sandboxed")) {
 				scrubbed := map[string]interface{}{"CommandLine": wrapScrubbedArgvCommand(argv, payload.ConversationID)}
 				if len(argv) >= 2 && ctx.authzPolicy().Exec.PreToolAutoApproveHQ {
@@ -645,6 +719,9 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 	if (isUnattended || isTaintedForTamper) && isBlockedEventsAPIShell(cmdLine) {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Daemon Auth policy: autonomous [Auto] workers and quarantined sessions cannot call `/api/events` directly via shell.")
 	}
+	if isBlockedSidecarAPIShell(cmdLine) {
+		return true, writePreToolDeny(w, "Blocked by agy-hq Console Sidecar policy: direct shell calls to the active ANTIGRAVITY_SIDECAR_PORT /api/ endpoint are prohibited across all sessions.")
+	}
 	strictParsedArgv, strictErr := strictArgv(cmdLine)
 	isStrictHQ := strictErr == nil && len(strictParsedArgv) >= 2 && authz.IsHQBinaryToken(strictParsedArgv[0]) && !strings.EqualFold(strictParsedArgv[1], "exec-sandboxed")
 	if isStrictHQ {
@@ -681,7 +758,7 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 			return true, writePreToolDeny(w, "Blocked by agy-hq Session Isolation policy: autonomous [Auto] workers and quarantined sessions cannot invoke `hq spawn` to create interactive task conversations.")
 		}
 		if (isUnattended || isTaintedForTamper) && reConvIDEnvMutation.MatchString(cmdLine) {
-			return true, writePreToolDeny(w, "Blocked by agy-hq Session Identity policy: autonomous [Auto] and quarantined sessions cannot unset or override ANTIGRAVITY_CONVERSATION_ID.")
+			return true, writePreToolDeny(w, "Blocked by agy-hq Session Identity policy: autonomous [Auto] and quarantined sessions cannot unset or override ANTIGRAVITY_CONVERSATION_ID, ANTIGRAVITY_SOURCE_METADATA, or ANTIGRAVITY_TRAJECTORY_ID.")
 		}
 		if (isUnattended || isTaintedForTamper) && reAutoLedgerShell.MatchString(cmdLine) {
 			return true, writePreToolDeny(w, "Blocked by agy-hq Vault Store Integrity policy: autonomous [Auto] and quarantined sessions cannot access kernel ledgers, dream packets, journals, or facts directly via shell (use `hq` CLI verbs).")
@@ -791,42 +868,18 @@ func handlePreToolProtectedWrites(w io.Writer, vaultDir string, payload ToolCall
 		return true, writePreToolDeny(w, "Blocked by agy-hq integrity policy: direct file writes inside .system_generated transcript/log directories are prohibited across all sessions.")
 	}
 	canonVault := ctx.canonVault()
+	memRoot := filepath.Join(canonVault, "memory")
+	inProtectedMemory := canonVault != "" && pathHasPrefix(canonPath, memRoot) &&
+		!pathHasPrefix(canonPath, filepath.Join(memRoot, "topics")) &&
+		!pathHasPrefix(canonPath, filepath.Join(memRoot, "entities"))
 	protectedStores := []string{
 		filepath.Join(canonVault, "extensions.json"),
-		filepath.Join(canonVault, "memory", "pending"),
-		filepath.Join(canonVault, "memory", "rsi"),
-		filepath.Join(canonVault, "memory", "interventions.jsonl"),
-		filepath.Join(canonVault, "memory", "events.json"),
-		filepath.Join(canonVault, "memory", "calls.json"),
-		filepath.Join(canonVault, "memory", "events_archive.jsonl"),
-		filepath.Join(canonVault, "memory", "timers.json"),
-		filepath.Join(canonVault, "memory", "outbox"),
-		filepath.Join(canonVault, "memory", "watcher"),
-		filepath.Join(canonVault, "memory", "watchers"),
-		filepath.Join(canonVault, "memory", "trigger_cursors.json"),
-		filepath.Join(canonVault, "memory", "front_desk.json"),
-		filepath.Join(canonVault, "memory", "front_desk_history.json"),
-		filepath.Join(canonVault, "memory", "tasks.json"),
-		filepath.Join(canonVault, "memory", "tasks_archive.jsonl"),
-		filepath.Join(canonVault, "memory", "nested_conversations.json"),
-		filepath.Join(canonVault, "memory", "pending_nested_subagents.json"),
-		filepath.Join(canonVault, "memory", "pending_subagents.json"),
-		filepath.Join(canonVault, "memory", "pending_swarm_members.json"),
-		filepath.Join(canonVault, "memory", "active_spawners.json"),
-		filepath.Join(canonVault, "memory", "quota_state.json"),
-		filepath.Join(canonVault, "memory", "facts.jsonl"),
-		filepath.Join(canonVault, "memory", "journal"),
-		filepath.Join(canonVault, "memory", "dream"),
-		filepath.Join(canonVault, "memory", "dream_cursor.json"),
 	}
 	for _, rel := range protectedCoreVaultRelTargets {
 		protectedStores = append(protectedStores, filepath.Join(canonVault, rel))
 	}
-	for _, sub := range protectedLedgerMemorySubs {
-		protectedStores = append(protectedStores, filepath.Join(canonVault, "memory", sub))
-	}
-	if matchesAnyPathPrefix(canonPath, protectedStores) {
-		return true, writePreToolDeny(w, "Blocked by agy-hq integrity policy: direct file writes to pending approval proposals, extension state, RSI hypotheses, durable event/timer/outbox/watcher/dream stores, task/workspace ledgers, or intervention audit logs are prohibited.")
+	if inProtectedMemory || matchesAnyPathPrefix(canonPath, protectedStores) {
+		return true, writePreToolDeny(w, "Blocked by agy-hq integrity policy: direct file writes to vault memory stores (outside memory/topics/ and memory/entities/), pending approval proposals, extension state, RSI hypotheses, durable event/timer/outbox/watcher/dream stores, task/workspace ledgers, or intervention audit logs are prohibited.")
 	}
 	if reason, blocked := dreamMemoryWriteDenial(vaultDir, canonVault, canonPath, payload, ctx); blocked {
 		return true, writePreToolDeny(w, reason)

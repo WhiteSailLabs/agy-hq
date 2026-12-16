@@ -301,6 +301,7 @@ func newWorkspaceTestVault(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("ANTIGRAVITY_SOURCE_METADATA", "")
 	return vaultDir
 }
 

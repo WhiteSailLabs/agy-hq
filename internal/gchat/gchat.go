@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/connector"
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/taint"
 )
@@ -946,7 +947,7 @@ func CreateOrUpdateDraft(vaultDir, accountAlias, draftID, spaceID, spaceName, th
 	if resolvedConv, cErr := taint.ResolveCallerConvID(vaultDir, convID); cErr == nil {
 		convID = resolvedConv
 	} else if convID == "" {
-		convID = strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+		convID = hostpaths.ResolveConversationID()
 	}
 
 	knownName, hasAccess := loadSpaceAccess(vaultDir, cfg.Alias, spaceID)

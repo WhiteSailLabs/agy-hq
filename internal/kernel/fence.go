@@ -156,18 +156,30 @@ func IsAutoAttempt(vaultDir, convID string) bool {
 // IsSleepConsolidateAutoAttempt reports whether convID is an [Auto] attempt (or its descendant)
 // running the nightly `sleep-consolidate` schedule.
 func IsSleepConsolidateAutoAttempt(vaultDir, convID string) bool {
+	return isSkillAutoAttempt(vaultDir, convID, "sleep-consolidate")
+}
+
+// IsWorkAheadPrepAutoAttempt reports whether convID is an [Auto] attempt (or its descendant)
+// running the trusted local `work-ahead-prep` background prep skill.
+func IsWorkAheadPrepAutoAttempt(vaultDir, convID string) bool {
+	return isSkillAutoAttempt(vaultDir, convID, "work-ahead-prep")
+}
+
+func isSkillAutoAttempt(vaultDir, convID, skillSlug string) bool {
 	convID = strings.TrimSpace(convID)
-	if !IsAutoAttempt(vaultDir, convID) {
+	skillSlug = strings.ToLower(strings.TrimSpace(skillSlug))
+	if skillSlug == "" || !IsAutoAttempt(vaultDir, convID) {
 		return false
 	}
+	skillUnderscore := strings.ReplaceAll(skillSlug, "-", "_")
 	checkOne := func(cid string) bool {
 		if leased, err := events.ListLeasedByConversation(vaultDir, cid); err == nil {
 			for _, ev := range leased {
 				if strings.TrimSpace(ev.SessionID) != "" {
 					continue
 				}
-				if strings.EqualFold(strings.TrimSpace(ev.Skill), "sleep-consolidate") ||
-					(ev.Metadata != nil && strings.EqualFold(strings.TrimSpace(ev.Metadata["schedule_id"]), "sleep-consolidate")) {
+				if strings.EqualFold(strings.TrimSpace(ev.Skill), skillSlug) ||
+					(ev.Metadata != nil && strings.EqualFold(strings.TrimSpace(ev.Metadata["schedule_id"]), skillSlug)) {
 					return true
 				}
 			}
@@ -176,8 +188,8 @@ func IsSleepConsolidateAutoAttempt(vaultDir, convID string) bool {
 			slugLow := strings.ToLower(strings.TrimSpace(task.TaskSlug))
 			scopeLow := strings.ToLower(strings.TrimSpace(task.Scope))
 			titleLow := strings.ToLower(strings.TrimSpace(task.Title))
-			if strings.Contains(slugLow, "sleep-consolidate") || strings.Contains(slugLow, "sleep_consolidate") ||
-				strings.Contains(scopeLow, "sleep-consolidate") || strings.Contains(titleLow, "sleep-consolidate") {
+			if strings.Contains(slugLow, skillSlug) || strings.Contains(slugLow, skillUnderscore) ||
+				strings.Contains(scopeLow, skillSlug) || strings.Contains(titleLow, skillSlug) {
 				return true
 			}
 		}

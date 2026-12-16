@@ -533,7 +533,9 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 				cmd.Dir = rootDir
 				env := make([]string, 0, len(sanitizedGitCmd().Env)+2)
 				for _, kv := range sanitizedGitCmd().Env {
-					if strings.HasPrefix(kv, "ANTIGRAVITY_CONVERSATION_ID=") {
+					if strings.HasPrefix(kv, "ANTIGRAVITY_CONVERSATION_ID=") ||
+						strings.HasPrefix(kv, "ANTIGRAVITY_SOURCE_METADATA=") ||
+						strings.HasPrefix(kv, "ANTIGRAVITY_TRAJECTORY_ID=") {
 						continue
 					}
 					env = append(env, kv)

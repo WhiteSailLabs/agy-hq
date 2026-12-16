@@ -191,12 +191,13 @@ func markerPath(vaultDir, convID string) string {
 	return filepath.Join(taintDir(vaultDir), convHashHex(convID)+".json")
 }
 
-// ResolveCallerConvID resolves the calling conversation ID strictly from ANTIGRAVITY_CONVERSATION_ID
-// in live sessions, falling back to flagConv only in hermetic temp-vault tests when env is unset
+// ResolveCallerConvID resolves the calling conversation ID via hostpaths.ResolveConversationID
+// (ANTIGRAVITY_CONVERSATION_ID, falling back to ANTIGRAVITY_SOURCE_METADATA) in live sessions,
+// falling back to flagConv only in hermetic temp-vault tests when env is unset
 // (and HQ_STRICT_CALLER_ENV != "1").
 func ResolveCallerConvID(vaultDir, flagConv string) (string, error) {
 	strict := os.Getenv("HQ_STRICT_CALLER_ENV") == "1"
-	envConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+	envConv := hostpaths.ResolveConversationID()
 	fc := strings.TrimSpace(flagConv)
 	if store.InGoTest() && !strict && hostpaths.IsTempPath(vaultDir) && fc != "" {
 		return fc, nil

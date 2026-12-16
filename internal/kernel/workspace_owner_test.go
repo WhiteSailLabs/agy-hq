@@ -53,6 +53,7 @@ func TestResolveOwningTask(t *testing.T) {
 	}
 
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("ANTIGRAVITY_SOURCE_METADATA", "")
 	cases := []struct {
 		name     string
 		input    string

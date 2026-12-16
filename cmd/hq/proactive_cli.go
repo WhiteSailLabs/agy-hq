@@ -941,7 +941,7 @@ func runEventsCLI(vaultDir string, args []string) {
 			fmt.Fprintln(os.Stderr, "usage: hq events enqueue --title=\"...\" --prompt=\"...\" [--scope=...] [--session=...] [--skill=...] [--dedup=...]")
 			os.Exit(1)
 		}
-		if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+		if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 			if _, isSilent := kernel.HasSilentDeliveryAutoAttempt(vaultDir, callerConv); isSilent {
 				fmt.Fprintln(os.Stderr, "hq events enqueue denied: silent-delivery [Auto] worker cannot enqueue background events")
 				os.Exit(1)
@@ -1040,7 +1040,7 @@ func runEventsCLI(vaultDir string, args []string) {
 
 	case "drop":
 		denyIfCallerTainted(vaultDir, "events drop")
-		if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+		if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 			fmt.Fprintf(os.Stderr, "hq events drop denied: [Auto] worker %s cannot drop durable inbox events\n", callerConv)
 			os.Exit(1)
 		}
@@ -1129,13 +1129,13 @@ func resolveTimerSessionArg(vaultDir, rawSession string, defaultToEnv bool) (str
 	s := strings.TrimSpace(rawSession)
 	if s == "" {
 		if defaultToEnv {
-			return strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")), nil
+			return hostpaths.ResolveConversationID(), nil
 		}
 		return "", nil
 	}
 	switch strings.ToLower(s) {
 	case "self", "current":
-		envID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+		envID := hostpaths.ResolveConversationID()
 		if envID == "" {
 			return "", fmt.Errorf("ANTIGRAVITY_CONVERSATION_ID is not set in environment")
 		}
@@ -1227,7 +1227,7 @@ func runTimersCLI(vaultDir string, args []string) {
 				CreatedByConvID: taintRec.ConvID,
 			}, now)
 		} else if strings.ToLower(strings.TrimSpace(*kind)) == string(timers.TimerSchedule) {
-			if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+			if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 				fmt.Fprintf(os.Stderr, "hq timers set denied: [Auto] worker %s cannot upsert cron schedules\n", callerConv)
 				os.Exit(1)
 			}
@@ -1248,10 +1248,10 @@ func runTimersCLI(vaultDir string, args []string) {
 				Model:           *model,
 				Title:           *title,
 				Prompt:          *prompt,
-				CreatedByConvID: strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")),
+				CreatedByConvID: hostpaths.ResolveConversationID(),
 			}, now)
 		} else {
-			if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+			if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 				if _, isSilent := kernel.HasSilentDeliveryAutoAttempt(vaultDir, callerConv); isSilent {
 					fmt.Fprintln(os.Stderr, "hq timers set denied: silent-delivery [Auto] worker cannot arm follow-up timers")
 					os.Exit(1)
@@ -1302,7 +1302,7 @@ func runTimersCLI(vaultDir string, args []string) {
 				Model:           *model,
 				Title:           effTitle,
 				Prompt:          effPrompt,
-				CreatedByConvID: strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")),
+				CreatedByConvID: hostpaths.ResolveConversationID(),
 			}, now)
 		}
 		if err != nil {
@@ -1379,7 +1379,7 @@ func runProgressCLI(vaultDir string, args []string) {
 		if s := strings.TrimSpace(explicit); s != "" {
 			return s
 		}
-		if convID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); convID != "" {
+		if convID := hostpaths.ResolveConversationID(); convID != "" {
 			if t, ok := kernel.FindTaskByConversationID(vaultDir, convID); ok && t.TaskSlug != "" {
 				return t.TaskSlug
 			}
@@ -1627,7 +1627,7 @@ func runTriggersCLI(vaultDir string, args []string) {
 
 	case "pause", "resume":
 		denyIfCallerTainted(vaultDir, "triggers "+sub)
-		if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+		if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 			fmt.Fprintf(os.Stderr, "hq triggers %s denied: autonomous [Auto] workers cannot mutate schedule state\n", sub)
 			os.Exit(1)
 		}
@@ -1674,7 +1674,7 @@ func runTriggersCLI(vaultDir string, args []string) {
 
 	case "fire":
 		denyIfCallerTainted(vaultDir, "triggers fire")
-		if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+		if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 			fmt.Fprintln(os.Stderr, "hq triggers fire denied: autonomous [Auto] workers cannot manually trigger schedules")
 			os.Exit(1)
 		}
@@ -1728,7 +1728,7 @@ func runTriggersCLI(vaultDir string, args []string) {
 
 	case "remove", "delete", "dismiss":
 		denyIfCallerTainted(vaultDir, "triggers "+sub)
-		if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+		if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 			fmt.Fprintf(os.Stderr, "hq triggers %s denied: autonomous [Auto] workers cannot modify Front Desk triggers\n", sub)
 			os.Exit(1)
 		}

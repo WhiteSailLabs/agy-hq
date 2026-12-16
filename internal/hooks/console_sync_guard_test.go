@@ -11,6 +11,8 @@ import (
 )
 
 func TestPreToolDeniesColdUnhydratedConsoleSyncPlaceholder(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("ANTIGRAVITY_SOURCE_METADATA", "")
 	vaultDir := t.TempDir()
 	artDir := t.TempDir()
 	convID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -19,9 +21,9 @@ func TestPreToolDeniesColdUnhydratedConsoleSyncPlaceholder(t *testing.T) {
 	}
 	// Intentionally leave CONSOLE.md and hq_console.md absent.
 	payload := map[string]interface{}{
-		"conversation_id": convID,
-		"artifact_dir":    artDir,
-		"tool_call": map[string]interface{}{
+		"conversationId":        convID,
+		"artifactDirectoryPath": artDir,
+		"toolCall": map[string]interface{}{
 			"name": "write_file",
 			"args": map[string]interface{}{
 				"Path":      filepath.Join(artDir, "hq_console.md"),
@@ -37,5 +39,8 @@ func TestPreToolDeniesColdUnhydratedConsoleSyncPlaceholder(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"decision":"deny"`) && !strings.Contains(out.String(), `"decision": "deny"`) {
 		t.Fatalf("expected cold unhydrated {{HQ_SYNC}} to be denied rather than writing literal placeholder, got: %s", out.String())
+	}
+	if !strings.Contains(out.String(), "console sync guard") {
+		t.Fatalf("expected console sync guard denial reason, got: %s", out.String())
 	}
 }

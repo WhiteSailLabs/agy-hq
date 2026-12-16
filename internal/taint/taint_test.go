@@ -102,10 +102,16 @@ func TestMarkMonotonicLedgerAndFailClosed(t *testing.T) {
 		t.Fatalf("expected corrupt legacy tainted_sessions.json to fail closed")
 	}
 
-	// Strict caller env rejects spoofed --conv when HQ_STRICT_CALLER_ENV=1 and ANTIGRAVITY_CONVERSATION_ID is unset
+	// Strict caller env rejects spoofed --conv when HQ_STRICT_CALLER_ENV=1 and caller env vars are unset
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("ANTIGRAVITY_SOURCE_METADATA", "")
 	t.Setenv("HQ_STRICT_CALLER_ENV", "1")
 	if _, err := ResolveCallerConvID(vaultDir, "spoofed-conv"); err == nil {
 		t.Fatalf("expected ResolveCallerConvID to reject spoofed flag when HQ_STRICT_CALLER_ENV=1")
+	}
+	// ResolveCallerConvID resolves from ANTIGRAVITY_SOURCE_METADATA when ANTIGRAVITY_CONVERSATION_ID is unset
+	t.Setenv("ANTIGRAVITY_SOURCE_METADATA", `{"tool":{"conversationId":"conv-from-meta"}}`)
+	if got, err := ResolveCallerConvID(vaultDir, "spoofed-conv"); err != nil || got != "conv-from-meta" {
+		t.Fatalf("expected conv-from-meta from ANTIGRAVITY_SOURCE_METADATA, got %q (err=%v)", got, err)
 	}
 }

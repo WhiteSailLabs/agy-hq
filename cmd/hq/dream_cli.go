@@ -13,6 +13,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/hooks"
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/rsi"
@@ -50,7 +51,7 @@ func registerDreamKernelHooks(rootDir string) {
 // unattended [Auto] callers (and their subagent descendants) must hold the active dream run.
 // Interactive sessions and [HQ] Front Desk remain unrestricted.
 func requireAutoDreamHolder(vaultDir, verb string) {
-	callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+	callerConv := hostpaths.ResolveConversationID()
 	if callerConv == "" || !kernel.IsAutoAttempt(vaultDir, callerConv) {
 		return
 	}
@@ -248,7 +249,7 @@ func runMemoryCommitCLI(vaultDir string, rest []string) {
 		m = strings.TrimSpace(*msgShort)
 	}
 
-	callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+	callerConv := hostpaths.ResolveConversationID()
 	now := time.Now().UTC()
 	_, isHolder := vault.IsDreamRunHolder(vaultDir, callerConv)
 	isAuto := kernel.IsAutoAttempt(vaultDir, callerConv)
@@ -312,7 +313,7 @@ func runMemoryCommitCLI(vaultDir string, rest []string) {
 }
 
 func runMemoryDreamStageCLI(rootDir, vaultDir string, rest []string) {
-	if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+	if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 		fmt.Fprintf(os.Stderr, "hq memory dream-stage denied: cannot be executed from an unattended [Auto] session\n")
 		os.Exit(1)
 	}
@@ -390,7 +391,7 @@ func runMemoryVerifyTranscriptCLI(vaultDir string, rest []string) {
 	}
 	fullMode := parsed.bools["full"]
 
-	callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+	callerConv := hostpaths.ResolveConversationID()
 	isAuto := callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv)
 
 	// Unattended [Auto] callers are strictly scoped: holder-only, conversation IDs only,

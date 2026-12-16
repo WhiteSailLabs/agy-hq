@@ -47,6 +47,8 @@ func TestHandleSessionStartAndPreToolUseAndStop(t *testing.T) {
 	}
 
 	// 2. PreToolUse (deny missing conversationId, allow safe command, deny outbound command)
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("ANTIGRAVITY_SOURCE_METADATA", "")
 	out.Reset()
 	_ = HandlePreToolUse(strings.NewReader(`{"toolCall":{"name":"run_command","args":{"CommandLine":"go test ./..."}}}`), &out, vaultDir)
 	if !strings.Contains(out.String(), `"decision":"deny"`) {

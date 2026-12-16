@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/living"
 	"github.com/zjshen14/agy-hq/internal/pulse"
@@ -346,7 +347,7 @@ func runLivingSpaceCLI(vaultDir string, args []string) {
 
 func runCancelCLI(vaultDir string, args []string) {
 	denyIfCallerTainted(vaultDir, "cancel")
-	if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+	if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 		fmt.Fprintf(os.Stderr, "hq cancel denied: autonomous [Auto] worker %s cannot cancel events, timers, or proposals\n", callerConv)
 		os.Exit(1)
 	}

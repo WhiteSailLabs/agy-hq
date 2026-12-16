@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/workspace"
 )
@@ -173,7 +174,7 @@ func AttachWorktreeToTaskWithOptions(vaultDir, targetTaskOrConvID, wtDir, repoRo
 	}
 	cur := strings.TrimSpace(targetTaskOrConvID)
 	if cur == "" {
-		cur = strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+		cur = hostpaths.ResolveConversationID()
 	}
 	if cur == "" || IsFrontDeskConversation(vaultDir, cur) {
 		return "", false

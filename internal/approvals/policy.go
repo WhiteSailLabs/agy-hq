@@ -169,12 +169,18 @@ func DefaultRules() []Rule {
 			Source:         "builtin",
 		},
 		{
+			// Advisory defense-in-depth regex guard (can be bypassed by shell obfuscation;
+			// primary enforcement is bearer/sidecar-token auth, OS socket permissions, and
+			// strict argv allowlists such as internal/authz/hq_allowlist.go).
 			ID:          "rsi_apply",
 			Description: "Ring-0 self-modification, trust pins, & local console approval API",
 			Mode:        ModeAlways,
 			Commands: []string{
 				`\bhq\s+(?:rsi\s+apply|connector\s+apply-offer|extension\s+apply-trust|channel\s+apply-config|delegate\s+(?:apply-policy|apply-reply))\b`,
-				`(?:https?://[^\s"']*|127\.0\.0\.1:\d+|localhost:\d+)/api/(?:approve|reject)\b`,
+				`(?:https?://[^\s"']*|127(?:\.\d{1,3}){3}:\d+|localhost:\d+|\[::1\]:\d+|0\.0\.0\.0:\d+)(?:/|%2f)api(?:/|%2f)(?:approve|reject|outbox(?:/|%2f)|approvals(?:/|%2f)|channels(?:/|%2f)|events(?:/|%2f|\b)|triggers(?:/|%2f)|tasks(?:/|%2f)|ideas(?:/|%2f)|memory(?:/|%2f)|console-sync\b|calls(?:/|%2f)|state\b)`,
+				`(?:127(?:\.\d{1,3}){3}|localhost|\[::1\]|0\.0\.0\.0):424[23](?:/|%2f)api(?:/|%2f|\b)`,
+				`(?:^|[\s"'=:/\\])c\.sock(?:[\s"'/\\]|$)`,
+				`\bANTIGRAVITY_SIDECAR_(?:UI_TOKEN|PORT)\b`,
 			},
 			Source: "builtin",
 		},

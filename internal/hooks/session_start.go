@@ -146,10 +146,16 @@ func HandleSessionStart(r io.Reader, w io.Writer, vaultDir string) error {
 				if attemptTask.EffectiveKind() == "subagent" || strings.HasPrefix(attemptTask.TaskSlug, "subagent-") || strings.HasPrefix(attemptTask.Title, "[Subagent:") {
 					isSubagent = true
 				}
-			} else if !isFrontDeskExisting && !hasQueuedArchive &&
-				!hasAutoOrSpawnEvidence(vaultDir, payload.ConversationID, firstUserInputRaw, promptText) {
-				nested, _, lin, hasLS := detectNestedDescendant(vaultDir, payload.ConversationID, promptText, existing.ConversationID, 3*time.Minute)
-				if nested || isSwarmWorkerPayload(payload, firstUserInputRaw) {
+			} else if !isFrontDeskExisting && !hasQueuedArchive {
+				hasAutoOrSpawn := hasAutoOrSpawnEvidence(vaultDir, payload.ConversationID, firstUserInputRaw, promptText)
+				verifiedSpawn := hasVerifiedBoundSpawn(vaultDir, payload.ConversationID)
+				var lin kernel.LSConversationLineage
+				var hasLS bool
+				nested := false
+				if !verifiedSpawn {
+					nested, _, lin, hasLS = detectNestedDescendant(vaultDir, payload.ConversationID, promptText, existing.ConversationID, 3*time.Minute)
+				}
+				if nested || (!verifiedSpawn && isSwarmWorkerPayload(payload, firstUserInputRaw)) {
 					// Known nested descendant subagent, /swarm worker, or workflow/agentapi worker: do NOT register into tasks.json!
 					isSubagent = true
 					// RFC-0033 P0-3: propagate parent fail_closed fence immediately to late-starting child subagents.
@@ -159,38 +165,40 @@ func HandleSessionStart(r io.Reader, w io.Writer, vaultDir string) error {
 						isTaintedStart = true
 						attemptSuperseded = true
 					}
-				} else if sub, found := kernel.PopPendingSubagentForCaller(vaultDir, payload.ConversationID, promptText, 3*time.Minute); found {
-					isSubagent = true
-					modelName := sub.Model
-					if modelName == "" {
-						modelName = payload.ModelName
+				} else if !hasAutoOrSpawn {
+					if sub, found := kernel.PopPendingSubagentForCaller(vaultDir, payload.ConversationID, promptText, 3*time.Minute); found {
+						isSubagent = true
+						modelName := sub.Model
+						if modelName == "" {
+							modelName = payload.ModelName
+						}
+						t := kernel.ActiveTask{
+							TaskSlug:             sub.TaskSlug,
+							Title:                sub.Title,
+							Kind:                 "subagent",
+							Scope:                sub.Scope,
+							ParentConversationID: sub.ParentConversationID,
+							Tier:                 sub.Tier,
+							Model:                modelName,
+							ConversationID:       payload.ConversationID,
+							Status:               "active",
+							LastSummary:          "Running in background...",
+							CreatedAt:            time.Now().Format(time.RFC3339),
+							LastUpdatedAt:        time.Now().Format(time.RFC3339),
+						}
+						_ = kernel.RegisterTask(vaultDir, t)
+						matchedTask = t
+						hasMatchedTask = true
+					} else if hasLS && lin.IsDirectFrontDeskSubagent {
+						isSubagent = true
+						t := buildSubagentTaskFromLSLineage(payload.ConversationID, payload.ModelName, "active", "Running in background...", lin)
+						_ = kernel.RegisterTask(vaultDir, t)
+						matchedTask = t
+						hasMatchedTask = true
+					} else if linked, okLink := kernel.LinkPendingSpawnTask(vaultDir, payload.ConversationID, payload.ModelName); okLink {
+						matchedTask = linked
+						hasMatchedTask = true
 					}
-					t := kernel.ActiveTask{
-						TaskSlug:             sub.TaskSlug,
-						Title:                sub.Title,
-						Kind:                 "subagent",
-						Scope:                sub.Scope,
-						ParentConversationID: sub.ParentConversationID,
-						Tier:                 sub.Tier,
-						Model:                modelName,
-						ConversationID:       payload.ConversationID,
-						Status:               "active",
-						LastSummary:          "Running in background...",
-						CreatedAt:            time.Now().Format(time.RFC3339),
-						LastUpdatedAt:        time.Now().Format(time.RFC3339),
-					}
-					_ = kernel.RegisterTask(vaultDir, t)
-					matchedTask = t
-					hasMatchedTask = true
-				} else if hasLS && lin.IsDirectFrontDeskSubagent {
-					isSubagent = true
-					t := buildSubagentTaskFromLSLineage(payload.ConversationID, payload.ModelName, "active", "Running in background...", lin)
-					_ = kernel.RegisterTask(vaultDir, t)
-					matchedTask = t
-					hasMatchedTask = true
-				} else if linked, okLink := kernel.LinkPendingSpawnTask(vaultDir, payload.ConversationID, payload.ModelName); okLink {
-					matchedTask = linked
-					hasMatchedTask = true
 				}
 			}
 		} else if t, found := kernel.FindTaskByConversationID(vaultDir, payload.ConversationID); found {

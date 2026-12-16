@@ -508,7 +508,7 @@ func SpawnSubagent(vaultDir, parentConvID, role, prompt, modelID, workspaceDir s
 	}
 	parentConvID = strings.TrimSpace(parentConvID)
 	if parentConvID == "" {
-		parentConvID = strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+		parentConvID = hostpaths.ResolveConversationID()
 	}
 	isForced := len(force) > 0 && force[0]
 	if strings.EqualFold(strings.TrimSpace(modelID), "inherit") {

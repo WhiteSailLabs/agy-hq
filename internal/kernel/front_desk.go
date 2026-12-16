@@ -215,7 +215,7 @@ func SetFrontDesk(vaultDir, convID, artifactDir string) error {
 	}
 	candProjID := lease.ProjectID
 	if os.Getenv("ANTIGRAVITY_SIDECAR_WEB_PORT") == "" {
-		envConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+		envConv := hostpaths.ResolveConversationID()
 		if projID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_PROJECT_ID")); projID != "" && (envConv == "" || envConv == convID) {
 			if valid, regAvail := ValidateProjectMatchesWorkspace(vaultDir, projID, lease.WorkspaceDir); !regAvail || valid {
 				candProjID = projID
@@ -298,7 +298,7 @@ func isCallerInPrimaryVaultWorkspace(vaultDir string) bool {
 			return false
 		}
 	}
-	convID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+	convID := hostpaths.ResolveConversationID()
 	fd, hasFD := GetFrontDesk(vaultDir)
 	if convID != "" {
 		if hasFD && fd.ConversationID == convID {

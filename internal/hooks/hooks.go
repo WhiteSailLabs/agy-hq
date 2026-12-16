@@ -106,6 +106,10 @@ func pathHasPrefix(target, base string) bool {
 	if target == "" || base == "" {
 		return false
 	}
+	target, base = filepath.Clean(target), filepath.Clean(base)
+	if strings.HasSuffix(base, string(filepath.Separator)) {
+		return strings.HasPrefix(target, base)
+	}
 	return target == base || strings.HasPrefix(target, base+string(filepath.Separator))
 }
 

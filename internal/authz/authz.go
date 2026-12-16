@@ -589,32 +589,7 @@ func ResolveAt(vaultDir, convID string, hints ResolveHints, now time.Time) Sessi
 
 // EvalHQArgv enforces strict_hq_only against the session policy's compiled AllowedHQVerbs.
 func (p SessionPolicy) EvalHQArgv(argv []string) error {
-	if p.Profile == ProfileFailClosed {
-		return fmt.Errorf("session is clamped to fail_closed (0 commands permitted)")
-	}
-	if len(argv) < 2 || !IsHQBinaryToken(argv[0]) {
-		return fmt.Errorf("only single canonical `hq` commands are permitted in %s sessions", p.Profile)
-	}
-	for _, tok := range argv[1:] {
-		if strings.HasPrefix(tok, "@") {
-			return fmt.Errorf("leading `@` file-inclusion token %q is forbidden in %s sessions", tok, p.Profile)
-		}
-		if _, val, ok := strings.Cut(tok, "="); ok && strings.HasPrefix(val, "@") {
-			return fmt.Errorf("leading `@` flag value in %q is forbidden in %s sessions", tok, p.Profile)
-		}
-	}
-	top := argv[1]
-	sub := ""
-	if len(argv) >= 3 && !strings.HasPrefix(argv[2], "-") {
-		sub = argv[2]
-	}
-	candidate := strings.TrimSpace(top + " " + sub)
-	for _, allowed := range p.Exec.AllowedHQVerbs {
-		if allowed == candidate {
-			return nil
-		}
-	}
-	return fmt.Errorf("command `hq %s` is forbidden in %s sessions", candidate, p.Profile)
+	return EvalHQArgvWithAllowlist(p.Profile, p.Exec.AllowedHQVerbs, argv)
 }
 
 // IsHQBinaryToken reports whether bin invokes the `hq` CLI binary (by PATH, ./bin/hq, bin/hq, or .../hq).

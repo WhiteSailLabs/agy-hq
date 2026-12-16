@@ -10,6 +10,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/authz"
 	"github.com/zjshen14/agy-hq/internal/delegates"
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/taint"
 	"github.com/zjshen14/agy-hq/internal/webui"
@@ -18,7 +19,7 @@ import (
 // requireInteractiveOwnerOrCLI enforces that privileged management commands (`show`, `ack-nudge`)
 // cannot execute inside tainted, [Auto], or subagent sessions (RFC-0026 §6.1 / §8.3).
 func requireInteractiveOwnerOrCLI(vaultDir, cmdLabel string) (string, bool) {
-	convID, _ := taint.ResolveCallerConvID(vaultDir, os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+	convID, _ := taint.ResolveCallerConvID(vaultDir, hostpaths.ResolveConversationID())
 	if strings.TrimSpace(convID) == "" {
 		return "", true
 	}
@@ -282,7 +283,7 @@ func runDelegateCLI(vaultDir string, args []string) {
 		}
 
 	case "poll":
-		if strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")) != "" {
+		if hostpaths.HasAgentSessionEnv() {
 			fmt.Fprintln(os.Stderr, "hq delegate poll refused: daemon-only command")
 			os.Exit(1)
 		}
@@ -303,7 +304,7 @@ func runDelegateCLI(vaultDir string, args []string) {
 			rep.TransportsPolled, rep.ItemsProcessed, rep.FastPathNudges, rep.WorkersEnqueued, rep.Classifiers, rep.Escalated)
 
 	case "sync-snapshots":
-		if strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")) != "" {
+		if hostpaths.HasAgentSessionEnv() {
 			fmt.Fprintln(os.Stderr, "hq delegate sync-snapshots refused: daemon-only command")
 			os.Exit(1)
 		}
@@ -323,7 +324,7 @@ func runDelegateCLI(vaultDir string, args []string) {
 		fmt.Printf("Published %d delegate offline snapshot(s).\n", n)
 
 	case "apply-policy":
-		if strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")) != "" {
+		if hostpaths.HasAgentSessionEnv() {
 			fmt.Fprintln(os.Stderr, "hq delegate apply-policy refused: approval-runner-only command (use `hq delegate configure`)")
 			os.Exit(1)
 		}
@@ -348,7 +349,7 @@ func runDelegateCLI(vaultDir string, args []string) {
 		fmt.Printf("Applied approved delegate policy (sha256:%s).\n", shortPrefix(shaHex, 12))
 
 	case "apply-reply":
-		if strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")) != "" {
+		if hostpaths.HasAgentSessionEnv() {
 			fmt.Fprintln(os.Stderr, "hq delegate apply-reply refused: approval-runner-only command")
 			os.Exit(1)
 		}
@@ -380,7 +381,7 @@ func runDelegateCLI(vaultDir string, args []string) {
 		if reqID == "" {
 			reqID = posReq
 		}
-		out, err := delegates.ReadRequest(vaultDir, os.Getenv("ANTIGRAVITY_CONVERSATION_ID"), reqID)
+		out, err := delegates.ReadRequest(vaultDir, hostpaths.ResolveConversationID(), reqID)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq delegate read-request failed: %v\n", err)
 			os.Exit(1)
@@ -396,7 +397,7 @@ func runDelegateCLI(vaultDir string, args []string) {
 			fmt.Fprintln(os.Stderr, "usage: hq delegate route --request=<id> --policy=<candidate-id|escalate>")
 			os.Exit(1)
 		}
-		res, err := delegates.RouteFromClassifier(context.Background(), vaultDir, os.Getenv("ANTIGRAVITY_CONVERSATION_ID"), *reqFlag, *policyFlag)
+		res, err := delegates.RouteFromClassifier(context.Background(), vaultDir, hostpaths.ResolveConversationID(), *reqFlag, *policyFlag)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq delegate route failed: %v\n", err)
 			os.Exit(1)
@@ -408,7 +409,7 @@ func runDelegateCLI(vaultDir string, args []string) {
 			fmt.Fprintln(os.Stderr, "usage: hq delegate read-task <task-slug>")
 			os.Exit(1)
 		}
-		view, err := delegates.ReadTask(vaultDir, os.Getenv("ANTIGRAVITY_CONVERSATION_ID"), rest[0])
+		view, err := delegates.ReadTask(vaultDir, hostpaths.ResolveConversationID(), rest[0])
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq delegate read-task failed: %v\n", err)
 			os.Exit(1)
@@ -420,7 +421,7 @@ func runDelegateCLI(vaultDir string, args []string) {
 			fmt.Fprintln(os.Stderr, "usage: hq delegate read-workspace <workspace-key>")
 			os.Exit(1)
 		}
-		view, err := delegates.ReadWorkspace(vaultDir, os.Getenv("ANTIGRAVITY_CONVERSATION_ID"), rest[0])
+		view, err := delegates.ReadWorkspace(vaultDir, hostpaths.ResolveConversationID(), rest[0])
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq delegate read-workspace failed: %v\n", err)
 			os.Exit(1)
@@ -459,7 +460,7 @@ func runDelegateCLI(vaultDir string, args []string) {
 				}
 			}
 		}
-		out, err := delegates.RunPinnedCommand(context.Background(), vaultDir, os.Getenv("ANTIGRAVITY_CONVERSATION_ID"), cmdID, argPairs)
+		out, err := delegates.RunPinnedCommand(context.Background(), vaultDir, hostpaths.ResolveConversationID(), cmdID, argPairs)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq delegate run failed: %v\n", err)
 			os.Exit(1)
@@ -478,7 +479,7 @@ func runDelegateCLI(vaultDir string, args []string) {
 		}
 		kv, err := parseKVFlags(nil, params, true)
 		dieIfErr("hq delegate nudge invalid --param", err)
-		res, err := delegates.ExecuteNudge(context.Background(), vaultDir, os.Getenv("ANTIGRAVITY_CONVERSATION_ID"), *reqFlag, *nudgeFlag, kv, false)
+		res, err := delegates.ExecuteNudge(context.Background(), vaultDir, hostpaths.ResolveConversationID(), *reqFlag, *nudgeFlag, kv, false)
 		dieIfErr("hq delegate nudge failed", err)
 		if *asJSON {
 			printJSON(res)
@@ -503,7 +504,7 @@ func runDelegateCLI(vaultDir string, args []string) {
 			rawBody, err = delegates.DecodeReplyBody(*bodyFlag, lines, *bodyB64)
 			dieIfErr("hq delegate reply failed", err)
 		}
-		res, err := delegates.SendReply(context.Background(), vaultDir, os.Getenv("ANTIGRAVITY_CONVERSATION_ID"), *reqFlag, rawBody, kv, false)
+		res, err := delegates.SendReply(context.Background(), vaultDir, hostpaths.ResolveConversationID(), *reqFlag, rawBody, kv, false)
 		dieIfErr("hq delegate reply failed", err)
 		if *asJSON {
 			printJSON(res)
@@ -518,7 +519,7 @@ func runDelegateCLI(vaultDir string, args []string) {
 		reasonFlag := fs.String("reason", "", "Concise single-line reason (<= 240 runes)")
 		asJSON := fs.Bool("json", false, "Output JSON")
 		_ = fs.Parse(rest)
-		item, err := delegates.EscalateRequest(context.Background(), vaultDir, os.Getenv("ANTIGRAVITY_CONVERSATION_ID"), *reqFlag, *catFlag, *reasonFlag, false)
+		item, err := delegates.EscalateRequest(context.Background(), vaultDir, hostpaths.ResolveConversationID(), *reqFlag, *catFlag, *reasonFlag, false)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq delegate escalate failed: %v\n", err)
 			os.Exit(1)

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/routing"
 	"github.com/zjshen14/agy-hq/internal/store"
 )
@@ -164,7 +165,7 @@ func ListCatalogModels(vaultDir string) (models []CatalogModelEntry, source, upd
 func ResolveParentConversationModel(vaultDir, parentConvID, explicitDepth string) string {
 	parentConvID = strings.TrimSpace(parentConvID)
 	if parentConvID == "" {
-		parentConvID = strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+		parentConvID = hostpaths.ResolveConversationID()
 	}
 
 	rawModel := lookupLatestJournalModel(vaultDir, parentConvID)

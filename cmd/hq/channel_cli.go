@@ -14,13 +14,14 @@ import (
 	"github.com/zjshen14/agy-hq/internal/channels"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/webui"
 )
 
 func requireCLIDaemonAuth(vaultDir, verb, tokenFile, jsonToken string) {
-	if strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")) != "" {
+	if hostpaths.HasAgentSessionEnv() {
 		fmt.Fprintf(os.Stderr, "hq channel %s refused: daemon/sidecar-only gateway cannot be invoked inside an agent session\n", verb)
 		os.Exit(1)
 	}
@@ -104,7 +105,7 @@ func runChannelCLI(rootDir, vaultDir string, args []string) {
 
 	case "test":
 		denyIfCallerTainted(vaultDir, "channel test")
-		if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+		if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 			fmt.Fprintln(os.Stderr, "hq channel test denied: autonomous [Auto] workers cannot send live external bridge pings")
 			os.Exit(1)
 		}
@@ -265,7 +266,7 @@ func runChannelCLI(rootDir, vaultDir string, args []string) {
 		fmt.Printf("Staged channel config proposal %s for %s (sha256:%s)\n", prop.ID, fqid, shortPrefix(prop.SHA256, 12))
 
 	case "apply-config":
-		if strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")) != "" {
+		if hostpaths.HasAgentSessionEnv() {
 			fmt.Fprintln(os.Stderr, "hq channel apply-config refused: cannot execute directly inside an agent session (use 'hq channel configure' + human approval)")
 			os.Exit(1)
 		}

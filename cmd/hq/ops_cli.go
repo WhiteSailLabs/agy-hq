@@ -871,7 +871,7 @@ func runObsCLI(vaultDir string, args []string) {
 		}
 		if updated || targetMaxSpawns > 0 || *resetCircuit {
 			denyIfCallerTainted(vaultDir, "obs budget")
-			if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+			if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 				fmt.Fprintln(os.Stderr, "hq obs budget denied: autonomous [Auto] workers cannot modify budget limits or circuit breakers")
 				os.Exit(1)
 			}
@@ -945,7 +945,7 @@ func runObsCLI(vaultDir string, args []string) {
 			os.Exit(1)
 		}
 		_ = webui.SyncMarkdownConsole(vaultDir)
-		selfConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+		selfConv := hostpaths.ResolveConversationID()
 		seenTx := make(map[string]bool)
 		unreadable := 0
 		_ = vault.WalkJournals(vaultDir, time.Now().UTC().Add(-48*time.Hour), false, func(_ string, rec vault.JournalRecord) bool {

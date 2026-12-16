@@ -68,6 +68,7 @@ func TestProjectIDPoisoningRepairAndWorkspaceSafeSpawn(t *testing.T) {
 	// 1. Invoking SetFrontDesk / BackfillFrontDeskProjectID while cwd == wsVault
 	//    with a foreign window's ANTIGRAVITY_PROJECT_ID must reject proj-foreign-a and resolve proj-vault-hq.
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("ANTIGRAVITY_SOURCE_METADATA", "")
 	t.Setenv("ANTIGRAVITY_PROJECT_ID", "proj-foreign-a")
 	if err := SetFrontDesk(vaultDir, "conv-fd-main", ""); err != nil {
 		t.Fatalf("SetFrontDesk: %v", err)

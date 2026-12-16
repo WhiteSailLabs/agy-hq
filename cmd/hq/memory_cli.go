@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/delegates"
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/rsi"
 	"github.com/zjshen14/agy-hq/internal/vault"
@@ -411,7 +412,7 @@ func runMemoryCLI(rootDir, vaultDir string, args []string) {
 		runMemoryVerifyTranscriptCLI(vaultDir, rest)
 
 	case "forget":
-		if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+		if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 			fmt.Fprintf(os.Stderr, "hq memory forget denied: autonomous [Auto] sessions cannot run destructive forget/pii-denylist operations\n")
 			os.Exit(exitCodeDreamNotHolder)
 		}
@@ -550,7 +551,7 @@ func runMemoryCLI(rootDir, vaultDir string, args []string) {
 		}
 		// Block unattended [Auto] workers from accessing private/profile.md
 		// (only the active dream run holder may invoke `set` for verified backfill; RFC-0033 DC-1).
-		if callerConv := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+		if callerConv := hostpaths.ResolveConversationID(); callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
 			if action != "set" {
 				fmt.Fprintf(os.Stderr, "hq memory profile %s denied: unattended [Auto] workers cannot access private/profile.md\n", action)
 				os.Exit(1)

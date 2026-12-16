@@ -102,6 +102,23 @@ func hasAutoOrSpawnEvidence(vaultDir, convID, firstUserInput, fallbackPrompt str
 	return false
 }
 
+// hasVerifiedBoundSpawn reports whether convID is backed by an unforgeable daemon-bound event
+// batch (active event lease or spawn_batch taint record), rather than raw prompt text.
+func hasVerifiedBoundSpawn(vaultDir, convID string) bool {
+	convID = strings.TrimSpace(convID)
+	vaultDir = strings.TrimSpace(vaultDir)
+	if convID == "" || vaultDir == "" {
+		return false
+	}
+	if leased, err := events.ListLeasedByConversation(vaultDir, convID); err == nil && len(leased) > 0 {
+		return true
+	}
+	if rec, ok := taint.Check(vaultDir, convID); ok && strings.HasPrefix(rec.Source, "spawn_batch") {
+		return true
+	}
+	return false
+}
+
 // bindSpawnTokenFromTranscript inspects lastUserInput and the first 64 KiB of transcriptPath for `[hq-spawn:<token>]`,
 // atomically CAS-binds the leased event batch to convID, and marks convID tainted BEFORE any tool executes
 // if any bound event carries TaintOnSpawn=true. Once scanned, a per-conversation marker skips redundant I/O on tool calls 2+.
