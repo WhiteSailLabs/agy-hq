@@ -57,10 +57,14 @@ func StateBootstrapJSON(state DashboardState) template.JS {
 	if state.StaticMode {
 		obsCopy := state.Observability
 		obsCopy.TaskBadges = nil
-		payload = map[string]interface{}{
+		staticPayload := map[string]interface{}{
 			"observability": obsCopy,
 			"memory":        state.Memory,
 		}
+		if len(state.LinkRules) > 0 {
+			staticPayload["linkRules"] = state.LinkRules
+		}
+		payload = staticPayload
 	} else {
 		cp := state
 		cp.CSRFToken = ""

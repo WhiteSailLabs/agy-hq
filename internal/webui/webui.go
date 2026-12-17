@@ -64,6 +64,7 @@ type DashboardState struct {
 	VaultDir       string                         `json:"vaultDir"`
 	UpdatedAt      string                         `json:"updatedAt"`
 	BuildCommit    string                         `json:"buildCommit,omitempty"`
+	LinkRules      []ConsoleLinkRule              `json:"linkRules,omitempty"`
 	Quota          kernel.QuotaState              `json:"quota"`
 	Observability  obs.DashboardSummary           `json:"observability"`
 	Memory         MemoryDashboardSummary         `json:"memory,omitempty"`
@@ -852,6 +853,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		VaultDir:       vaultDir,
 		UpdatedAt:      now.Format("15:04:05"),
 		BuildCommit:    shortBuildCommit(),
+		LinkRules:      LoadConsoleLinkRules(vaultDir),
 		Quota:          quota,
 		Observability:  obsSum,
 		Memory:         BuildMemoryDashboard(vaultDir, now),

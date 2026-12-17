@@ -91,6 +91,9 @@ spaces:
 console:
   listen_addr: "127.0.0.1:4242"
   # allowed_hosts: [] # Additional Host/Origin entries (exact or *.domain.tld) permitted by the cookieless sidecar proxy
+  # link_rules:       # Optional regex-to-URL shortlink expansion in rendered Console prose (https://, http://, sidecar://)
+  #   - pattern: 'PROJ-(\d+)\b'
+  #     url: 'https://issues.example.com/browse/PROJ-$1'
 
 # Optional voice-call bridge settings (RFC-0034 v1.1):
 # voice:
