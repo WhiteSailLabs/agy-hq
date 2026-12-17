@@ -9,14 +9,17 @@
 {{if not .StaticMode}}<script src="/preload.js"></script>
 {{end}}<style>
   :root {
-    --bg: var(--background, #0b0f19);
-    --card: var(--card-bg, #111625);
-    --card-alt: #0c111d;
-    --card-hover: #161e31;
-    --border: var(--border-color, #1e293b);
-    --text: var(--foreground, #f1f5f9);
-    --muted: #94a3b8;
-    --accent: #38bdf8;
+    --hq-bg: var(--background, #0b0f19);
+    --hq-card: var(--card, #111625);
+    --hq-card-alt: var(--secondary, #0c111d);
+    --hq-card-hover: var(--muted, #161e31);
+    --hq-border: var(--card-border, var(--border, #1e293b));
+    --hq-text: var(--foreground, #f1f5f9);
+    --hq-text-secondary: var(--secondary-foreground, #cbd5e1);
+    --hq-muted: var(--muted-foreground, #94a3b8);
+    --hq-accent: var(--accent, var(--primary, #38bdf8));
+    --hq-primary: var(--primary, #38bdf8);
+    --hq-primary-fg: var(--primary-foreground, #06131f);
     --accent-glow: rgba(56, 189, 248, 0.15);
     --ok: #22c55e;
     --ok-glow: rgba(34, 197, 94, 0.18);
@@ -31,14 +34,18 @@
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    padding: 16px;
-    max-width: 1120px;
-    margin-inline: auto;
-    background: var(--bg);
-    color: var(--text);
+    padding: 0;
+    background: var(--hq-bg);
+    color: var(--hq-text);
     font-family: var(--font);
     font-size: 13px;
     line-height: 1.45;
+  }
+  /* Host preload scripts may zero body padding/margin on load; keep spacing on the inner shell. */
+  .hq-shell {
+    padding: 14px 16px;
+    max-width: 1120px;
+    margin-inline: auto;
   }
   code, pre, .mono { font-family: var(--mono); }
   header {
@@ -47,12 +54,12 @@
     justify-content: space-between;
     align-items: center;
     gap: 10px;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--hq-border);
     padding-bottom: 12px;
     margin-bottom: 12px;
   }
   .brand { display: flex; align-items: center; gap: 10px; }
-  .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; margin: 0; color: var(--text); }
+  .brand h1 { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; margin: 0; color: var(--hq-text); }
   .header-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .live-pill {
     display: inline-flex; align-items: center; gap: 6px;
@@ -72,17 +79,17 @@
     margin-bottom: 12px;
   }
   .kpi-tile {
-    background: var(--card-alt);
-    border: 1px solid var(--border);
+    background: var(--hq-card-alt);
+    border: 1px solid var(--hq-border);
     border-radius: 8px;
     padding: 9px 11px;
   }
   .kpi-tile.tone-warn { border-color: rgba(245, 158, 11, 0.5); }
   .kpi-tile.tone-danger { border-color: rgba(239, 68, 68, 0.5); }
   .kpi-tile.tone-ok { border-color: rgba(34, 197, 94, 0.4); }
-  .kpi-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 2px; }
-  .kpi-val { font-size: 15px; font-weight: 700; color: var(--text); }
-  .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .kpi-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--hq-muted); margin-bottom: 2px; }
+  .kpi-val { font-size: 15px; font-weight: 700; color: var(--hq-text); }
+  .kpi-sub { font-size: 11px; color: var(--hq-muted); margin-top: 2px; }
 
   .tab-nav {
     display: flex;
@@ -90,12 +97,12 @@
     gap: 6px;
     padding-bottom: 12px;
     margin-bottom: 14px;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--hq-border);
   }
   .tab-btn {
-    background: var(--card);
-    border: 1px solid var(--border);
-    color: var(--muted);
+    background: var(--hq-card);
+    border: 1px solid var(--hq-border);
+    color: var(--hq-muted);
     padding: 6px 13px;
     border-radius: 999px;
     font-size: 12px;
@@ -105,18 +112,18 @@
     align-items: center;
     gap: 6px;
   }
-  .tab-btn:hover { color: var(--text); border-color: rgba(56, 189, 248, 0.4); }
+  .tab-btn:hover { color: var(--hq-text); border-color: rgba(56, 189, 248, 0.4); }
   .tab-btn.active {
     background: rgba(56, 189, 248, 0.16);
-    border-color: var(--accent);
-    color: #e0f2fe;
+    border-color: var(--hq-accent);
+    color: var(--hq-text);
   }
   .tab-count {
     font-size: 10px;
     padding: 1px 6px;
     border-radius: 999px;
     background: rgba(148, 163, 184, 0.18);
-    color: var(--text);
+    color: var(--hq-text);
   }
   .tab-count.warn { background: var(--warn-glow); color: #fbbf24; }
   .tab-panel { display: none; }
@@ -124,11 +131,11 @@
 
   h2 {
     font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em;
-    color: var(--muted); margin: 16px 0 8px;
+    color: var(--hq-muted); margin: 16px 0 8px;
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
   }
   .card {
-    background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+    background: var(--hq-card); border: 1px solid var(--hq-border); border-radius: 8px;
     padding: 12px 14px; margin-bottom: 10px;
     overflow-wrap: anywhere; word-break: break-word; min-width: 0;
     transition: border-color 0.15s ease, background 0.15s ease;
@@ -136,7 +143,7 @@
   .card:hover { border-color: rgba(56, 189, 248, 0.35); }
   .card.pending-hero {
     border-color: rgba(245, 158, 11, 0.45);
-    background: linear-gradient(180deg, rgba(245, 158, 11, 0.05) 0%, var(--card) 100%);
+    background: linear-gradient(180deg, rgba(245, 158, 11, 0.05) 0%, var(--hq-card) 100%);
   }
   .flash-banner {
     background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.4); color: #86efac;
@@ -152,25 +159,25 @@
   .badge-info { background: var(--accent-glow); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3); }
   .badge-danger { background: var(--danger-glow); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); }
   .badge-violet { background: rgba(167, 139, 250, 0.16); color: #c4b5fd; border: 1px solid rgba(167, 139, 250, 0.35); }
-  .badge-muted { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; border: 1px solid var(--border); }
+  .badge-muted { background: rgba(148, 163, 184, 0.14); color: var(--hq-text-secondary); border: 1px solid var(--hq-border); }
   .btn-sm { font-size: 11px; padding: 4px 8px; }
   .h2-sub { text-transform: none; font-weight: normal; font-size: 11px; }
 
   .mem-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 10px; }
   .mem-search {
-    flex: 1 1 220px; min-width: 180px; background: var(--card-alt); color: var(--text);
-    border: 1px solid var(--border); border-radius: 8px; padding: 7px 11px; font-size: 12px;
+    flex: 1 1 220px; min-width: 180px; background: var(--hq-card-alt); color: var(--hq-text);
+    border: 1px solid var(--hq-border); border-radius: 8px; padding: 7px 11px; font-size: 12px;
     font-family: var(--font); outline: none;
   }
-  .mem-search:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-glow); }
+  .mem-search:focus { border-color: var(--hq-accent); box-shadow: 0 0 0 2px var(--accent-glow); }
   .mem-filter-pills { display: flex; flex-wrap: wrap; gap: 5px; }
   .mem-filter-btn {
-    background: var(--card); border: 1px solid var(--border); color: var(--muted);
+    background: var(--hq-card); border: 1px solid var(--hq-border); color: var(--hq-muted);
     padding: 5px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; cursor: pointer;
   }
-  .mem-filter-btn:hover { color: var(--text); border-color: rgba(56, 189, 248, 0.4); }
-  .mem-filter-btn.active { background: rgba(56, 189, 248, 0.16); border-color: var(--accent); color: #e0f2fe; }
-  .mem-priority-line { padding: 3px 0; border-bottom: 1px dashed rgba(30, 41, 59, 0.7); font-size: 12px; color: #cbd5e1; }
+  .mem-filter-btn:hover { color: var(--hq-text); border-color: rgba(56, 189, 248, 0.4); }
+  .mem-filter-btn.active { background: rgba(56, 189, 248, 0.16); border-color: var(--hq-accent); color: var(--hq-text); }
+  .mem-priority-line { padding: 3px 0; border-bottom: 1px dashed rgba(30, 41, 59, 0.7); font-size: 12px; color: var(--hq-text-secondary); }
   .mem-priority-line:last-child { border-bottom: none; }
   .mem-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 
@@ -199,9 +206,9 @@
   .btn-approve:hover { background: #22c55e; }
   .btn-reject { background: transparent; border: 1px solid rgba(239, 68, 68, 0.5); color: #f87171; }
   .btn-reject:hover { background: rgba(239, 68, 68, 0.15); border-color: #ef4444; }
-  .btn-secondary { background: #1e293b; border: 1px solid #334155; color: #cbd5e1; }
-  .btn-secondary:hover { background: #334155; color: #ffffff; }
-  .muted { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; word-break: break-word; }
+  .btn-secondary { background: var(--hq-card-alt); border: 1px solid var(--hq-border); color: var(--hq-text-secondary); }
+  .btn-secondary:hover { background: var(--hq-card-hover); color: var(--hq-text); }
+  .muted { color: var(--hq-muted); font-size: 12px; overflow-wrap: anywhere; word-break: break-word; }
   .meta-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; flex-wrap: wrap; min-width: 0; }
 
   .progress-bar {
@@ -219,52 +226,53 @@
   .marker-tick.warn { background: #f59e0b; }
   .marker-tick.crit { background: #ef4444; }
 
-  .win-switcher { display: inline-flex; gap: 4px; background: var(--card-alt); padding: 3px; border-radius: 999px; border: 1px solid var(--border); }
+  .win-switcher { display: inline-flex; gap: 4px; background: var(--hq-card-alt); padding: 3px; border-radius: 999px; border: 1px solid var(--hq-border); }
   .win-btn {
-    background: transparent; color: var(--muted); border: none; padding: 4px 10px;
+    background: transparent; color: var(--hq-muted); border: none; padding: 4px 10px;
     border-radius: 999px; font-size: 11px; font-weight: 600; cursor: pointer;
   }
-  .win-btn.active { background: var(--accent); color: #06131f; }
+  .win-btn.active { background: var(--hq-primary); color: var(--hq-primary-fg); }
 
   .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-bottom: 10px; }
   .tok-table-wrap { overflow-x: auto; }
   table.tok-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  table.tok-table th, table.tok-table td { padding: 7px 8px; text-align: left; border-bottom: 1px solid var(--border); }
-  table.tok-table th { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  table.tok-table th, table.tok-table td { padding: 7px 8px; text-align: left; border-bottom: 1px solid var(--hq-border); }
+  table.tok-table th { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--hq-muted); }
   table.tok-table td.num, table.tok-table th.num { text-align: right; font-family: var(--mono); }
 
   .family-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: #1e293b; margin: 8px 0; }
-  .family-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 11px; color: var(--muted); margin-bottom: 8px; }
+  .family-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 11px; color: var(--hq-muted); margin-bottom: 8px; }
   .legend-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
 
   .tree-item {
-    border: 1px solid var(--border); border-radius: 7px; background: var(--card-alt);
+    border: 1px solid var(--hq-border); border-radius: 7px; background: var(--hq-card-alt);
     padding: 8px 10px; margin-bottom: 7px;
   }
   .tree-item summary { cursor: pointer; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
-  .tree-kids { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border); display: flex; flex-direction: column; gap: 4px; font-size: 11px; }
-  .tree-kid-row { display: flex; justify-content: space-between; gap: 8px; color: #cbd5e1; flex-wrap: wrap; }
+  .tree-kids { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--hq-border); display: flex; flex-direction: column; gap: 4px; font-size: 11px; }
+  .tree-kid-row { display: flex; justify-content: space-between; gap: 8px; color: var(--hq-text-secondary); flex-wrap: wrap; }
 
   .charts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; }
   .svg-chart { width: 100%; height: 120px; display: block; }
-  a { color: var(--accent); text-decoration: none; }
+  a { color: var(--hq-accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
-  .prepared-card { border-color: rgba(56, 189, 248, 0.35); background: linear-gradient(180deg, rgba(56, 189, 248, 0.05), transparent 60px), var(--card); }
-  .prepared-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 6px; font-size: 11px; color: var(--muted); }
+  .prepared-card { border-color: rgba(56, 189, 248, 0.35); background: linear-gradient(180deg, rgba(56, 189, 248, 0.05), transparent 60px), var(--hq-card); }
+  .prepared-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 6px; font-size: 11px; color: var(--hq-muted); }
   .deadline-chip { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: var(--warn-glow); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.35); }
   .ready-chip { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: var(--ok-glow); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.35); font-weight: 600; }
-  .brief-frame { width: 100%; min-height: 180px; max-height: 420px; border: 1px solid var(--border); border-radius: 6px; background: #fff; margin-top: 8px; }
+  .brief-frame { width: 100%; min-height: 180px; max-height: 420px; border: 1px solid var(--hq-border); border-radius: 6px; background: #fff; margin-top: 8px; }
   .evidence-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-  .evidence-link { font-size: 11px; color: var(--accent); background: var(--accent-glow); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 4px; padding: 2px 6px; cursor: pointer; }
-  .updates-box { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: var(--card-alt); border: 1px solid var(--border); font-size: 11px; }
-  .hq-popover { margin-top: 8px; padding: 10px; border-radius: 8px; background: #0f172a; border: 1px solid rgba(56, 189, 248, 0.45); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-size: 12px; }
-  .hq-popover input[type="text"], .hq-popover input[type="datetime-local"], .hq-popover select { width: 100%; margin-top: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--card-alt); color: var(--text); font-size: 12px; }
+  .evidence-link { font-size: 11px; color: var(--hq-accent); background: var(--accent-glow); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 4px; padding: 2px 6px; cursor: pointer; }
+  .updates-box { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: var(--hq-card-alt); border: 1px solid var(--hq-border); font-size: 11px; }
+  .hq-popover { margin-top: 8px; padding: 10px; border-radius: 8px; background: var(--hq-card); border: 1px solid rgba(56, 189, 248, 0.45); color: var(--hq-text); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-size: 12px; }
+  .hq-popover input[type="text"], .hq-popover input[type="datetime-local"], .hq-popover select { width: 100%; margin-top: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--hq-border); background: var(--hq-card-alt); color: var(--hq-text); font-size: 12px; }
   .hq-popover .pop-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 8px; flex-wrap: wrap; }
   .hq-popover-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
   .undo-toast { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: 8px; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.4); color: #bbf7d0; font-size: 12px; }
 </style>
 </head>
 <body{{if .StaticMode}} data-static-mode="1"{{end}}>
+<div class="hq-shell">
 <header>
   <div class="brand">
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="24" height="24" style="flex-shrink:0">
@@ -371,7 +379,7 @@
             <span class="badge {{if $it.Tainted}}badge-warn{{else}}badge-info{{end}}">{{if $it.Tainted}}external{{else}}local{{end}}</span>
           </div>
         </div>
-        <div class="muted" style="margin:4px 0;color:#cbd5e1">{{if $it.InShort}}{{$it.InShort}}{{else if $it.PrepSummary}}{{$it.PrepSummary}}{{else}}{{$it.Summary}}{{end}}</div>
+        <div class="muted" style="margin:4px 0;color:var(--hq-text-secondary)">{{if $it.InShort}}{{$it.InShort}}{{else if $it.PrepSummary}}{{$it.PrepSummary}}{{else}}{{$it.Summary}}{{end}}</div>
         {{if $it.WhyNow}}<div class="muted" style="font-size:11px">Why now: {{$it.WhyNow}}</div>{{end}}
         {{if $it.Updates}}<div class="muted" style="font-size:11px;margin-top:4px">Updates ({{len $it.Updates}})</div>{{end}}
       </div>
@@ -454,7 +462,7 @@
           <strong>⚡ {{.Title}}</strong>
           <span class="badge badge-info">{{.SourceSkill}}</span>
         </div>
-        {{if .Summary}}<div class="muted" style="margin:4px 0;color:#cbd5e1">{{.Summary}}</div>{{end}}
+        {{if .Summary}}<div class="muted" style="margin:4px 0;color:var(--hq-text-secondary)">{{.Summary}}</div>{{end}}
         <div class="actions">
           {{range .Decisions}}
           <button type="button" class="btn {{if .Recommended}}btn-approve{{else}}btn-secondary{{end}} btn-sm" data-hq-action="outbox-act" data-id="{{$itemID}}" data-opt="{{.ID}}">{{.Label}}</button>
@@ -499,7 +507,7 @@
         <strong>💡 {{.Title}}</strong>
         <span class="badge badge-info">{{if .SourceSkill}}{{.SourceSkill}}{{else}}idea{{end}}</span>
       </div>
-      {{if .Summary}}<div class="muted" style="margin:4px 0;color:#cbd5e1">{{.Summary}}</div>{{end}}
+      {{if .Summary}}<div class="muted" style="margin:4px 0;color:var(--hq-text-secondary)">{{.Summary}}</div>{{end}}
       <div class="actions">
         <button type="button" class="btn btn-approve btn-sm" data-hq-action="idea-action" data-id="{{.ID}}" data-idea-op="promote">Promote</button>
         <button type="button" class="btn btn-secondary btn-sm" data-hq-action="idea-action" data-id="{{.ID}}" data-idea-op="snooze">Snooze 24h</button>
@@ -530,7 +538,7 @@
       <div class="muted" style="margin:4px 0">
         Slug: <code>{{.TaskSlug}}</code> · Model: {{.Model}} · Conv: <a href="conversation://{{.ConversationID}}">{{.ConversationID}}</a>{{if taskBadge $.Observability.TaskBadges .ConversationID}} · Tokens: <code>{{taskBadge $.Observability.TaskBadges .ConversationID}}</code>{{end}}
       </div>
-      {{if .LastSummary}}<div class="muted" style="margin:4px 0 8px;color:#cbd5e1">{{.LastSummary}}</div>{{end}}
+      {{if .LastSummary}}<div class="muted" style="margin:4px 0 8px;color:var(--hq-text-secondary)">{{.LastSummary}}</div>{{end}}
       <div class="actions">
         {{if eq .Status "active"}}
         <button type="button" class="btn btn-approve btn-sm" data-hq-action="complete-task" data-slug="{{.TaskSlug}}">Complete</button>
@@ -555,7 +563,7 @@
     {{range .Workspaces}}
     <div class="card">
       <div class="meta-row">
-        <strong>{{if eq .Provider "core/git-worktree"}}🌿{{else}}🧩{{end}} <code style="color:var(--accent)">{{.DisplayName}}</code> <span class="muted">{{.Provider}}</span></strong>
+        <strong>{{if eq .Provider "core/git-worktree"}}🌿{{else}}🧩{{end}} <code style="color:var(--hq-accent)">{{.DisplayName}}</code> <span class="muted">{{.Provider}}</span></strong>
         <span class="badge {{if eq .State "clean"}}badge-pass{{else if eq .State "dirty"}}badge-warn{{else}}badge-danger{{end}}">{{.State}}</span>
       </div>
       <div class="muted" style="margin:4px 0">
@@ -591,7 +599,7 @@
         {{range .RenderedCards}}
         <div style="margin-top:8px">
           <div class="kpi-label">{{.Title}}</div>
-          {{range .Lines}}<div class="muted" style="color:#cbd5e1">• {{.}}</div>{{end}}
+          {{range .Lines}}<div class="muted" style="color:var(--hq-text-secondary)">• {{.}}</div>{{end}}
         </div>
         {{end}}
         <div class="actions">
@@ -674,7 +682,7 @@
     </div>
     <div id="mem-warnings">
       {{if .Memory.HealthWarnings}}
-      <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)">
+      <div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--hq-border)">
         {{range .Memory.HealthWarnings}}
         <div style="margin:3px 0"><span class="badge badge-warn">⚠️ {{.}}</span></div>
         {{end}}
@@ -727,7 +735,7 @@
           </div>
           <button type="button" class="btn btn-reject" style="font-size:11px;padding:3px 8px" data-hq-action="memory-prune-fact" data-id="{{.ID}}">Prune</button>
         </div>
-        <div style="margin-top:6px;color:var(--text)">{{.Statement}}</div>
+        <div style="margin-top:6px;color:var(--hq-text)">{{.Statement}}</div>
         <div class="muted" style="margin-top:4px;font-size:11px">ID: <code>{{.ID}}</code>{{if .ValidFrom}} · Valid from: <code>{{.ValidFrom}}</code>{{end}}</div>
       </div>
       {{end}}
@@ -754,7 +762,7 @@
           <span class="muted mono">{{.LineCount}}L · {{.ByteSize}}B</span>
         </summary>
         <div class="tree-kids">
-          {{if .Summary}}<div style="color:#cbd5e1">{{.Summary}}</div>{{end}}
+          {{if .Summary}}<div style="color:var(--hq-text-secondary)">{{.Summary}}</div>{{end}}
           {{if .PlaybookOwner}}<div class="muted">Playbook owner: <code>{{.PlaybookOwner}}</code></div>{{end}}
           {{if .ActivePlaybook}}<blockquote class="preview-quote" style="margin-top:4px">{{.ActivePlaybook}}</blockquote>{{end}}
           {{if .BrokenLinks}}<div style="margin-top:4px"><span class="badge badge-warn">Broken links: {{range $i, $l := .BrokenLinks}}{{if $i}}, {{end}}{{$l}}{{end}}</span></div>{{end}}
@@ -782,11 +790,11 @@
           <span class="muted mono">{{.Slug}}</span>
         </summary>
         <div class="tree-kids">
-          {{if .Context}}<div style="color:#cbd5e1">{{.Context}}</div>{{end}}
+          {{if .Context}}<div style="color:var(--hq-text-secondary)">{{.Context}}</div>{{end}}
           {{if .Emails}}<div class="muted">Emails: {{range $i, $v := .Emails}}{{if $i}}, {{end}}<code>{{$v}}</code>{{end}}</div>{{end}}
           {{if .Handles}}<div class="muted">Handles: {{range $i, $v := .Handles}}{{if $i}}, {{end}}<code>{{$v}}</code>{{end}}</div>{{end}}
           {{if .Spaces}}<div class="muted">Spaces: {{range $i, $v := .Spaces}}{{if $i}}, {{end}}<code>{{$v}}</code>{{end}}</div>{{end}}
-          {{range .Notes}}<div class="muted" style="color:#cbd5e1">• {{.}}</div>{{end}}
+          {{range .Notes}}<div class="muted" style="color:var(--hq-text-secondary)">• {{.}}</div>{{end}}
         </div>
       </details>
       {{end}}
@@ -971,7 +979,7 @@
       <div class="muted" style="margin:4px 0">
         Cron: <code>{{.Cron}}</code> · Runner: <code>{{.Runner}}</code>{{if .Skill}} · Skill: <code>/{{.Skill}}</code>{{end}}{{if .LatestConvID}} · Latest: <a href="conversation://{{.LatestConvID}}">{{.LatestConvID}}</a>{{end}}
       </div>
-      {{if .Summary}}<div class="muted" style="margin:4px 0;color:#cbd5e1">{{.Summary}}</div>{{end}}
+      {{if .Summary}}<div class="muted" style="margin:4px 0;color:var(--hq-text-secondary)">{{.Summary}}</div>{{end}}
       {{if or .LastCheckedAt .LastTriggeredAt .SkipsCount}}
       <div class="muted" style="font-size:11px">
         {{if .LastCheckedAt}}Last checked: <code>{{.LastCheckedAt}}</code>{{end}}{{if .LastTriggeredAt}} · Last fired: <code>{{.LastTriggeredAt}}</code>{{end}}{{if .SkipsCount}} · 0-token skips: <code>{{.SkipsCount}}</code>{{end}}{{if and .LastStatus (ne .LastStatus "ok")}} · Status: <code style="color:#fcd34d">{{.LastStatus}}</code>{{end}}
@@ -1148,6 +1156,7 @@
   {{end}}
   </div>
 </section>
+</div>
 
 <script id="hq-bootstrap-state" type="application/json">{{stateJSON .}}</script>
 <script>
@@ -1574,7 +1583,7 @@ function renderPreparedFeed(items) {
     }
     html += '<div class="card prepared-card" id="prepared-' + escapeHTML(it.id) + '" data-rev="' + rev + '">' +
       '<div class="meta-row"><strong style="font-size:13px">' + escapeHTML(it.title) + '</strong><div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">' + readyTag + dlTag + provTag + '</div></div>' +
-      (bodyText ? '<div class="muted" style="margin:4px 0;color:#cbd5e1">' + escapeHTML(bodyText) + '</div>' : '') +
+      (bodyText ? '<div class="muted" style="margin:4px 0;color:var(--hq-text-secondary)">' + escapeHTML(bodyText) + '</div>' : '') +
       (it.whyNow ? '<div class="muted" style="font-size:11px">Why now: ' + escapeHTML(it.whyNow) + '</div>' : '') +
       evHtml + updHtml +
       '<div class="actions" style="margin-top:8px">' + btns + '</div>' +
@@ -2042,7 +2051,7 @@ function renderMemoryTab(mem) {
   if (warnBox) {
     const warns = mem.healthWarnings || [];
     if (warns.length > 0) {
-      let wHtml = '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)">';
+      let wHtml = '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--hq-border)">';
       for (const w of warns) {
         wHtml += '<div style="margin:3px 0"><span class="badge badge-warn">⚠️ ' + escapeHTML(w) + '</span></div>';
       }
@@ -2098,7 +2107,7 @@ function renderMemoryTab(mem) {
         html += '<div class="card" id="fact-' + escapeHTML(item.id) + '">' +
           '<div class="meta-row"><div class="mem-badges">' + badges + '</div>' +
           '<button type="button" class="btn btn-reject" style="font-size:11px;padding:3px 8px" data-hq-action="memory-prune-fact" data-id="' + escapeHTML(item.id) + '">Prune</button></div>' +
-          '<div style="margin-top:6px;color:var(--text)">' + escapeHTML(item.statement) + '</div>' +
+          '<div style="margin-top:6px;color:var(--hq-text)">' + escapeHTML(item.statement) + '</div>' +
           '<div class="muted" style="margin-top:4px;font-size:11px">ID: <code>' + escapeHTML(item.id) + '</code>' +
           (item.validFrom ? (' · Valid from: <code>' + escapeHTML(item.validFrom) + '</code>') : '') +
           '</div></div>';
@@ -2133,7 +2142,7 @@ function renderMemoryTab(mem) {
           badges += ' <span class="badge badge-muted">' + escapeHTML(sc) + '</span>';
         }
         let body = '';
-        if (tp.summary) body += '<div style="color:#cbd5e1">' + escapeHTML(tp.summary) + '</div>';
+        if (tp.summary) body += '<div style="color:var(--hq-text-secondary)">' + escapeHTML(tp.summary) + '</div>';
         if (tp.playbookOwner) body += '<div class="muted">Playbook owner: <code>' + escapeHTML(tp.playbookOwner) + '</code></div>';
         if (tp.activePlaybook) body += '<blockquote class="preview-quote" style="margin-top:4px">' + escapeHTML(tp.activePlaybook) + '</blockquote>';
         if (tp.brokenLinks && tp.brokenLinks.length > 0) {
@@ -2169,12 +2178,12 @@ function renderMemoryTab(mem) {
       for (const ent of filteredEntities) {
         const openAttr = openEnts.has(ent.slug) ? ' open' : '';
         let body = '';
-        if (ent.context) body += '<div style="color:#cbd5e1">' + escapeHTML(ent.context) + '</div>';
+        if (ent.context) body += '<div style="color:var(--hq-text-secondary)">' + escapeHTML(ent.context) + '</div>';
         if (ent.emails && ent.emails.length > 0) body += '<div class="muted">Emails: ' + ent.emails.map(v => '<code>' + escapeHTML(v) + '</code>').join(', ') + '</div>';
         if (ent.handles && ent.handles.length > 0) body += '<div class="muted">Handles: ' + ent.handles.map(v => '<code>' + escapeHTML(v) + '</code>').join(', ') + '</div>';
         if (ent.spaces && ent.spaces.length > 0) body += '<div class="muted">Spaces: ' + ent.spaces.map(v => '<code>' + escapeHTML(v) + '</code>').join(', ') + '</div>';
         for (const n of (ent.notes || [])) {
-          body += '<div class="muted" style="color:#cbd5e1">• ' + escapeHTML(n) + '</div>';
+          body += '<div class="muted" style="color:var(--hq-text-secondary)">• ' + escapeHTML(n) + '</div>';
         }
         eHtml += '<details class="tree-item" data-mem-entity="' + escapeHTML(ent.slug) + '"' + openAttr + '>' +
           '<summary><span class="mem-badges"><strong>👤 ' + escapeHTML(ent.name) + '</strong> <span class="badge badge-info">' + escapeHTML(ent.kind) + '</span></span>' +
@@ -2303,7 +2312,7 @@ function renderAllFromState(state) {
         }
         dHtml += '<div class="card" id="decision-' + escapeHTML(dc.id) + '">' +
           '<div class="meta-row"><strong>⚡ ' + escapeHTML(dc.title) + '</strong><span class="badge badge-info">' + escapeHTML(dc.sourceSkill) + '</span></div>' +
-          (dc.summary ? '<div class="muted" style="margin:4px 0;color:#cbd5e1">' + escapeHTML(dc.summary) + '</div>' : '') +
+          (dc.summary ? '<div class="muted" style="margin:4px 0;color:var(--hq-text-secondary)">' + escapeHTML(dc.summary) + '</div>' : '') +
           '<div class="actions">' + btns + '</div></div>';
       }
       decSec.innerHTML = dHtml + '</div>';
@@ -2321,7 +2330,7 @@ function renderAllFromState(state) {
       for (const it of ideas) {
         iHtml += '<div class="card" id="idea-' + escapeHTML(it.id) + '">' +
           '<div class="meta-row"><strong>💡 ' + escapeHTML(it.title) + '</strong><span class="badge badge-info">' + escapeHTML(it.sourceSkill || 'idea') + '</span></div>' +
-          (it.summary ? '<div class="muted" style="margin:4px 0;color:#cbd5e1">' + escapeHTML(it.summary) + '</div>' : '') +
+          (it.summary ? '<div class="muted" style="margin:4px 0;color:var(--hq-text-secondary)">' + escapeHTML(it.summary) + '</div>' : '') +
           '<div class="actions">' +
           '<button type="button" class="btn btn-approve btn-sm" data-hq-action="idea-action" data-id="' + escapeHTML(it.id) + '" data-idea-op="promote">Promote</button>' +
           '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="idea-action" data-id="' + escapeHTML(it.id) + '" data-idea-op="snooze">Snooze 24h</button>' +
@@ -2353,7 +2362,7 @@ function renderAllFromState(state) {
           '<div class="meta-row"><strong>' + escapeHTML(t.title) + '</strong>' +
           '<span class="badge ' + badgeClass + '">' + escapeHTML(t.status) + '</span></div>' +
           '<div class="muted" style="margin:4px 0">Slug: <code>' + escapeHTML(t.taskSlug) + '</code> · Model: ' + escapeHTML(t.model) + ' · Conv: <a href="conversation://' + escapeHTML(t.conversationId) + '">' + escapeHTML(t.conversationId) + '</a>' + tokBadgeHtml + '</div>' +
-          (t.lastSummary ? '<div class="muted" style="margin:4px 0 8px;color:#cbd5e1">' + escapeHTML(t.lastSummary) + '</div>' : '') +
+          (t.lastSummary ? '<div class="muted" style="margin:4px 0 8px;color:var(--hq-text-secondary)">' + escapeHTML(t.lastSummary) + '</div>' : '') +
           '<div class="actions">' +
           (t.status === 'active' ? '<button type="button" class="btn btn-approve btn-sm" data-hq-action="complete-task" data-slug="' + escapeHTML(t.taskSlug) + '">Complete</button>' : '') +
           (t.status !== 'archived' ? '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="archive-task" data-slug="' + escapeHTML(t.taskSlug) + '">Archive</button>' : '') +
@@ -2433,7 +2442,7 @@ function renderAllFromState(state) {
         shtml += '<div class="card" id="sched-' + escapeHTML(s.id) + '">' +
           '<div class="meta-row"><strong>' + icon + escapeHTML(s.id) + '</strong><span class="badge ' + badgeCls + '">' + badgeTxt + '</span></div>' +
           '<div class="muted" style="margin:4px 0">' + meta + '</div>' +
-          (s.summary ? '<div class="muted" style="margin:4px 0;color:#cbd5e1">' + escapeHTML(s.summary) + '</div>' : '') +
+          (s.summary ? '<div class="muted" style="margin:4px 0;color:var(--hq-text-secondary)">' + escapeHTML(s.summary) + '</div>' : '') +
           telemetry +
           staleHtml +
           (s.lastError ? '<div class="muted" style="font-size:11px;color:#fca5a5">Last error: ' + escapeHTML(s.lastError) + '</div>' : '') +

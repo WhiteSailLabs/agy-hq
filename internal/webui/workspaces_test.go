@@ -163,7 +163,7 @@ func TestConsoleWorkspacesTableTaskBadgeAndWebUICards(t *testing.T) {
 	html := getWebUI(t, h, "/")
 	for _, want := range []string{
 		"Active Workspaces (4)",
-		`🌿 <code style="color:var(--accent)">repo-ledger-fix</code> <span class="muted">core/git-worktree</span>`,
+		`🌿 <code style="color:var(--hq-accent)">repo-ledger-fix</code> <span class="muted">core/git-worktree</span>`,
 		`<a href="https://review.example.com/c/4821" target="_blank" rel="noopener noreferrer"><code>c-4821</code></a>`,
 		"Fix | rounding; [redacted-injection-cue] &lt;b&gt;",
 		"⚠️ Orphaned with open changes",

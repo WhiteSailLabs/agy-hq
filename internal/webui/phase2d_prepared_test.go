@@ -352,3 +352,36 @@ func TestBuildOpenThreadSpecNaming(t *testing.T) {
 		t.Fatalf("unexpected tainted spec: %+v", tainted)
 	}
 }
+
+func TestConsoleThemeTokensAvoidHostSurfaceCollisions(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("assets", "console.html"))
+	if err != nil {
+		t.Fatalf("read console.html: %v", err)
+	}
+	html := string(raw)
+	for _, want := range []string{
+		"--hq-bg: var(--background, #0b0f19);",
+		"--hq-card: var(--card, #111625);",
+		"--hq-muted: var(--muted-foreground, #94a3b8);",
+		"--hq-text: var(--foreground, #f1f5f9);",
+		"--hq-text-secondary: var(--secondary-foreground, #cbd5e1);",
+		".hq-shell {",
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("console.html missing expected theme mapping %q", want)
+		}
+	}
+	// Host theme bridges inject --muted as a surface background token; never use it as a text color or redefine colliding names in :root.
+	for _, banned := range []string{
+		"color: var(--muted)",
+		"color:var(--muted)",
+		"    --muted:",
+		"    --card:",
+		"    --border:",
+		"    --accent:",
+	} {
+		if strings.Contains(html, banned) {
+			t.Fatalf("console.html must not contain host-colliding token %q", banned)
+		}
+	}
+}
