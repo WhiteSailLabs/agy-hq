@@ -1032,8 +1032,13 @@ func (e *lsCascadeStepError) bestText() string {
 }
 
 type lsCascadeStep struct {
-	Type         string `json:"type"`
-	Status       string `json:"status"`
+	Type            string `json:"type"`
+	Status          string `json:"status"`
+	PlannerResponse *struct {
+		Response         string `json:"response,omitempty"`
+		ModifiedResponse string `json:"modifiedResponse,omitempty"`
+	} `json:"plannerResponse,omitempty"`
+	Content      string `json:"content,omitempty"`
 	ErrorMessage *struct {
 		lsCascadeStepError
 		Error *lsCascadeStepError `json:"error,omitempty"`

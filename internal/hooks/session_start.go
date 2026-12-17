@@ -85,6 +85,14 @@ func shouldAutoClaimVacantFrontDesk(payload CommonPayload, vaultDir string) bool
 func HandleSessionStart(r io.Reader, w io.Writer, vaultDir string) error {
 	var payload CommonPayload
 	_ = json.NewDecoder(r).Decode(&payload)
+	gateConv := strings.TrimSpace(payload.ConversationID)
+	if gateConv == "" {
+		gateConv = hostpaths.ResolveConversationID()
+	}
+	if kernel.IsInternalGateConversation(vaultDir, gateConv) {
+		_, err := w.Write([]byte("{}\n"))
+		return err
+	}
 	_ = hostpaths.PersistFromLiveEnv(vaultDir)
 	_ = kernel.RecordLiveLSSession(vaultDir)
 	bindSpawnTokenFromTranscript(vaultDir, payload.ConversationID, payload.LastUserInput, payload.TranscriptPath)

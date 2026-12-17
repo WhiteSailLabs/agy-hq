@@ -978,6 +978,7 @@ func PruneStagedPayloads(vaultDir string, now time.Time) int {
 
 	sweepDir("threads", DefaultStagedThreadTTL, DefaultStagedThreadTTL)
 	sweepDir("queries", DefaultStagedQueryTTL, corruptQueryRetention)
+	sweepDir("bundles", DefaultStagedThreadTTL, DefaultStagedThreadTTL)
 
 	// Sweep stale `.tmp-*` directly inside WatchStageRoot (e.g., interrupted .gitignore write).
 	rootDir := WatchStageRoot(vaultDir)

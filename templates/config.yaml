@@ -62,6 +62,14 @@ living_spaces:
 #   outbound_ttl: "30m"   # Cache TTL for optional connector list_outbound signals
 #   calendar_ttl: "30m"   # Refresh TTL for memory/pulse/calendar_cache.json (stale cutoff is 4h)
 
+# Optional prep-first proactive pipeline settings (RFC-0038):
+# proactive:
+#   work_ahead_enabled: true
+#   editorial_gate_enabled: false # Opt-in Stage C hidden zero-tool gate (default: deterministic fail-closed fallback)
+#   max_daily_prep_spawns: 12     # Sub-cap of quota.max_daily_spawns
+#   max_active_prepared: 10
+#   max_daily_gate_calls: 30
+
 spaces:
   - id: morning-ops
     title: "Morning Command & Triage"

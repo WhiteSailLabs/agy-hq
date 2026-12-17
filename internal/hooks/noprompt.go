@@ -112,6 +112,8 @@ func isAllowedSleepConsolidateHQArgv(argv []string) bool {
 		default:
 			return false
 		}
+	case "rules":
+		return sub == "show" || sub == "set-learned"
 	case "rsi":
 		switch sub {
 		case "mine", "status", "context", "hypothesize", "verify",

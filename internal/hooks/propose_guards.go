@@ -74,6 +74,21 @@ func isBlockedOutboxActShell(cmdLine string) bool {
 	})
 }
 
+// isBlockedRulesExplicitShell detects shell invocations of `hq rules add|remove` (PR-4).
+func isBlockedRulesExplicitShell(cmdLine string) bool {
+	return hasBlockedHQSubcommandPair(cmdLine, "rules", map[string]bool{
+		"add":    true,
+		"remove": true,
+	})
+}
+
+// isBlockedRulesLearnedShell detects shell invocations of `hq rules set-learned` (PR-4).
+func isBlockedRulesLearnedShell(cmdLine string) bool {
+	return hasBlockedHQSubcommandPair(cmdLine, "rules", map[string]bool{
+		"set-learned": true,
+	})
+}
+
 // isBlockedEventsTokenShell detects quote/env/`go run`-wrapped invocations of `hq events token`.
 func isBlockedEventsTokenShell(cmdLine string) bool {
 	return hasBlockedHQSubcommandPair(cmdLine, "events", map[string]bool{

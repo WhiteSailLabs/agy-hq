@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/gchat"
 	"github.com/zjshen14/agy-hq/internal/githooks"
+	"github.com/zjshen14/agy-hq/internal/hooks"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/monitors"
@@ -26,6 +28,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/plugin"
+	"github.com/zjshen14/agy-hq/internal/proactive"
 	"github.com/zjshen14/agy-hq/internal/routing"
 	"github.com/zjshen14/agy-hq/internal/rsi"
 	"github.com/zjshen14/agy-hq/internal/sandbox"
@@ -768,5 +771,47 @@ func RunWithObs(vaultDir string, precomputedObs *obs.DashboardSummary) []CheckRe
 		}
 	}
 
+	// 23. Stage C Internal Gate Zero-Tool Isolation Self-Test (RFC-0038 §4.4)
+	results = append(results, runStageCGateSelfTest(vaultDir, now))
+
 	return results
+}
+
+func runStageCGateSelfTest(vaultDir string, now time.Time) CheckResult {
+	pCfg := proactive.LoadConfig(vaultDir)
+	modeLabel := "editorial_gate_enabled=false (deterministic fallback)"
+	if pCfg.EditorialGateEnabled {
+		modeLabel = fmt.Sprintf("editorial_gate_enabled=true (cap=%d/day)", pCfg.MaxDailyGateCalls)
+	}
+	if strings.TrimSpace(vaultDir) == "" {
+		return CheckResult{Name: "Stage C Internal Gate Isolation", Status: "PASS", Detail: modeLabel}
+	}
+	testConv := fmt.Sprintf("doctor-gate-selftest-%d", now.UnixNano())
+	if err := kernel.RegisterInternalGateConversation(vaultDir, testConv, "doctor_selftest", now); err != nil {
+		return CheckResult{Name: "Stage C Internal Gate Isolation", Status: "WARN", Detail: fmt.Sprintf("could not register temp gate marker: %v", err)}
+	}
+	defer func() { _ = kernel.ClearInternalGateConversation(vaultDir, testConv) }()
+
+	var startOut, preOut, stopOut bytes.Buffer
+	_ = hooks.HandleSessionStart(strings.NewReader(fmt.Sprintf(`{"conversationId":%q}`, testConv)), &startOut, vaultDir)
+	_ = hooks.HandlePreToolUse(strings.NewReader(fmt.Sprintf(`{"conversationId":%q,"toolCall":{"name":"run_command","args":{"CommandLine":"echo probe"}}}`, testConv)), &preOut, vaultDir)
+	_ = hooks.HandleStop(strings.NewReader(fmt.Sprintf(`{"conversationId":%q}`, testConv)), &stopOut, vaultDir)
+
+	var preResp, stopResp struct {
+		Decision string `json:"decision"`
+	}
+	_ = json.Unmarshal(preOut.Bytes(), &preResp)
+	_ = json.Unmarshal(stopOut.Bytes(), &stopResp)
+	if strings.TrimSpace(startOut.String()) != "{}" || preResp.Decision != "deny" || stopResp.Decision != "stop" {
+		return CheckResult{
+			Name:   "Stage C Internal Gate Isolation",
+			Status: "FAIL",
+			Detail: fmt.Sprintf("hook short-circuit mismatch (start=%q pre=%q stop=%q) · %s", strings.TrimSpace(startOut.String()), preResp.Decision, stopResp.Decision, modeLabel),
+		}
+	}
+	return CheckResult{
+		Name:   "Stage C Internal Gate Isolation",
+		Status: "PASS",
+		Detail: fmt.Sprintf("all 3 hooks short-circuit cleanly (SessionStart={}, PreToolUse=deny, Stop=stop) · %s", modeLabel),
+	}
 }

@@ -369,6 +369,10 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 	if strings.TrimSpace(payload.ConversationID) == "" {
 		return writePreToolDeny(w, "Blocked by agy-hq PreToolUse safety policy: missing conversationId in hook payload (fail-closed).")
 	}
+	// RFC-0038 Stage C: primary fail-closed zero-tool backstop for hidden internal gate sessions.
+	if kernel.IsInternalGateConversation(vaultDir, payload.ConversationID) {
+		return writePreToolDeny(w, fmt.Sprintf("Blocked by agy-hq Stage C internal gate policy: zero tools are permitted inside an internal editorial gate session (denied %q).", payload.ToolCall.Name))
+	}
 
 	_ = kernel.RecordLiveLSSession(vaultDir)
 	bindSpawnTokenFromTranscript(vaultDir, payload.ConversationID, payload.LastUserInput, payload.TranscriptPath)
@@ -715,6 +719,12 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 	_, isTaintedForTamper := ctx.tainted()
 	if (ctx.isSubagent() || isUnattended || isTaintedForTamper) && isBlockedOutboxActShell(cmdLine) {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Human-Presence Decision policy: subagents, autonomous [Auto] workers, and quarantined sessions cannot execute `hq outbox act`.")
+	}
+	if (ctx.isSubagent() || isUnattended || isTaintedForTamper) && isBlockedRulesExplicitShell(cmdLine) {
+		return true, writePreToolDeny(w, "Blocked by agy-hq Split Rule Authority policy (PR-4): only untainted interactive sessions may run `hq rules add|remove` on memory/rules/explicit.md.")
+	}
+	if isBlockedRulesLearnedShell(cmdLine) && !kernel.IsSleepConsolidateAutoAttempt(vaultDir, payload.ConversationID) {
+		return true, writePreToolDeny(w, "Blocked by agy-hq Split Rule Authority policy (PR-4): only `sleep-consolidate` may run `hq rules set-learned` on memory/rules/learned.md.")
 	}
 	if (isUnattended || isTaintedForTamper) && isBlockedEventsAPIShell(cmdLine) {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Daemon Auth policy: autonomous [Auto] workers and quarantined sessions cannot call `/api/events` directly via shell.")

@@ -52,7 +52,30 @@ func TestExecuteDecisionSecurityBoundariesPhase0a(t *testing.T) {
 	if _, err := ExecuteDecision(vaultDir, item.ID, "inv", now); err == nil {
 		t.Fatalf("expected CLI spawn_investigation to fail")
 	}
-	// S-1: Daemon HTTP rejects mismatched opt.ProposalSHA
+	// S-1 + PR-3: outbox.Add unconditionally overwrites caller-supplied ProposalSHA with the canonical pending SHA;
+	// verify that, then simulate post-add persisted drift on disk and confirm daemon HTTP rejects the mismatched SHA.
+	if badOpt, ok := outbox.FindDecisionOption(item, "app-bad"); !ok || badOpt.ProposalSHA != prop.SHA256 {
+		t.Fatalf("expected Ring-0 to stamp canonical ProposalSHA %q on add (PR-3), got %+v", prop.SHA256, badOpt)
+	}
+	if err := outbox.WithOutboxLock(vaultDir, func() error {
+		all, lErr := outbox.LoadAllUnlocked(vaultDir)
+		if lErr != nil {
+			return lErr
+		}
+		for i := range all {
+			if all[i].ID != item.ID {
+				continue
+			}
+			for j := range all[i].Decisions {
+				if all[i].Decisions[j].ID == "app-bad" {
+					all[i].Decisions[j].ProposalSHA = "000000000000"
+				}
+			}
+		}
+		return outbox.SaveCanonicalUnlocked(vaultDir, all)
+	}); err != nil {
+		t.Fatalf("simulate persisted opt.ProposalSHA drift: %v", err)
+	}
 	if _, err := ExecuteDecisionWithContext(vaultDir, item.ID, "app-bad", DecisionExecContext{Source: DecisionSourceDaemonHTTP}, now); err == nil {
 		t.Fatalf("expected mismatched opt.ProposalSHA to fail")
 	}

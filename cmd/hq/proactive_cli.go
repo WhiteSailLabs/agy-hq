@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -50,6 +54,9 @@ func runOutboxCLI(vaultDir string, args []string) {
 		entityKey := fs.String("entity-key", "", "Optional structured entity key for state-aware dedupe (e.g. pr:42:build)")
 		stateFlag := fs.String("state", "", "Optional entity state (e.g. failing, passing) for transition-safe dedupe")
 		decisionsJSON := fs.String("decisions-json", "", "Optional JSON array of DecisionOption buttons (max 4)")
+		prepJSON := fs.String("prep-json", "", "Optional RFC-0038 structured prep payload JSON (<= 6 KiB)")
+		prepB64 := fs.String("prep-b64", "", "Optional RFC-0038 base64-encoded structured prep payload JSON (<= 6 KiB decoded)")
+		updateExisting := fs.Bool("update-existing", false, "Update an existing open outbox item in place (checked before cooldowns, trust-partitioned)")
 		proposalIDsRaw := fs.String("proposal-ids", "", "Optional comma-separated proposal IDs linked to this outbox item")
 		corrDomain := fs.String("corroborate-domain", "", "Optional sender/merchant domain for Mode B pre-interrupt corroboration")
 		corrTokensRaw := fs.String("corroborate-tokens", "", "Optional comma-separated entity/amount tokens for Mode B corroboration")
@@ -70,11 +77,90 @@ func runOutboxCLI(vaultDir string, args []string) {
 			}
 			*summary = strings.TrimSpace(string(b))
 		}
+		type outboxPrepPayload struct {
+			Title         string                  `json:"title,omitempty"`
+			Summary       string                  `json:"summary,omitempty"`
+			Tier          string                  `json:"tier,omitempty"`
+			Scope         string                  `json:"scope,omitempty"`
+			IncidentKey   string                  `json:"incidentKey,omitempty"`
+			EntityKey     string                  `json:"entityKey,omitempty"`
+			State         string                  `json:"state,omitempty"`
+			Decisions     []outbox.DecisionOption `json:"decisions,omitempty"`
+			ProposalIDs   []string                `json:"proposalIds,omitempty"`
+			PrepCompleted bool                    `json:"prepCompleted,omitempty"`
+			PrepSummary   string                  `json:"prepSummary,omitempty"`
+			InShort       string                  `json:"inShort,omitempty"`
+			WhyNow        string                  `json:"whyNow,omitempty"`
+			DeadlineAt    string                  `json:"deadlineAt,omitempty"`
+			Evidence      []outbox.EvidenceRef    `json:"evidence,omitempty"`
+			BodyMarkdown  string                  `json:"bodyMarkdown,omitempty"`
+			UpdateSummary string                  `json:"updateSummary,omitempty"`
+			WakePredicate *outbox.WakePredicate   `json:"wakePredicate,omitempty"`
+		}
+		var prep outboxPrepPayload
+		usedPrepFlag := strings.TrimSpace(*prepJSON) != "" || strings.TrimSpace(*prepB64) != ""
+		if strings.TrimSpace(*prepJSON) != "" && strings.TrimSpace(*prepB64) != "" {
+			fmt.Fprintln(os.Stderr, "hq outbox add: --prep-json and --prep-b64 are mutually exclusive")
+			os.Exit(1)
+		}
+		const maxPrepDecodedBytes = 6 * 1024
+		if usedPrepFlag {
+			var rawPrep []byte
+			if strings.TrimSpace(*prepB64) != "" {
+				b64 := strings.TrimSpace(*prepB64)
+				if !regexp.MustCompile(`^[A-Za-z0-9+/=]+$`).MatchString(b64) {
+					fmt.Fprintln(os.Stderr, "hq outbox add: --prep-b64 must contain strictly base64 characters [A-Za-z0-9+/=]")
+					os.Exit(1)
+				}
+				decBytes, dErr := base64.StdEncoding.DecodeString(b64)
+				if dErr != nil {
+					fmt.Fprintf(os.Stderr, "hq outbox add: invalid --prep-b64: %v\n", dErr)
+					os.Exit(1)
+				}
+				rawPrep = decBytes
+			} else {
+				rawPrep = []byte(strings.TrimSpace(*prepJSON))
+			}
+			if len(rawPrep) > maxPrepDecodedBytes {
+				fmt.Fprintf(os.Stderr, "hq outbox add: decoded prep payload exceeds %d-byte cap (%d bytes)\n", maxPrepDecodedBytes, len(rawPrep))
+				os.Exit(1)
+			}
+			dec := json.NewDecoder(bytes.NewReader(rawPrep))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&prep); err != nil {
+				fmt.Fprintf(os.Stderr, "hq outbox add: invalid prep payload JSON: %v\n", err)
+				os.Exit(1)
+			}
+			if strings.TrimSpace(*title) == "" && strings.TrimSpace(prep.Title) != "" {
+				*title = strings.TrimSpace(prep.Title)
+			}
+			if strings.TrimSpace(*summary) == "" && strings.TrimSpace(prep.Summary) != "" {
+				*summary = strings.TrimSpace(prep.Summary)
+			}
+			if strings.TrimSpace(prep.Tier) != "" {
+				*tier = strings.TrimSpace(prep.Tier)
+			}
+			if *scope == "general" && strings.TrimSpace(prep.Scope) != "" {
+				*scope = strings.TrimSpace(prep.Scope)
+			}
+			if strings.TrimSpace(*incidentKey) == "" && strings.TrimSpace(prep.IncidentKey) != "" {
+				*incidentKey = strings.TrimSpace(prep.IncidentKey)
+			}
+			if strings.TrimSpace(*entityKey) == "" && strings.TrimSpace(prep.EntityKey) != "" {
+				*entityKey = strings.TrimSpace(prep.EntityKey)
+			}
+			if strings.TrimSpace(*stateFlag) == "" && strings.TrimSpace(prep.State) != "" {
+				*stateFlag = strings.TrimSpace(prep.State)
+			}
+		}
 		if strings.TrimSpace(*title) == "" {
-			fmt.Fprintln(os.Stderr, "usage: hq outbox add --title=\"...\" [--tier=brief_rollup|ideas_feed|interrupt|silent_ledger] [--scope=...] [--skill=...] [--summary=\"...\" | --summary-stdin] [--incident-key=...] [--decisions-json='[...]'] [--critical]")
+			fmt.Fprintln(os.Stderr, "usage: hq outbox add --title=\"...\" [--tier=brief_rollup|ideas_feed|interrupt|silent_ledger] [--scope=...] [--skill=...] [--summary=\"...\" | --summary-stdin] [--prep-json='...' | --prep-b64=...] [--update-existing] [--incident-key=...] [--decisions-json='[...]'] [--critical]")
 			os.Exit(1)
 		}
 		var decisions []outbox.DecisionOption
+		if len(prep.Decisions) > 0 {
+			decisions = append(decisions, prep.Decisions...)
+		}
 		if strings.TrimSpace(*decisionsJSON) != "" {
 			if err := json.Unmarshal([]byte(*decisionsJSON), &decisions); err != nil {
 				fmt.Fprintf(os.Stderr, "hq outbox add: invalid --decisions-json: %v\n", err)
@@ -82,8 +168,11 @@ func runOutboxCLI(vaultDir string, args []string) {
 			}
 		}
 		var propIDs []string
+		if len(prep.ProposalIDs) > 0 {
+			propIDs = append(propIDs, prep.ProposalIDs...)
+		}
 		if strings.TrimSpace(*proposalIDsRaw) != "" {
-			propIDs = splitCSV(*proposalIDsRaw)
+			propIDs = append(propIDs, splitCSV(*proposalIDsRaw)...)
 		}
 		taintRec, _ := checkCallerTaintedEnv(vaultDir)
 		callerConv, isTainted, isAuto, isSubagent := callerTrustState(vaultDir)
@@ -105,6 +194,14 @@ func runOutboxCLI(vaultDir string, args []string) {
 			ThreadKey:     strings.TrimSpace(*threadFlag),
 			Tainted:       isTainted,
 			Critical:      *critical,
+			PrepCompleted: prep.PrepCompleted,
+			PrepSummary:   prep.PrepSummary,
+			InShort:       prep.InShort,
+			WhyNow:        prep.WhyNow,
+			DeadlineAt:    strings.TrimSpace(prep.DeadlineAt),
+			Evidence:      prep.Evidence,
+			WakePredicate: prep.WakePredicate,
+			BodyMarkdown:  prep.BodyMarkdown,
 		}
 		if isTainted {
 			obItem.Critical = false
@@ -127,6 +224,30 @@ func runOutboxCLI(vaultDir string, args []string) {
 				obItem.SourceSkill = pinned
 			} else {
 				obItem.SourceSkill = "inbox-triage"
+			}
+			// Copy Ring-0-computed Stage A score & urgency flags from the caller's leased event (never worker-supplied).
+			if leased, lErr := events.ListLeasedByConversation(vaultDir, callerConv); lErr == nil {
+				for _, ev := range leased {
+					if ev.Metadata == nil {
+						continue
+					}
+					if !strings.EqualFold(ev.Metadata["connector"], obItem.Connector) ||
+						!strings.EqualFold(ev.Metadata["account"], obItem.Account) ||
+						strings.TrimSpace(ev.Metadata["thread_key"]) != strings.TrimSpace(obItem.ThreadKey) {
+						continue
+					}
+					if sc, pErr := strconv.Atoi(strings.TrimSpace(ev.Metadata["relevance_score"])); pErr == nil && sc > obItem.RelevanceScore {
+						obItem.RelevanceScore = sc
+					}
+					if sf := strings.TrimSpace(ev.Metadata["signal_flags"]); sf != "" {
+						for _, part := range strings.Split(sf, ",") {
+							k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+							if ok && v == "true" && k != "" {
+								obItem.SignalFlags = append(obItem.SignalFlags, k)
+							}
+						}
+					}
+				}
 			}
 		} else if isAuto || isSubagent {
 			if pinned := resolvePinnedCallerSkill(vaultDir, callerConv); pinned != "" {
@@ -192,7 +313,11 @@ func runOutboxCLI(vaultDir string, args []string) {
 				outbox.ApplySilentDeliveryCeiling(&obItem, "silent_ledger", evID)
 			}
 		}
-		item, cooledDown, err := outbox.Add(vaultDir, obItem, now)
+		item, cooledDown, err := outbox.AddWithOptions(vaultDir, obItem, outbox.AddOptions{
+			UpdateExisting:  *updateExisting,
+			UpdateSummary:   prep.UpdateSummary,
+			EnforcePrepGate: usedPrepFlag,
+		}, now)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq outbox add failed: %v\n", err)
 			os.Exit(1)

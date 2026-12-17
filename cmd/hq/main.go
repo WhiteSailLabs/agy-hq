@@ -460,6 +460,8 @@ func main() {
 		runProactiveV3CLI(vaultDir, os.Args[1], os.Args[2:])
 	case "radar":
 		runRadarCLI(vaultDir, os.Args[2:])
+	case "rules":
+		runRulesCLI(vaultDir, os.Args[2:])
 	case "tz":
 		runTimezoneCLI(vaultDir, os.Args[2:])
 	case "monitor":

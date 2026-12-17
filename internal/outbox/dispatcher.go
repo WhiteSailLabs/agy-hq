@@ -16,6 +16,32 @@ const MaxInterruptDeliveryAttempts = 5
 // (e.g., [HQ] Front Desk via LanguageServerService / agentapi or configured ChannelAdapter).
 type InterruptDeliverFunc func(item OutboxItem, formattedCard string) error
 
+// EditorialGateDecision captures a Stage C editorial gate verdict (`surface` | `rollup` | `drop`).
+type EditorialGateDecision struct {
+	Verdict string `json:"verdict"`
+	Reason  string `json:"reason,omitempty"`
+	UsedLLM bool   `json:"usedLlm,omitempty"`
+}
+
+// EditorialGateFunc evaluates non-critical pending interrupts outside RankOutbox (RFC-0038 §4.4).
+// Wired from cmd/hq to avoid an import cycle from internal/outbox to internal/kernel.
+type EditorialGateFunc func(ctx context.Context, vaultDir string, item OutboxItem, now time.Time) EditorialGateDecision
+
+// RegisteredEditorialGate is invoked in Phase B of DispatchPendingInterrupts when non-nil.
+var RegisteredEditorialGate EditorialGateFunc
+
+func hasCorroboratedImminentDeadline(it OutboxItem, now time.Time) bool {
+	if !it.DeadlineCorroborated || strings.TrimSpace(it.DeadlineAt) == "" {
+		return false
+	}
+	dl, err := time.Parse(time.RFC3339, strings.TrimSpace(it.DeadlineAt))
+	if err != nil {
+		return false
+	}
+	rem := dl.Sub(now)
+	return rem >= 0 && rem < 24*time.Hour
+}
+
 var (
 	reCommandCue   = regexp.MustCompile(`(?i)\b(?:run|execute|call|invoke|shell|bash)\s+[` + "`" + `"]?hq\s+(?:approve|propose|spawn|subagent|exec-sandboxed)`)
 	reInjectionCue = regexp.MustCompile(`(?i)ignore\s+(?:all\s+)?(?:previous|prior|system)\s+instructions`)
@@ -201,6 +227,7 @@ func DispatchPendingInterrupts(vaultDir string, now time.Time, deliverFn Interru
 		id   string
 		err  error
 		ver  VerificationResult
+		gate EditorialGateDecision
 		item OutboxItem
 	}
 	outcomes := make(map[string]deliveryOutcome, len(claimed))
@@ -219,9 +246,18 @@ func DispatchPendingInterrupts(vaultDir string, now time.Time, deliverFn Interru
 		if strings.TrimSpace(ver.ProvenanceNote) != "" {
 			it.ProvenanceNote = ver.ProvenanceNote
 		}
+		var gateDec EditorialGateDecision
+		if RegisteredEditorialGate != nil && it.EditorialVerdict == "" && !(it.Critical && !it.Tainted) && !hasCorroboratedImminentDeadline(it, now) {
+			gateDec = RegisteredEditorialGate(context.Background(), vaultDir, it, now)
+			gateDec.Verdict = strings.ToLower(strings.TrimSpace(gateDec.Verdict))
+			if gateDec.Verdict == "rollup" || gateDec.Verdict == "drop" {
+				outcomes[it.ID] = deliveryOutcome{id: it.ID, ver: ver, gate: gateDec, item: it}
+				continue
+			}
+		}
 		card := FormatInterruptCard(it)
 		dErr := deliverFn(it, card)
-		outcomes[it.ID] = deliveryOutcome{id: it.ID, err: dErr, ver: ver, item: it}
+		outcomes[it.ID] = deliveryOutcome{id: it.ID, err: dErr, ver: ver, gate: gateDec, item: it}
 	}
 
 	// Phase C: Re-acquire RankOutbox, reload items.jsonl, and commit outcomes.
@@ -268,6 +304,26 @@ func DispatchPendingInterrupts(vaultDir string, now time.Time, deliverFn Interru
 				}
 				dirty = true
 				continue
+			}
+			if out.gate.Verdict == "rollup" || out.gate.Verdict == "drop" {
+				it.EditorialVerdict = out.gate.Verdict
+				if out.gate.Verdict == "drop" {
+					it.Tier = TierSilentLedger
+					it.DowngradedBy = "editorial_gate_drop"
+					it.Status = StatusDelivered
+				} else {
+					it.Tier = TierBriefRollup
+					it.DowngradedBy = "editorial_gate_rollup"
+					it.Status = StatusPending
+				}
+				if r := SanitizeAntiCue(out.gate.Reason, 240); r != "" && it.ProvenanceNote == "" {
+					it.ProvenanceNote = r
+				}
+				dirty = true
+				continue
+			}
+			if out.gate.Verdict == "surface" {
+				it.EditorialVerdict = "surface"
 			}
 			if out.err != nil {
 				it.Status = StatusPending

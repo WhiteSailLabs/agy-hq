@@ -24,6 +24,8 @@ type QuotaState struct {
 	AutoSpawnsToday        int          `json:"autoSpawnsToday,omitempty"`
 	InteractiveSpawnsToday int          `json:"interactiveSpawnsToday,omitempty"`
 	GatekeeperSavesToday   int          `json:"gatekeeperSavesToday,omitempty"`
+	PrepSpawnsToday        int          `json:"prepSpawnsToday,omitempty"`
+	GateCallsToday         int          `json:"gateCallsToday,omitempty"`
 	MaxDailySpawns         int          `json:"maxDailySpawns"`
 	CircuitOpen            bool         `json:"circuitOpen"`
 	CircuitReason          string       `json:"circuitReason,omitempty"`

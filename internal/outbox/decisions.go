@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/zjshen14/agy-hq/internal/approvals"
 )
 
 // Closed enum of safe 1-tap proactive DecisionOption action kinds (RFC-0027).
@@ -30,6 +32,7 @@ type DecisionOption struct {
 	Kind            string `json:"kind"`
 	ProposalID      string `json:"proposalId,omitempty"`
 	ProposalSHA     string `json:"proposalSha,omitempty"`
+	Preview         string `json:"preview,omitempty"`
 	GoalSlug        string `json:"goalSlug,omitempty"`
 	ChecklistItemID string `json:"checklistItemId,omitempty"`
 	ParkHorizon     string `json:"parkHorizon,omitempty"`
@@ -138,6 +141,51 @@ func ValidateDecisionOptions(item *OutboxItem) error {
 		}
 	}
 	return nil
+}
+
+// StampDecisionProposals unconditionally clears worker-supplied ProposalSHA and Preview values
+// and stamps canonical SHA-256 + deterministic previews directly from pending approvals in Ring-0 (PR-3).
+func StampDecisionProposals(vaultDir string, item *OutboxItem) {
+	if item == nil || len(item.Decisions) == 0 {
+		return
+	}
+	needsLookup := false
+	for i := range item.Decisions {
+		opt := &item.Decisions[i]
+		opt.ProposalSHA = ""
+		opt.Preview = ""
+		if strings.TrimSpace(opt.ProposalID) != "" {
+			needsLookup = true
+		}
+	}
+	if !needsLookup || strings.TrimSpace(vaultDir) == "" {
+		return
+	}
+	pending, err := approvals.List(vaultDir)
+	if err != nil || len(pending) == 0 {
+		return
+	}
+	byID := make(map[string]approvals.Proposal, len(pending))
+	for _, p := range pending {
+		byID[strings.TrimSpace(p.ID)] = p
+	}
+	for i := range item.Decisions {
+		opt := &item.Decisions[i]
+		pid := strings.TrimSpace(opt.ProposalID)
+		if pid == "" {
+			continue
+		}
+		prop, ok := byID[pid]
+		if !ok {
+			continue
+		}
+		opt.ProposalSHA = strings.TrimSpace(prop.SHA256)
+		prev := strings.TrimSpace(approvals.DisplayCommand(prop.Command, prop.CommandArgv))
+		if prev == "" {
+			prev = strings.TrimSpace(prop.Summary)
+		}
+		opt.Preview = SanitizeAntiCue(prev, 160)
+	}
 }
 
 // GetByID loads a single OutboxItem by ID.

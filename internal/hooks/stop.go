@@ -13,6 +13,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/authz"
 	"github.com/zjshen14/agy-hq/internal/channels"
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
@@ -43,6 +44,14 @@ func hasPendingResumableApproval(vaultDir, convID string) bool {
 func HandleStop(r io.Reader, w io.Writer, vaultDir string) error {
 	var payload StopPayload
 	if err := json.NewDecoder(r).Decode(&payload); err != nil {
+		_, wErr := w.Write([]byte(`{"decision":"stop"}` + "\n"))
+		return wErr
+	}
+	gateConv := strings.TrimSpace(payload.ConversationID)
+	if gateConv == "" {
+		gateConv = hostpaths.ResolveConversationID()
+	}
+	if kernel.IsInternalGateConversation(vaultDir, gateConv) {
 		_, wErr := w.Write([]byte(`{"decision":"stop"}` + "\n"))
 		return wErr
 	}

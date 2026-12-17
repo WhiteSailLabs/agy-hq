@@ -26,6 +26,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/monitors"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
+	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/plugin"
 	"github.com/zjshen14/agy-hq/internal/pulse"
 	"github.com/zjshen14/agy-hq/internal/radar"
@@ -294,7 +295,28 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 								return
 							}
 							pRep, pErr := pulse.RunPrecheck(context.Background(), vaultDir, pulse.PrecheckOptions{Now: now, DryRun: *dryRun})
-							if pErr == nil && pRep.EmittedCount > 0 {
+							var wokenCount int
+							if !*dryRun {
+								wState, _ := watcher.LoadState(context.Background(), vaultDir)
+								isHealthy := func(connID, acct string) bool {
+									if acct == "" {
+										acct = "default"
+									}
+									acc, ok := wState.Accounts[connID+":"+acct]
+									if !ok {
+										return true
+									}
+									if acc.LastStatus != "" && acc.LastStatus != "ok" {
+										return false
+									}
+									_, cooling := watcher.IsCoolingDown(acc.CooldownUntil, now)
+									return !cooling && len(acc.DegradedScopes) == 0
+								}
+								if woken, wErr := outbox.WakeSnoozedItems(vaultDir, nil, isHealthy, now); wErr == nil {
+									wokenCount = len(woken)
+								}
+							}
+							if (pErr == nil && pRep.EmittedCount > 0) || wokenCount > 0 {
 								_, _ = kernel.DispatchOutboxToFrontDesk(vaultDir, now, *dryRun)
 								_, _ = channels.SyncAndFlush(context.Background(), vaultDir, now, *dryRun)
 								_ = webui.SyncMarkdownConsole(vaultDir)
@@ -314,6 +336,10 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 					triggerWorkspaceMaintenance(now)
 					_ = channels.CompactAuditLog(context.Background(), vaultDir)
 					_ = watcher.PruneStagedPayloads(vaultDir, now)
+					if obItems, oErr := outbox.LoadAll(vaultDir); oErr == nil {
+						_ = outbox.PruneBriefFiles(vaultDir, obItems, now)
+					}
+					_ = kernel.PruneInternalGateMarkers(vaultDir, time.Hour, now)
 					_ = metrics.PruneOldFiles(vaultDir, metrics.DefaultRetentionDays, now)
 					_ = webui.SyncMarkdownConsole(vaultDir)
 					sp.End(nil)

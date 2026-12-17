@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -22,6 +23,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/outbox"
+	"github.com/zjshen14/agy-hq/internal/proactive"
 	"github.com/zjshen14/agy-hq/internal/routing"
 	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/taint"
@@ -826,6 +828,17 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 	waitingSet, goalTokens := loadWaitingAndGoalSignals(ctx, vaultDir)
 	priorityPatterns := loadPriorityPatterns(vaultDir)
 	excludePatterns := loadExcludePatterns(vaultDir)
+	topOfMindTopics := loadTopOfMindLite(vaultDir)
+	proactiveCfg := proactive.LoadConfig(vaultDir)
+	type pendingBundleSpec struct {
+		connID    string
+		account   string
+		threadKey string
+		subject   string
+		sender    string
+		meta      map[string]string
+	}
+	var bundleSpecs []pendingBundleSpec
 
 	var eventsBatch []events.Event
 	var pendingOutbox []outbox.OutboxItem
@@ -1098,6 +1111,35 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 				"trigger":                fmt.Sprintf("watch:%s:%s", connID, acct),
 				"action_label":           fmt.Sprintf("%s:%s/%s -> /inbox-triage", connID, acct, itemID),
 				"expired_prior_proposal": expiredPropID,
+			}
+			// RFC-0038 Stage A: deterministic 0-token cross-source opportunity score (no raw prose persisted in metadata).
+			tomHits := matchTopOfMindLabels(topOfMindTopics, item.SubjectOrRoom+" "+item.Sender+" "+threadKey, 1)
+			stageA := proactive.ScoreOpportunity(proactive.ScoreInput{
+				TopOfMindMatch:          len(tomHits) > 0,
+				GoalOrWaitingMatch:      isWaiting || isGoalMatch,
+				DirectOrMentionOrReview: item.IsDirect || item.IsMention || item.ViewName == "poll_reviews",
+				CIState:                 item.Meta["ci_state"],
+				ReviewDecision:          item.Meta["review_decision"],
+				Now:                     now,
+			}, proactiveCfg.PrepScoreThreshold)
+			evMeta["relevance_score"] = strconv.Itoa(stageA.Score)
+			if len(signalFlags) > 0 {
+				evMeta["signal_flags"] = strings.Join(signalFlags, ",")
+			}
+			if stageA.RouteToPrep {
+				evMeta["prep_recommended"] = "true"
+			} else {
+				evMeta["prep_recommended"] = "false"
+			}
+			if proactiveCfg.WorkAheadEnabled {
+				bundleSpecs = append(bundleSpecs, pendingBundleSpec{
+					connID:    connID,
+					account:   acct,
+					threadKey: threadKey,
+					subject:   item.SubjectOrRoom,
+					sender:    item.Sender,
+					meta:      item.Meta,
+				})
 			}
 			if vn := strings.TrimSpace(item.ViewName); vn != "" {
 				evMeta["view"] = vn
@@ -1374,17 +1416,21 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		_ = appendPollAuditUnlocked(vaultDir, auditBatch, now)
 		return nil
 	})
-	if err == nil && allowDesktop && !opts.DryRun {
-		// 7. Post-commit best-effort thread pre-staging for requires_desktop_session accounts (RFC-0036 P1-4).
-		// Runs with an independent timeout AFTER cursor commit so it never delays state persistence.
-		stagedBy := "daemon_precheck"
-		if opts.DesktopOnly {
-			stagedBy = "desktop_piggyback"
-		}
-		for _, tgt := range targets {
-			if tgt.rc.EffectiveRequiresDesktopSession(vaultDir, tgt.acct) {
-				_ = prestageDesktopAccountThreads(vaultDir, tgt.rc, tgt.acct, eventsBatch, stagedBy, now)
+	if err == nil && !opts.DryRun {
+		// 7. Post-commit best-effort thread pre-staging & trusted Context Bundles (RFC-0036 P1-4 / RFC-0038 §4.4).
+		if allowDesktop {
+			stagedBy := "daemon_precheck"
+			if opts.DesktopOnly {
+				stagedBy = "desktop_piggyback"
 			}
+			for _, tgt := range targets {
+				if tgt.rc.EffectiveRequiresDesktopSession(vaultDir, tgt.acct) {
+					_ = prestageDesktopAccountThreads(vaultDir, tgt.rc, tgt.acct, eventsBatch, stagedBy, now)
+				}
+			}
+		}
+		for _, bs := range bundleSpecs {
+			_, _ = BuildAndSaveContextBundle(vaultDir, bs.connID, bs.account, bs.threadKey, bs.subject, bs.sender, bs.meta, now)
 		}
 	}
 	return summary, err
@@ -1716,7 +1762,11 @@ func ReadItems(ctx context.Context, vaultDir, connID, account string, threadOrIt
 			qt.Messages[i].Body = SanitizeUntrustedBody(qt.Messages[i].Body)
 		}
 		threads = append(threads, qt)
-		fences = append(fences, renderQuarantinedThreadFence(qt, stagedEnv))
+		block := renderQuarantinedThreadFence(qt, stagedEnv)
+		if bundle, ok := LoadContextBundle(vaultDir, connID, account, tk, readNow); ok {
+			block += FormatContextBundleSection(bundle)
+		}
+		fences = append(fences, block)
 	}
 	return strings.Join(fences, "\n"), threads, nil
 }

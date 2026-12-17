@@ -45,7 +45,29 @@ const (
 const (
 	SemanticDedupWindow = 12 * time.Hour
 	DispatchingClaimTTL = 2 * time.Minute
+	MaxItemUpdates      = 10
 )
+
+// EvidenceRef links a prepared brief to a verifiable external https:// URL rendered in the outer trusted Console card.
+type EvidenceRef struct {
+	Label string `json:"label"`
+	URL   string `json:"url"`
+	Kind  string `json:"kind,omitempty"`
+}
+
+// ItemUpdate records one in-place revision entry appended via `--update-existing` or WakePredicate wakeup.
+type ItemUpdate struct {
+	At       string `json:"at"`
+	Summary  string `json:"summary"`
+	Revision int    `json:"revision"`
+}
+
+// AddOptions configures optional RFC-0038 prep-first persistence on `AddWithOptions`.
+type AddOptions struct {
+	UpdateExisting  bool
+	UpdateSummary   string
+	EnforcePrepGate bool
+}
 
 // CoalescedBullet captures a secondary alert merged into a pending burst OutboxItem.
 type CoalescedBullet struct {
@@ -99,6 +121,27 @@ type OutboxItem struct {
 	DeliveryAttempts       int                `json:"deliveryAttempts,omitempty"`
 	NextAttemptAt          string             `json:"nextAttemptAt,omitempty"`
 	LastDeliveryError      string             `json:"lastDeliveryError,omitempty"`
+	Revision               int                `json:"revision,omitempty"`
+	PrepCompleted          bool               `json:"prepCompleted,omitempty"`
+	PrepSummary            string             `json:"prepSummary,omitempty"`
+	InShort                string             `json:"inShort,omitempty"`
+	WhyNow                 string             `json:"whyNow,omitempty"`
+	DeadlineAt             string             `json:"deadlineAt,omitempty"`
+	DeadlineCorroborated   bool               `json:"deadlineCorroborated,omitempty"`
+	Evidence               []EvidenceRef      `json:"evidence,omitempty"`
+	BriefRelPath           string             `json:"briefRelPath,omitempty"`
+	RelevanceScore         int                `json:"relevanceScore,omitempty"`
+	SignalFlags            []string           `json:"signalFlags,omitempty"`
+	EditorialVerdict       string             `json:"editorialVerdict,omitempty"`
+	WakePredicate          *WakePredicate     `json:"wakePredicate,omitempty"`
+	Updates                []ItemUpdate       `json:"updates,omitempty"`
+	ConsoleSurfacedAt      string             `json:"consoleSurfacedAt,omitempty"`
+	MobileQueuedAt         string             `json:"mobileQueuedAt,omitempty"`
+	FrontDeskDeliveredAt   string             `json:"frontDeskDeliveredAt,omitempty"`
+	FrontDeskDeferred      bool               `json:"frontDeskDeferred,omitempty"`
+	OutcomeGrade           string             `json:"outcomeGrade,omitempty"`
+	FailureStage           string             `json:"failureStage,omitempty"`
+	BodyMarkdown           string             `json:"-"` // persisted off-row at memory/outbox/briefs/<id>.{md,html}
 	UpdatedAt              string             `json:"updatedAt"`
 }
 
@@ -946,8 +989,69 @@ func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time,
 	return item, false
 }
 
+func appendBoundedUpdate(updates []ItemUpdate, u ItemUpdate) []ItemUpdate {
+	updates = append(updates, u)
+	if len(updates) > MaxItemUpdates {
+		updates = updates[len(updates)-MaxItemUpdates:]
+	}
+	return updates
+}
+
+func sanitizeEvidence(raw []EvidenceRef) []EvidenceRef {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]EvidenceRef, 0, len(raw))
+	for _, ev := range raw {
+		if len(out) >= 12 {
+			break
+		}
+		u := strings.TrimSpace(ev.URL)
+		if !strings.HasPrefix(u, "https://") || len(u) > 512 || strings.ContainsAny(u, " \t\r\n<>\"'") {
+			continue
+		}
+		lbl := SanitizeAntiCue(ev.Label, 100)
+		if lbl == "" {
+			lbl = u
+		}
+		out = append(out, EvidenceRef{
+			Label: lbl,
+			URL:   u,
+			Kind:  SanitizeAntiCue(ev.Kind, 32),
+		})
+	}
+	return out
+}
+
+func canUpdateExistingItem(prev, incoming OutboxItem) bool {
+	if isClosedOutboxStatus(prev.Status) || prev.Status == StatusDispatching {
+		return false
+	}
+	if !sameTrustPartition(prev, incoming) {
+		return false
+	}
+	if incoming.Tainted {
+		tk := strings.TrimSpace(incoming.ThreadKey)
+		return tk != "" && strings.TrimSpace(prev.ThreadKey) == tk
+	}
+	if inc := strings.TrimSpace(incoming.IncidentKey); inc != "" && strings.EqualFold(strings.TrimSpace(prev.IncidentKey), inc) {
+		return true
+	}
+	if ek := strings.TrimSpace(incoming.EntityKey); ek != "" && strings.EqualFold(strings.TrimSpace(prev.EntityKey), ek) {
+		return true
+	}
+	return false
+}
+
 // Add evaluates attention delivery rules and appends an OutboxItem to local/memory/outbox/items.jsonl.
 func Add(vaultDir string, item OutboxItem, now time.Time) (OutboxItem, bool, error) {
+	return AddWithOptions(vaultDir, item, AddOptions{}, now)
+}
+
+// AddWithOptions evaluates attention delivery rules and persists an OutboxItem, supporting
+// RFC-0038 in-place updates (checked before cooldowns, strictly trust-partitioned), Ring-0
+// ProposalSHA stamping, off-row brief HTML rendering, and the plan-only prep gate.
+func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.Time) (OutboxItem, bool, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -960,9 +1064,29 @@ func Add(vaultDir string, item OutboxItem, now time.Time) (OutboxItem, bool, err
 	if strings.TrimSpace(item.SourceSkill) == "" {
 		item.SourceSkill = "general"
 	}
+	if item.Tainted {
+		item.Force = false
+		item.Critical = false
+		item.DeadlineCorroborated = false
+	}
 	if err := ValidateDecisionOptions(&item); err != nil {
 		return OutboxItem{}, false, err
 	}
+	if err := ValidateWakePredicate(item.WakePredicate); err != nil {
+		return OutboxItem{}, false, err
+	}
+	StampDecisionProposals(vaultDir, &item)
+	item.Evidence = sanitizeEvidence(item.Evidence)
+	item.PrepSummary = SanitizeAntiCue(item.PrepSummary, 600)
+	item.InShort = SanitizeAntiCue(item.InShort, 280)
+	item.WhyNow = SanitizeAntiCue(item.WhyNow, 280)
+	if opts.EnforcePrepGate && !item.PrepCompleted && normalizeTier(item.Tier) == TierInterrupt {
+		item.Tier = TierBriefRollup
+		item.DowngradedBy = "plan_only_no_prep"
+	}
+
+	bodyMD := strings.TrimSpace(item.BodyMarkdown)
+	item.BodyMarkdown = ""
 
 	cfg := ResolveAttentionConfigForVault(vaultDir, now)
 	nowStr := now.UTC().Format(time.RFC3339)
@@ -978,6 +1102,92 @@ func Add(vaultDir string, item OutboxItem, now time.Time) (OutboxItem, bool, err
 		existing, lErr := LoadAllUnlocked(vaultDir)
 		if lErr != nil {
 			return lErr
+		}
+		if opts.UpdateExisting {
+			for i := len(existing) - 1; i >= 0; i-- {
+				if !canUpdateExistingItem(existing[i], item) {
+					continue
+				}
+				prev := &existing[i]
+				if prev.Revision < 1 {
+					prev.Revision = 1
+				}
+				prev.Revision++
+				if strings.TrimSpace(item.Title) != "" {
+					prev.Title = item.Title
+				}
+				if strings.TrimSpace(item.Summary) != "" {
+					prev.Summary = item.Summary
+				}
+				if item.PrepCompleted {
+					prev.PrepCompleted = true
+				}
+				if item.PrepSummary != "" {
+					prev.PrepSummary = item.PrepSummary
+				}
+				if item.InShort != "" {
+					prev.InShort = item.InShort
+				}
+				if item.WhyNow != "" {
+					prev.WhyNow = item.WhyNow
+				}
+				if strings.TrimSpace(item.DeadlineAt) != "" {
+					prev.DeadlineAt = strings.TrimSpace(item.DeadlineAt)
+					if !prev.Tainted && item.DeadlineCorroborated {
+						prev.DeadlineCorroborated = true
+					}
+				}
+				if len(item.Evidence) > 0 {
+					prev.Evidence = item.Evidence
+				}
+				if len(item.Decisions) > 0 {
+					prev.Decisions = item.Decisions
+				}
+				for _, pid := range item.ProposalIDs {
+					prev.ProposalIDs = appendUniqueStr(prev.ProposalIDs, pid)
+				}
+				if item.WakePredicate != nil {
+					prev.WakePredicate = item.WakePredicate
+				}
+				if item.RelevanceScore > prev.RelevanceScore {
+					prev.RelevanceScore = item.RelevanceScore
+				}
+				if bodyMD != "" {
+					if rel, wErr := WriteBriefFiles(vaultDir, prev.ID, bodyMD); wErr == nil {
+						prev.BriefRelPath = rel
+					}
+				}
+				uSum := SanitizeAntiCue(opts.UpdateSummary, 280)
+				if uSum == "" {
+					uSum = SanitizeAntiCue(item.Summary, 280)
+				}
+				if uSum == "" {
+					uSum = "Updated prepared brief"
+				}
+				prev.Updates = appendBoundedUpdate(prev.Updates, ItemUpdate{
+					At:       nowStr,
+					Summary:  uSum,
+					Revision: prev.Revision,
+				})
+				if prev.Status == StatusSnoozed {
+					prev.Status = StatusPending
+					prev.SnoozeUntil = ""
+					if item.WakePredicate == nil {
+						prev.WakePredicate = nil
+					}
+				}
+				prev.EditorialVerdict = "" // re-evaluate on next dispatch if pending
+				prev.UpdatedAt = nowStr
+				evaluated = *prev
+				cooled = false
+				if bodyMD != "" {
+					_ = PruneBriefFiles(vaultDir, existing, now)
+				}
+				return SaveCanonicalUnlocked(vaultDir, existing)
+			}
+		}
+		if item.Revision < 1 {
+			item.Revision = 1
 		}
 		evaluated, cooled = EvaluateDelivery(existing, cfg, now, item)
 		if cooled && evaluated.DowngradedBy == "burst_coalesced" && evaluated.CorrelatedFromID != "" {
@@ -1007,9 +1217,17 @@ func Add(vaultDir string, item OutboxItem, now time.Time) (OutboxItem, bool, err
 				}
 			}
 		}
+		if bodyMD != "" {
+			if rel, wErr := WriteBriefFiles(vaultDir, evaluated.ID, bodyMD); wErr == nil {
+				evaluated.BriefRelPath = rel
+			}
+		}
 		// RFC-0031 §5.4: Auto-reconcile any prior open/delivered failure interrupt matched by a late-arriving receipt/resolution.
 		_ = ReconcileLateArrivalUnlocked(existing, evaluated, now)
 		existing = append(existing, evaluated)
+		if bodyMD != "" {
+			_ = PruneBriefFiles(vaultDir, existing, now)
+		}
 		return SaveCanonicalUnlocked(vaultDir, existing)
 	})
 	if err != nil {
