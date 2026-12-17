@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
+	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/proactive"
 )
@@ -50,6 +51,8 @@ func TestPhase2DPreparedFeedEndpointsAndSecurity(t *testing.T) {
 		Tainted:       true,
 		Connector:     "github",
 		Account:       "home",
+		Scope:         "SECRET_SCOPE",
+		SuggestedSlug: "secret-suggested-slug",
 		ThreadKey:     "org/repo/pull/99-secret-slug",
 		Title:         "SECRET_TAINTED_TITLE",
 		Summary:       "SECRET_TAINTED_SUMMARY",
@@ -142,31 +145,76 @@ func TestPhase2DPreparedFeedEndpointsAndSecurity(t *testing.T) {
 		t.Fatalf("expected 200 on matching SHA+rev, got %d: %s", rr.Code, rr.Body.String())
 	}
 
-	// 4. POST /api/prepared/open-thread (PR-2b): tainted item passes ONLY opaque itemID.
+	// 4. POST /api/prepared/open-thread (PR-2b): tainted item passes ONLY opaque itemID,
+	// uses [Task:prepared] naming, and registers via OnCascadeCreated before returning.
 	prevSpawner := preparedThreadSpawner
 	defer func() { preparedThreadSpawner = prevSpawner }()
 	var gotTitle, gotPrompt string
-	preparedThreadSpawner = func(_, title, prompt, _ string) (string, error) {
+	var registeredBeforeReturn bool
+	nextConvID := "11111111-1111-4111-8111-111111111111"
+	preparedThreadSpawner = func(_, title, prompt, _ string, onCreated func(string)) (string, error) {
 		gotTitle, gotPrompt = title, prompt
-		return "conv-opened-1", nil
+		if onCreated != nil {
+			onCreated(nextConvID)
+		}
+		if _, found := kernel.FindTaskByConversationID(vaultDir, nextConvID); found {
+			registeredBeforeReturn = true
+		}
+		return nextConvID, nil
 	}
-	if rr := postJSON("/api/prepared/open-thread", `{"id":"prep-1"}`); rr.Code != http.StatusOK {
-		t.Fatalf("open-thread tainted failed: %d %s", rr.Code, rr.Body.String())
+	rrOpen := postJSON("/api/prepared/open-thread", `{"id":"prep-1"}`)
+	if rrOpen.Code != http.StatusOK {
+		t.Fatalf("open-thread tainted failed: %d %s", rrOpen.Code, rrOpen.Body.String())
 	}
-	for _, secret := range []string{"SECRET_TAINTED_TITLE", "SECRET_TAINTED_SUMMARY", "pull/99-secret-slug", "github"} {
-		if strings.Contains(gotTitle+gotPrompt, secret) {
-			t.Fatalf("PR-2b leak: tainted Open Thread contained %q (title=%q prompt=%q)", secret, gotTitle, gotPrompt)
+	if !registeredBeforeReturn {
+		t.Fatalf("expected tainted Open Thread task registered inside OnCascadeCreated before return")
+	}
+	taintedTask, found := kernel.FindTaskByConversationID(vaultDir, nextConvID)
+	if !found {
+		t.Fatalf("expected tainted task registered in tasks.json")
+	}
+	if taintedTask.TaskSlug != "prepared-prep-1" || taintedTask.Scope != "prepared" || taintedTask.Tier != "standard" || taintedTask.Kind != "task" || taintedTask.Title != "[Task:prepared] Review prep-1" {
+		t.Fatalf("unexpected tainted task metadata: %+v", taintedTask)
+	}
+	if gotTitle != "[Task:prepared] Review prep-1" {
+		t.Fatalf("expected sidebar title [Task:prepared] Review prep-1, got %q", gotTitle)
+	}
+	taintedBlob := strings.Join([]string{gotTitle, gotPrompt, rrOpen.Body.String(), taintedTask.TaskSlug, taintedTask.Title, taintedTask.Scope, taintedTask.LastSummary}, "\n")
+	for _, secret := range []string{"SECRET_TAINTED_TITLE", "SECRET_TAINTED_SUMMARY", "pull/99-secret-slug", "github", "SECRET_SCOPE", "secret-suggested-slug"} {
+		if strings.Contains(strings.ToLower(taintedBlob), strings.ToLower(secret)) {
+			t.Fatalf("PR-2b leak: tainted Open Thread contained %q\nblob=%q", secret, taintedBlob)
 		}
 	}
 	if !strings.Contains(gotPrompt, "hq watch read --outbox-id=prep-1") {
 		t.Fatalf("expected opaque --outbox-id prompt, got %q", gotPrompt)
 	}
-	// Untainted item pre-loads body.
+	// Re-opening the same prepared item yields a distinct slug without overwriting the first task.
+	nextConvID = "22222222-2222-4222-8222-222222222222"
+	if rr := postJSON("/api/prepared/open-thread", `{"id":"prep-1"}`); rr.Code != http.StatusOK {
+		t.Fatalf("second open-thread tainted failed: %d %s", rr.Code, rr.Body.String())
+	}
+	secondTask, found := kernel.FindTaskByConversationID(vaultDir, nextConvID)
+	if !found || secondTask.TaskSlug != "prepared-prep-1-22222222" {
+		t.Fatalf("expected disambiguated slug prepared-prep-1-22222222, got found=%v task=%+v", found, secondTask)
+	}
+	if firstStill, ok := kernel.FindTaskByConversationID(vaultDir, "11111111-1111-4111-8111-111111111111"); !ok || firstStill.TaskSlug != "prepared-prep-1" {
+		t.Fatalf("second open-thread overwrote first task: ok=%v task=%+v", ok, firstStill)
+	}
+	// Untainted item pre-loads body and uses [Task:<scope>] convention (also via fallback return path when onCreated is skipped).
+	nextConvID = "33333333-3333-4333-8333-333333333333"
+	preparedThreadSpawner = func(_, title, prompt, _ string, _ func(string)) (string, error) {
+		gotTitle, gotPrompt = title, prompt
+		return nextConvID, nil
+	}
 	if rr := postJSON("/api/prepared/open-thread", `{"id":"`+localItem.ID+`"}`); rr.Code != http.StatusOK {
 		t.Fatalf("open-thread local failed: %d %s", rr.Code, rr.Body.String())
 	}
-	if !strings.Contains(gotTitle, "Trusted Local Brief") || !strings.Contains(gotPrompt, "Trusted details here.") {
-		t.Fatalf("expected untainted brief pre-loaded, got title=%q prompt=%q", gotTitle, gotPrompt)
+	if gotTitle != "[Task:prepared] Trusted Local Brief" || !strings.Contains(gotPrompt, "Trusted details here.") {
+		t.Fatalf("expected untainted brief pre-loaded with [Task:prepared] title, got title=%q prompt=%q", gotTitle, gotPrompt)
+	}
+	localTask, found := kernel.FindTaskByConversationID(vaultDir, nextConvID)
+	if !found || localTask.TaskSlug != "prepared-prep-local-1" || localTask.Title != "[Task:prepared] Trusted Local Brief" || localTask.Scope != "prepared" {
+		t.Fatalf("unexpected local task metadata: found=%v task=%+v", found, localTask)
 	}
 
 	// 5. Resolve + Undo + Snooze + Not Useful (PR-4: only userNote written to explicit.md).
@@ -259,5 +307,48 @@ func TestPhase2DConsoleSocketPrecedenceAndListen(t *testing.T) {
 	}
 	if !strings.Contains(string(mdBytes), "(sidecar://agy-hq-console/)") {
 		t.Fatalf("expected standalone sidecar URI in CONSOLE.md, got:\n%s", string(mdBytes))
+	}
+}
+
+func TestBuildOpenThreadSpecNaming(t *testing.T) {
+	vaultDir := t.TempDir()
+
+	scoped := buildOpenThreadSpec(vaultDir, outbox.OutboxItem{
+		ID:            "prep-scoped",
+		Scope:         "Finance",
+		SuggestedSlug: "Q4 Tax Check",
+		Title:         "Review quarterly estimate",
+		Summary:       "Due next Friday",
+	})
+	if scoped.Scope != "finance" || scoped.Slug != "q4-tax-check" || scoped.Title != "[Task:finance] Review quarterly estimate" || scoped.Summary != "Due next Friday" {
+		t.Fatalf("unexpected scoped spec: %+v", scoped)
+	}
+
+	alreadyPrefixed := buildOpenThreadSpec(vaultDir, outbox.OutboxItem{
+		ID:            "prep-ops",
+		Scope:         "ops",
+		SuggestedSlug: "conv-deadbeef",
+		Title:         "[Task:ops] Rotate staging cert",
+	})
+	if alreadyPrefixed.Title != "[Task:ops] Rotate staging cert" || alreadyPrefixed.Slug != "ops-prep-ops" {
+		t.Fatalf("unexpected already-prefixed spec: %+v", alreadyPrefixed)
+	}
+
+	empty := buildOpenThreadSpec(vaultDir, outbox.OutboxItem{ID: "prep-empty"})
+	if empty.Scope != "prepared" || empty.Slug != "prepared-prep-empty" || empty.Title != "[Task:prepared] Prepared Item prep-empty" {
+		t.Fatalf("unexpected empty spec: %+v", empty)
+	}
+
+	tainted := buildOpenThreadSpec(vaultDir, outbox.OutboxItem{
+		ID:            "idea-999-abcdef01",
+		Tainted:       true,
+		Scope:         "private-scope",
+		SuggestedSlug: "private-slug",
+		Title:         "Private Subject",
+		Summary:       "Private Body",
+		Connector:     "mail",
+	})
+	if tainted.Scope != "prepared" || tainted.Slug != "prepared-idea-999-abcdef01" || tainted.Title != "[Task:prepared] Review idea-999-abcdef01" || tainted.Summary != "Reviewing prepared item idea-999-abcdef01" {
+		t.Fatalf("unexpected tainted spec: %+v", tainted)
 	}
 }

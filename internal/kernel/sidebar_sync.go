@@ -1066,6 +1066,22 @@ func SyncTaskPinnedBestEffort(vaultDir, convID string, pinned bool, cfg SidebarS
 	}, DefaultSidebarUnaryTimeout)
 }
 
+// SyncTaskTitleBestEffort mirrors a task's title onto Antigravity's sidebar when online.
+func SyncTaskTitleBestEffort(vaultDir, convID, title string, cfg SidebarSyncConfig) {
+	cid := normalizeUUID(convID)
+	title = strings.TrimSpace(title)
+	if !IsCanonicalUUID(cid) || title == "" {
+		return
+	}
+	client := newSidebarSyncClientForVault(vaultDir, cfg)
+	if !client.Available() {
+		return
+	}
+	_ = client.UpdateConversationAnnotations(context.Background(), cid, nil, lsConversationPatch{
+		Title: title,
+	}, DefaultSidebarUnaryTimeout)
+}
+
 // SyncSidebarOptions configures batch sidebar reconciliation, compaction sync, queue draining, and backfill.
 type SyncSidebarOptions struct {
 	Now                time.Time

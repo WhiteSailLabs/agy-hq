@@ -323,10 +323,12 @@ func runAdoptCLI(vaultDir string, args []string) {
 			fmt.Printf("  Note: Outgoing Front Desk (%s) had %d armed schedule(s); call manage_task(Action=\"kill\") on active cron schedules in this thread.\n", *convID, armedCount)
 		}
 	}
+	scope := (kernel.ActiveTask{TaskSlug: *taskSlug, Title: *title}).EffectiveScope()
 	if err := kernel.RegisterTask(vaultDir, kernel.ActiveTask{
 		TaskSlug:       *taskSlug,
 		Title:          *title,
 		Kind:           "task",
+		Scope:          scope,
 		ConversationID: *convID,
 		LastUpdatedAt:  time.Now().Format(time.RFC3339),
 		LastSummary:    *summary,
@@ -335,6 +337,7 @@ func runAdoptCLI(vaultDir string, args []string) {
 		fmt.Fprintf(os.Stderr, "hq adopt error: %v\n", err)
 		os.Exit(1)
 	}
+	kernel.SyncTaskTitleBestEffort(vaultDir, *convID, *title, kernel.SidebarSyncConfig{})
 	_ = webui.SyncMarkdownConsole(vaultDir)
 	fmt.Printf("Adopted conversation %s as task %q (%s)\n", *convID, *taskSlug, *status)
 

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/kernel"
@@ -28,11 +29,16 @@ const (
 	maxBriefServeBytes   = 256 * 1024
 )
 
-var reSafeBriefID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+var (
+	reSafeBriefID          = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	rePreparedSlugNonAlnum = regexp.MustCompile(`[^a-z0-9]+`)
+)
 
 // preparedThreadSpawner allows unit tests to intercept PR-2b Open Thread spawns without touching live LS.
-var preparedThreadSpawner = func(vaultDir, title, prompt, modelID string) (string, error) {
-	return kernel.SpawnTask(vaultDir, "console-open-thread", "prepared-review", title, prompt, modelID, false)
+var preparedThreadSpawner = func(vaultDir, title, prompt, modelID string, onCreated func(string)) (string, error) {
+	return kernel.SpawnTaskWithOptions(vaultDir, "console-open-thread", "prepared-review", title, prompt, modelID, false, kernel.SpawnTaskOptions{
+		OnCascadeCreated: onCreated,
+	})
 }
 
 func loadPreparedFeedItems(vaultDir string, now time.Time) []outbox.OutboxItem {
@@ -343,39 +349,171 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 			writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
 		}
-		title, prompt := buildOpenThreadPrompt(vaultDir, item)
-		modelID := routing.Resolve(vaultDir, routing.Request{ExplicitTier: "standard", Prompt: prompt}).ModelID
-		convID, err := preparedThreadSpawner(vaultDir, title, prompt, modelID)
+		spec := buildOpenThreadSpec(vaultDir, item)
+		const tier = "standard"
+		modelID := routing.Resolve(vaultDir, routing.Request{ExplicitTier: tier, Prompt: spec.Prompt}).ModelID
+		createdAt := time.Now().UTC().Format(time.RFC3339)
+		var (
+			regMu          sync.Mutex
+			registered     bool
+			registeredSlug string
+		)
+		register := func(rawID string) {
+			cid := strings.TrimSpace(kernel.ExtractUUID(rawID))
+			if cid == "" {
+				cid = strings.TrimSpace(rawID)
+			}
+			if cid == "" {
+				return
+			}
+			regMu.Lock()
+			defer regMu.Unlock()
+			if registered {
+				return
+			}
+			slug := uniquePreparedTaskSlug(vaultDir, spec.Slug, cid)
+			if rErr := kernel.RegisterTask(vaultDir, kernel.ActiveTask{
+				TaskSlug:       slug,
+				Title:          spec.Title,
+				Kind:           "task",
+				Scope:          spec.Scope,
+				Tier:           tier,
+				Model:          modelID,
+				ConversationID: cid,
+				CreatedAt:      createdAt,
+				LastUpdatedAt:  time.Now().UTC().Format(time.RFC3339),
+				LastSummary:    spec.Summary,
+				Status:         "active",
+			}); rErr == nil {
+				registered = true
+				registeredSlug = slug
+			}
+		}
+		convID, err := preparedThreadSpawner(vaultDir, spec.Title, spec.Prompt, modelID, register)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
 		}
+		register(convID)
 		now := time.Now()
 		finishPreparedMutation(vaultDir, now)
+		regMu.Lock()
+		slugOut := registeredSlug
+		regMu.Unlock()
+		if slugOut == "" {
+			slugOut = spec.Slug
+		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"ok":             true,
 			"conversationId": convID,
+			"taskSlug":       slugOut,
+			"title":          spec.Title,
 			"tainted":        item.Tainted,
 		})
 	})
 }
 
-func buildOpenThreadPrompt(vaultDir string, item outbox.OutboxItem) (title, prompt string) {
-	if item.Tainted {
-		// PR-2b: strictly opaque itemID only — NEVER leak title, summary, connector, account, or raw thread_key.
-		title = "Review Prepared Item " + item.ID
-		prompt = fmt.Sprintf(
-			"Review prepared item `%s`. Run `hq watch read --outbox-id=%s` to inspect the staged thread in Ring-0 quarantined reader mode.",
-			item.ID, item.ID,
-		)
-		return title, prompt
+type openThreadSpec struct {
+	Slug    string
+	Scope   string
+	Title   string
+	Summary string
+	Prompt  string
+}
+
+func sanitizePreparedSlug(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = rePreparedSlugNonAlnum.ReplaceAllString(s, "-")
+	s = strings.Trim(s, "-")
+	if len(s) > 64 {
+		s = strings.TrimRight(s[:64], "-")
 	}
-	title = store.TruncateRunesWithSuffix(strings.TrimSpace(item.Title), 80, "...")
-	if title == "" {
-		title = "Prepared Item " + item.ID
+	return s
+}
+
+func uniquePreparedTaskSlug(vaultDir, baseSlug, convID string) string {
+	tasks, err := kernel.ListTasks(vaultDir)
+	if err != nil {
+		return baseSlug
+	}
+	taken := func(slug string) bool {
+		for _, t := range tasks {
+			if t.TaskSlug == slug && t.ConversationID != "" && !strings.EqualFold(strings.TrimSpace(t.ConversationID), strings.TrimSpace(convID)) {
+				return true
+			}
+		}
+		return false
+	}
+	if !taken(baseSlug) {
+		return baseSlug
+	}
+	short := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(convID), "-", ""))
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	if short != "" {
+		if cand := baseSlug + "-" + short; !taken(cand) {
+			return cand
+		}
+	}
+	for i := 2; ; i++ {
+		if cand := fmt.Sprintf("%s-%d", baseSlug, i); !taken(cand) {
+			return cand
+		}
+	}
+}
+
+func buildOpenThreadSpec(vaultDir string, item outbox.OutboxItem) openThreadSpec {
+	itemID := strings.TrimSpace(item.ID)
+	idSlug := sanitizePreparedSlug(itemID)
+	if idSlug == "" {
+		idSlug = "item"
+	}
+	if item.Tainted {
+		// PR-2b: strictly opaque itemID only — NEVER leak title, summary, connector,
+		// account, raw thread_key, scope, or suggestedSlug into title, slug, summary, or prompt.
+		const scope = "prepared"
+		slug := scope + "-" + idSlug
+		title := kernel.SanitizeTaskTitle(fmt.Sprintf("[Task:%s] Review %s", scope, itemID), slug)
+		prompt := fmt.Sprintf(
+			"Review prepared item `%s`. Run `hq watch read --outbox-id=%s` to inspect the staged thread in Ring-0 quarantined reader mode.",
+			itemID, itemID,
+		)
+		return openThreadSpec{
+			Slug:    slug,
+			Scope:   scope,
+			Title:   title,
+			Summary: "Reviewing prepared item " + itemID,
+			Prompt:  prompt,
+		}
+	}
+	scope := sanitizePreparedSlug(item.Scope)
+	if scope == "" || scope == "conv" {
+		scope = "prepared"
+	}
+	slug := sanitizePreparedSlug(item.SuggestedSlug)
+	if slug == "" || strings.HasPrefix(slug, "conv-") {
+		slug = scope + "-" + idSlug
+	}
+	rawTitle := strings.TrimSpace(item.Title)
+	if rawTitle == "" {
+		rawTitle = "Prepared Item " + itemID
+	}
+	bodyTitle := store.TruncateRunesWithSuffix(rawTitle, 80, "...")
+	prefixedTitle := rawTitle
+	if !strings.HasPrefix(prefixedTitle, "[Task:") {
+		prefixedTitle = fmt.Sprintf("[Task:%s] %s", scope, prefixedTitle)
+	}
+	title := kernel.SanitizeTaskTitle(prefixedTitle, slug)
+	summary := bodyTitle
+	for _, cand := range []string{item.InShort, item.PrepSummary, item.Summary} {
+		if s := strings.TrimSpace(cand); s != "" {
+			summary = s
+			break
+		}
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "Continuing trusted local prepared item `%s`: **%s**\n\n", item.ID, title)
+	fmt.Fprintf(&sb, "Continuing trusted local prepared item `%s`: **%s**\n\n", itemID, bodyTitle)
 	if s := strings.TrimSpace(item.InShort); s != "" {
 		fmt.Fprintf(&sb, "**In short:** %s\n\n", s)
 	}
@@ -384,13 +522,19 @@ func buildOpenThreadPrompt(vaultDir string, item outbox.OutboxItem) (title, prom
 	} else if s := strings.TrimSpace(item.Summary); s != "" {
 		fmt.Fprintf(&sb, "%s\n\n", s)
 	}
-	if reSafeBriefID.MatchString(item.ID) && !strings.Contains(item.ID, "..") {
-		mdPath := filepath.Join(outbox.BriefDir(vaultDir), item.ID+".md")
+	if reSafeBriefID.MatchString(itemID) && !strings.Contains(itemID, "..") {
+		mdPath := filepath.Join(outbox.BriefDir(vaultDir), itemID+".md")
 		if raw, err := os.ReadFile(mdPath); err == nil && len(raw) > 0 {
 			sb.WriteString(store.TruncateRunesWithSuffix(strings.TrimSpace(string(raw)), 2000, "\n...(truncated)"))
 		}
 	}
-	return title, strings.TrimSpace(sb.String())
+	return openThreadSpec{
+		Slug:    slug,
+		Scope:   scope,
+		Title:   title,
+		Summary: summary,
+		Prompt:  strings.TrimSpace(sb.String()),
+	}
 }
 
 func handleOutboxActWithConflict(w http.ResponseWriter, r *http.Request, vaultDir, csrfToken string) {
