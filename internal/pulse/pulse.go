@@ -18,15 +18,26 @@ import (
 	"github.com/zjshen14/agy-hq/internal/workspace"
 )
 
-// CalendarSlot represents a cached upcoming calendar event for D1 pre-meeting prep.
+// CalendarCacheMaxAge is the RFC-0038 stale-cache cutoff for `memory/pulse/calendar_cache.json`.
+// When missing or older than this window, OOO suppression fails open and D1 is marked degraded.
+const CalendarCacheMaxAge = 4 * time.Hour
+
+// CalendarSlot represents a cached upcoming calendar event for D1 pre-meeting prep and OOO checks.
 type CalendarSlot struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	StartAt   string   `json:"startAt"` // RFC3339
-	EndAt     string   `json:"endAt,omitempty"`
-	Attendees []string `json:"attendees,omitempty"`
-	Scope     string   `json:"scope,omitempty"`
-	Location  string   `json:"location,omitempty"`
+	ID             string   `json:"id"`
+	Title          string   `json:"title"`
+	StartAt        string   `json:"startAt"` // RFC3339 or YYYY-MM-DD
+	EndAt          string   `json:"endAt,omitempty"`
+	Attendees      []string `json:"attendees,omitempty"`
+	Scope          string   `json:"scope,omitempty"`
+	Location       string   `json:"location,omitempty"`
+	Account        string   `json:"account,omitempty"`
+	AllDay         bool     `json:"allDay,omitempty"`
+	EventType      string   `json:"eventType,omitempty"`      // default | outOfOffice | focusTime | workingLocation
+	ResponseStatus string   `json:"responseStatus,omitempty"` // accepted | tentative | needsAction | declined
+	OrganizerSelf  bool     `json:"organizerSelf,omitempty"`
+	CreatorSelf    bool     `json:"creatorSelf,omitempty"`
+	UpdatedAt      string   `json:"updatedAt,omitempty"`
 }
 
 // DraftEntry represents a cached standalone unsent draft for D10 stale-draft checks.
@@ -63,13 +74,15 @@ type Finding struct {
 
 // PrecheckReport summarizes a single `hq pulse precheck` tick.
 type PrecheckReport struct {
-	CheckedAt     string    `json:"checkedAt"`
-	DryRun        bool      `json:"dryRun,omitempty"`
-	Disabled      bool      `json:"disabled,omitempty"`
-	EmittedCount  int       `json:"emittedCount"`
-	SkippedCount  int       `json:"skippedCount"`
-	Findings      []Finding `json:"findings,omitempty"`
-	ZeroTokenSave bool      `json:"zeroTokenSave"`
+	CheckedAt             string    `json:"checkedAt"`
+	DryRun                bool      `json:"dryRun,omitempty"`
+	Disabled              bool      `json:"disabled,omitempty"`
+	EmittedCount          int       `json:"emittedCount"`
+	SkippedCount          int       `json:"skippedCount"`
+	CalendarCacheDegraded bool      `json:"calendarCacheDegraded,omitempty"`
+	CalendarCacheReason   string    `json:"calendarCacheReason,omitempty"`
+	Findings              []Finding `json:"findings,omitempty"`
+	ZeroTokenSave         bool      `json:"zeroTokenSave"`
 }
 
 func statePath(vaultDir string) string {
@@ -115,14 +128,51 @@ func saveState(vaultDir string, st State) error {
 	})
 }
 
-func loadCalendarCache(vaultDir string) []CalendarSlot {
-	raw, err := os.ReadFile(filepath.Join(vaultDir, "memory", "pulse", "calendar_cache.json"))
-	if err != nil || len(raw) == 0 {
-		return nil
+// CalendarCachePath returns `<vault>/memory/pulse/calendar_cache.json`.
+func CalendarCachePath(vaultDir string) string {
+	return filepath.Join(vaultDir, "memory", "pulse", "calendar_cache.json")
+}
+
+// LoadCalendarCacheWithStatus reads cached calendar slots and reports whether the cache file exists
+// and whether its ModTime exceeds CalendarCacheMaxAge (4h) relative to `now`.
+func LoadCalendarCacheWithStatus(vaultDir string, now time.Time) (slots []CalendarSlot, exists bool, stale bool) {
+	p := CalendarCachePath(vaultDir)
+	info, err := os.Stat(p)
+	if err != nil {
+		return nil, false, true
 	}
-	var slots []CalendarSlot
+	if !now.IsZero() && now.Sub(info.ModTime()) > CalendarCacheMaxAge {
+		return nil, true, true
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil || len(raw) == 0 {
+		return nil, true, false
+	}
 	_ = json.Unmarshal(raw, &slots)
-	return slots
+	return slots, true, false
+}
+
+// SaveCalendarCache atomically persists calendar slots to `<vault>/memory/pulse/calendar_cache.json`
+// under RankPulse = 32 (`0600`).
+func SaveCalendarCache(ctx context.Context, vaultDir string, slots []CalendarSlot) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if slots == nil {
+		slots = []CalendarSlot{}
+	}
+	return store.With(ctx, store.RankPulse, stateLockPath(vaultDir), func(_ context.Context) error {
+		return store.WriteJSONAtomic(CalendarCachePath(vaultDir), slots, 0o600)
+	})
+}
+
+func isDateOnly(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if len(s) != 10 {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", s)
+	return err == nil
 }
 
 func loadDraftsCache(vaultDir string) []DraftEntry {
@@ -242,7 +292,21 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 	pendingProps, _ := approvals.List(vaultDir)
 	expiredProps, _ := approvals.ListExpiredProposals(vaultDir, 0, now)
 	wsLedger, _ := workspace.LoadLedger(vaultDir)
-	calSlots := loadCalendarCache(vaultDir)
+	calSlots, calExists, calStale := LoadCalendarCacheWithStatus(vaultDir, now)
+	if !calExists {
+		rep.CalendarCacheDegraded = true
+		rep.CalendarCacheReason = "missing"
+	} else if calStale {
+		rep.CalendarCacheDegraded = true
+		rep.CalendarCacheReason = "stale (>4h)"
+	}
+	activeTZ := kernel.ResolveActiveTimezone(vaultDir, "", now).Timezone
+	activeLoc := time.UTC
+	if activeTZ != "" {
+		if l, lErr := time.LoadLocation(activeTZ); lErr == nil {
+			activeLoc = l
+		}
+	}
 	draftEntries := loadDraftsCache(vaultDir)
 	entityNames := loadEntityNames(vaultDir)
 	delegateMsgs := loadUnackedDelegateMessages(vaultDir)
@@ -253,9 +317,23 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		return ok
 	}
 
-	// --- D1: pre_meeting_prep ---
+	// --- D1: pre_meeting_prep (RFC-0038: skip when calendar cache missing/stale; gate on organizer.self & RSVP) ---
 	for _, slot := range calSlots {
-		startAt, ok := kernel.ParseFlexibleTime(slot.StartAt, "")
+		if slot.AllDay || isDateOnly(slot.StartAt) {
+			continue
+		}
+		eventType := strings.ToLower(strings.TrimSpace(slot.EventType))
+		if eventType == "outofoffice" || eventType == "workinglocation" {
+			continue
+		}
+		respStatus := strings.ToLower(strings.TrimSpace(slot.ResponseStatus))
+		if respStatus == "declined" || respStatus == "needsaction" {
+			continue
+		}
+		if !slot.OrganizerSelf && respStatus != "accepted" && respStatus != "tentative" {
+			continue
+		}
+		startAt, ok := kernel.ParseFlexibleTime(slot.StartAt, activeTZ)
 		if !ok {
 			continue
 		}
@@ -266,6 +344,39 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		dk := fmt.Sprintf("d1:meeting:%s:%s", slot.ID, startAt.UTC().Format("20060102T1504"))
 		if alreadyFired(dk) {
 			rep.SkippedCount++
+			continue
+		}
+		scope := slot.Scope
+		if scope == "" {
+			scope = "work"
+		}
+		startLocal := startAt.In(activeLoc).Format("15:04 MST")
+		if !slot.OrganizerSelf {
+			// PR-1 / PR-2b: externally organized invites are untrusted; never copy raw title/attendees
+			// into untainted outbox surfaces or join against private Vault entities/proposals.
+			acct := strings.TrimSpace(slot.Account)
+			if acct == "" {
+				acct = "default"
+			}
+			candidates = append(candidates, candidateEmission{
+				detector: "D1:pre_meeting_prep",
+				dedupKey: dk,
+				item: outbox.OutboxItem{
+					SourceSkill: "pulse",
+					Scope:       scope,
+					Tier:        outbox.TierInterrupt,
+					IncidentKey: "pulse:d1:" + slot.ID,
+					Tainted:     true,
+					Connector:   "gcalendar",
+					Account:     acct,
+					ThreadKey:   slot.ID,
+					Title:       fmt.Sprintf("Upcoming meeting at %s (%dm)", startLocal, int(until.Minutes())),
+					Summary:     fmt.Sprintf("Externally organized meeting starts in %dm (%s). Inspect inside HQ Console or via quarantined read.", int(until.Minutes()), startLocal),
+					Decisions: []outbox.DecisionOption{
+						{ID: "handled", Label: "Got It — Dismiss", Kind: outbox.ActionDismissHandled, Recommended: true},
+					},
+				},
+			})
 			continue
 		}
 		var ctxBullets []string
@@ -307,11 +418,7 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 				break
 			}
 		}
-		scope := slot.Scope
-		if scope == "" {
-			scope = "work"
-		}
-		summary := fmt.Sprintf("Starts in %dm (%s).", int(until.Minutes()), startAt.Format("15:04 MST"))
+		summary := fmt.Sprintf("Starts in %dm (%s).", int(until.Minutes()), startLocal)
 		if len(ctxBullets) > 0 {
 			summary += "\n- " + strings.Join(ctxBullets, "\n- ")
 		}

@@ -1763,6 +1763,26 @@ func evalBuiltinGCalendar(ctx context.Context, vaultDir string, rc ResolvedConne
 		}
 		_ = json.Unmarshal(b, &mockObj)
 		if req.Op == "query" {
+			qName := ""
+			if req.Params != nil {
+				qName = strings.ToLower(strings.TrimSpace(req.Params["query_name"]))
+			}
+			if qName != "" && qName != "freebusy" {
+				var rawDoc map[string]interface{}
+				_ = json.Unmarshal(b, &rawDoc)
+				qData := map[string]interface{}{}
+				if rawItems, ok := rawDoc["items"]; ok {
+					qData["items"] = rawItems
+				}
+				if rawEvents, ok := rawDoc["events"]; ok {
+					qData["events"] = rawEvents
+				}
+				return ProtocolResponse{
+					ProtocolVersion: ProtocolVersionV1,
+					OK:              true,
+					QueryData:       qData,
+				}, nil
+			}
 			// Enforce strict start/end projection inside busy[] slots so titles/attendees never leak under taint.
 			cleanBusy := make([]map[string]interface{}, 0, len(mockObj.Busy))
 			for _, slot := range mockObj.Busy {
@@ -1861,7 +1881,13 @@ func evalBuiltinGCalendar(ctx context.Context, vaultDir string, rc ResolvedConne
 		return ProtocolResponse{}, err
 	}
 	if req.Op == "query" && resp.QueryData != nil {
-		resp.QueryData = normalizeGCalFreeBusyQueryData(resp.QueryData, req.Params)
+		qName := ""
+		if req.Params != nil {
+			qName = strings.ToLower(strings.TrimSpace(req.Params["query_name"]))
+		}
+		if qName == "" || qName == "freebusy" {
+			resp.QueryData = normalizeGCalFreeBusyQueryData(resp.QueryData, req.Params)
+		}
 	}
 	return resp, nil
 }
@@ -2068,6 +2094,24 @@ func QueryContext(ctx context.Context, vaultDir, connID, account, queryName stri
 	if data == nil {
 		data = map[string]interface{}{}
 	}
+	if len(qSpec.ItemProjectFields) > 0 || strings.TrimSpace(qSpec.ItemsPointer) != "" {
+		rawItems := extractQueryItemsSlice(data, qSpec.ItemsPointer)
+		projectedItems := rawItems
+		if len(qSpec.ItemProjectFields) > 0 {
+			projectedItems = projectQueryItems(rawItems, qSpec.ItemProjectFields)
+		}
+		out := make(map[string]interface{}, len(qSpec.ProjectFields)+1)
+		for _, f := range qSpec.ProjectFields {
+			if f == "items" {
+				continue
+			}
+			if val, exists := data[f]; exists {
+				out[f] = val
+			}
+		}
+		out["items"] = projectedItems
+		return out, nil
+	}
 	if len(qSpec.ProjectFields) > 0 {
 		projected := make(map[string]interface{}, len(qSpec.ProjectFields))
 		for _, f := range qSpec.ProjectFields {
@@ -2078,6 +2122,105 @@ func QueryContext(ctx context.Context, vaultDir, connID, account, queryName stri
 		return projected, nil
 	}
 	return data, nil
+}
+
+func extractQueryItemsSlice(data map[string]interface{}, ptr string) []interface{} {
+	if p := strings.TrimSpace(ptr); p != "" {
+		if v, ok := EvalJSONPointer(data, p); ok {
+			if arr, isArr := v.([]interface{}); isArr {
+				return arr
+			}
+		}
+	}
+	for _, key := range []string{"items", "events"} {
+		if arr, ok := data[key].([]interface{}); ok {
+			return arr
+		}
+	}
+	return []interface{}{}
+}
+
+func projectQueryItems(rawItems []interface{}, fields []string) []interface{} {
+	topFields := make([]string, 0, len(fields))
+	topSeen := make(map[string]bool)
+	nested := make(map[string][]string)
+	for _, rawF := range fields {
+		f := strings.TrimSpace(rawF)
+		if f == "" {
+			continue
+		}
+		if parent, child, ok := strings.Cut(f, "."); ok {
+			parent = strings.TrimSpace(parent)
+			child = strings.TrimSpace(child)
+			if parent != "" && child != "" {
+				nested[parent] = append(nested[parent], child)
+			}
+			continue
+		}
+		if !topSeen[f] {
+			topSeen[f] = true
+			topFields = append(topFields, f)
+		}
+	}
+	out := make([]interface{}, 0, len(rawItems))
+	for _, elem := range rawItems {
+		m, ok := elem.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		proj := make(map[string]interface{}, len(topFields)+len(nested))
+		for _, f := range topFields {
+			if v, exists := m[f]; exists {
+				proj[f] = v
+			}
+		}
+		for parent, children := range nested {
+			if topSeen[parent] {
+				continue
+			}
+			pv, exists := m[parent]
+			if !exists || pv == nil {
+				continue
+			}
+			switch sub := pv.(type) {
+			case map[string]interface{}:
+				pm := make(map[string]interface{}, len(children))
+				for _, c := range children {
+					if cv, cOK := sub[c]; cOK {
+						pm[c] = cv
+					}
+				}
+				if len(pm) > 0 {
+					proj[parent] = pm
+				}
+			case []interface{}:
+				pa := make([]interface{}, 0, len(sub))
+				for _, se := range sub {
+					switch sm := se.(type) {
+					case map[string]interface{}:
+						pm := make(map[string]interface{}, len(children))
+						for _, c := range children {
+							if cv, cOK := sm[c]; cOK {
+								pm[c] = cv
+							}
+						}
+						if len(pm) > 0 {
+							pa = append(pa, pm)
+						}
+					case string:
+						if strings.TrimSpace(sm) != "" {
+							pa = append(pa, sm)
+						}
+					}
+				}
+				if len(pa) > 0 {
+					proj[parent] = pa
+				}
+			}
+		}
+		out = append(out, proj)
+	}
+	return out
 }
 
 // ApplyOfferPayload executes an approved `OfferApplyEnvelope` piped via `/dev/fd/3` at `hq approve` time.

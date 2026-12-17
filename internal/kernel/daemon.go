@@ -42,6 +42,7 @@ type ScheduleTrigger struct {
 	DedupMode              string   `json:"dedupMode,omitempty"` // none | exit_zero_nonempty | stdout_sha256
 	Delivery               string   `json:"delivery,omitempty"`  // interrupt | interrupt_on_breach | brief_rollup | ideas_feed | silent_ledger
 	Enabled                *bool    `json:"enabled,omitempty"`
+	IgnoreIdle             bool     `json:"ignoreIdle,omitempty"`      // RFC-0038: keep running during idle sleep / OOO
 	DeclaredEnabled        *bool    `json:"declaredEnabled,omitempty"` // Original triggers.yaml state before extensions.json overrides (RFC-0033 §6)
 	HasScheduleOverride    bool     `json:"hasScheduleOverride,omitempty"`
 	CatchUp                string   `json:"catchUp,omitempty"` // none (default) | last
@@ -249,6 +250,8 @@ func parseScheduleField(s *ScheduleTrigger, line string) {
 			b := v == "true"
 			s.Enabled = &b
 		}
+	case "ignore_idle":
+		s.IgnoreIdle = strings.EqualFold(val, "true")
 	}
 }
 
@@ -410,6 +413,7 @@ func loadPackTriggersDefault(vaultDir string) ([]ScheduleTrigger, []InboxRuleTri
 				Prompt:                 strings.TrimSpace(ps.Prompt),
 				Delivery:               strings.TrimSpace(ps.Delivery),
 				Enabled:                ps.Enabled,
+				IgnoreIdle:             ps.IgnoreIdle,
 				CatchUp:                strings.TrimSpace(ps.CatchUp),
 				Source:                 "pack:" + dp.ID,
 			}

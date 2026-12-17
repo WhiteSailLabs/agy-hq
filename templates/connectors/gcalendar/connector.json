@@ -45,7 +45,16 @@
     "events": {
       "verb": "events",
       "sensitivity": "high",
-      "allowed_params": ["start", "end"]
+      "allowed_params": ["start", "end"],
+      "items_pointer": "/items",
+      "item_project_fields": [
+        "id", "title", "summary", "start", "end", "startAt", "endAt",
+        "allDay", "eventType", "responseStatus",
+        "organizer.self", "organizer.email",
+        "creator.self", "creator.email",
+        "attendees.email", "attendees.displayName", "attendees.self", "attendees.responseStatus",
+        "location", "updated", "updatedAt"
+      ]
     }
   },
   "capabilities": {

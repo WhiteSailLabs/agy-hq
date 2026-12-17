@@ -28,6 +28,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/plugin"
 	"github.com/zjshen14/agy-hq/internal/pulse"
+	"github.com/zjshen14/agy-hq/internal/radar"
 	"github.com/zjshen14/agy-hq/internal/timers"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/voice"
@@ -138,6 +139,30 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 			var cronTickRunning atomic.Bool
 			var monitorTickRunning atomic.Bool
 			var pulseTickRunning atomic.Bool
+			var radarTickRunning atomic.Bool
+			lastJournalStamp := radar.JournalStamp(vaultDir, time.Now())
+			var journalDirtySince time.Time
+			var lastRadarRefresh time.Time
+			triggerRadarRefresh := func(tickNow time.Time) {
+				if !radarTickRunning.CompareAndSwap(false, true) {
+					return
+				}
+				go func(runAt time.Time) {
+					defer radarTickRunning.Store(false)
+					rCtx, rCancel := context.WithTimeout(context.Background(), watcher.BatchPrestageTimeout)
+					defer rCancel()
+					_, _ = radar.RefreshTopOfMind(rCtx, vaultDir, radar.RefreshOptions{
+						Now:    runAt,
+						DryRun: *dryRun,
+					})
+					if !*dryRun {
+						_, _ = radar.SyncCalendarCache(rCtx, vaultDir, radar.CalendarSyncOptions{
+							Now:               runAt,
+							AllowDesktopScope: false,
+						})
+					}
+				}(tickNow)
+			}
 			triggerWorkspaceMaintenance := func(tickNow time.Time) {
 				if *dryRun || !wsMaintRunning.CompareAndSwap(false, true) {
 					return
@@ -153,6 +178,8 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 			}
 			_, _ = kernel.RunHeartbeatWithOptions(vaultDir, time.Now(), *dryRun, kernel.HeartbeatOptions{SkipWorkspaceMaintenance: true})
 			triggerWorkspaceMaintenance(time.Now())
+			lastRadarRefresh = time.Now()
+			triggerRadarRefresh(lastRadarRefresh)
 			_, _ = channels.SyncAndFlush(context.Background(), vaultDir, time.Now(), *dryRun)
 			_ = webui.SyncMarkdownConsole(vaultDir)
 			_, _, lastFDSize, lastFDMod := obs.FrontDeskTranscriptStamp(vaultDir)
@@ -209,6 +236,19 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 					}
 					sp.End(dErr)
 				case <-cronTicker.C:
+					cronNow := time.Now()
+					if curStamp := radar.JournalStamp(vaultDir, cronNow); curStamp != lastJournalStamp {
+						lastJournalStamp = curStamp
+						if journalDirtySince.IsZero() {
+							journalDirtySince = cronNow
+						}
+					}
+					if (!journalDirtySince.IsZero() && cronNow.Sub(journalDirtySince) >= radar.DefaultJournalDebounce) ||
+						cronNow.Sub(lastRadarRefresh) >= radar.DefaultRefreshInterval {
+						journalDirtySince = time.Time{}
+						lastRadarRefresh = cronNow
+						triggerRadarRefresh(cronNow)
+					}
 					if cronTickRunning.CompareAndSwap(false, true) {
 						go func(now time.Time) {
 							defer cronTickRunning.Store(false)
@@ -247,12 +287,22 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 						go func(now time.Time) {
 							defer pulseTickRunning.Store(false)
 							sp := metrics.Begin(vaultDir, "daemon.pulse_tick")
-							if pRep, pErr := pulse.RunPrecheck(context.Background(), vaultDir, pulse.PrecheckOptions{Now: now, DryRun: *dryRun}); pErr == nil && pRep.EmittedCount > 0 {
+							runSweep, isWarmup, skipReason := radar.ShouldRunRoutineSweep(vaultDir, now)
+							if !runSweep {
+								metrics.Count(vaultDir, "daemon.pulse_suppressed", 1, metrics.Attr("reason", skipReason))
+								sp.End(nil)
+								return
+							}
+							pRep, pErr := pulse.RunPrecheck(context.Background(), vaultDir, pulse.PrecheckOptions{Now: now, DryRun: *dryRun})
+							if pErr == nil && pRep.EmittedCount > 0 {
 								_, _ = kernel.DispatchOutboxToFrontDesk(vaultDir, now, *dryRun)
 								_, _ = channels.SyncAndFlush(context.Background(), vaultDir, now, *dryRun)
 								_ = webui.SyncMarkdownConsole(vaultDir)
 							}
-							sp.End(nil)
+							if pErr == nil && !*dryRun {
+								_, _ = radar.RecordSweepOutcome(context.Background(), vaultDir, pRep.EmittedCount > 0, isWarmup, now)
+							}
+							sp.End(pErr)
 						}(time.Now())
 					} else {
 						metrics.Count(vaultDir, "daemon.tick_skipped", 1, metrics.Attr("tick", "pulse"))

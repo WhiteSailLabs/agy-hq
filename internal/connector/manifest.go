@@ -135,11 +135,13 @@ type TransportSpec struct {
 
 // QuerySpec declares a read-only context query (`hq watch query`) and its taint sensitivity class.
 type QuerySpec struct {
-	Verb          string   `json:"verb"`
-	Sensitivity   string   `json:"sensitivity"` // "low" | "medium" | "high"
-	AllowedParams []string `json:"allowed_params,omitempty"`
-	ProjectFields []string `json:"project_fields,omitempty"`
-	Prestage      bool     `json:"prestage,omitempty"`
+	Verb              string   `json:"verb"`
+	Sensitivity       string   `json:"sensitivity"` // "low" | "medium" | "high"
+	AllowedParams     []string `json:"allowed_params,omitempty"`
+	ProjectFields     []string `json:"project_fields,omitempty"`
+	ItemsPointer      string   `json:"items_pointer,omitempty"`
+	ItemProjectFields []string `json:"item_project_fields,omitempty"`
+	Prestage          bool     `json:"prestage,omitempty"`
 }
 
 // PollCapSpec configures 0-token background polling limits.

@@ -31,6 +31,7 @@ const (
 	RankWatcher       Rank = 30 // <vault>/memory/watchers/<id>/<acct>.json
 	RankMonitors      Rank = 31 // <vault>/memory/monitors/state.json (RFC-0031 ephemeral live monitors)
 	RankPulse         Rank = 32 // <vault>/memory/pulse/state.json (RFC-0027 look-ahead engine)
+	RankRadar         Rank = 33 // <vault>/memory/radar/{top_of_mind,presence}.json (RFC-0038 live radar & presence)
 	RankTimers        Rank = 35 // <vault>/memory/timers.json (EvaluateDue -> events.Enqueue)
 	RankCalls         Rank = 38 // <vault>/memory/calls.json (RFC-0034 active call leases; < RankEvents)
 	RankEvents        Rank = 40 // <vault>/memory/events.json

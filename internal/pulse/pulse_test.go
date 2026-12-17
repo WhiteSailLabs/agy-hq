@@ -21,7 +21,7 @@ func TestPulseDetectorsD1ThroughD10AndZeroTokenIdempotency(t *testing.T) {
 	// Seed D1 calendar slot (starts in 20m)
 	_ = os.MkdirAll(filepath.Join(vaultDir, "memory", "pulse"), 0o700)
 	calBytes, _ := json.Marshal([]CalendarSlot{
-		{ID: "ev-1on1", Title: "1:1 Sync with Alice", StartAt: now.Add(20 * time.Minute).Format(time.RFC3339), Attendees: []string{"alice@example.com"}, Scope: "engineering"},
+		{ID: "ev-1on1", Title: "1:1 Sync with Alice", StartAt: now.Add(20 * time.Minute).Format(time.RFC3339), Attendees: []string{"alice@example.com"}, Scope: "engineering", OrganizerSelf: true},
 	})
 	_ = os.WriteFile(filepath.Join(vaultDir, "memory", "pulse", "calendar_cache.json"), calBytes, 0o600)
 

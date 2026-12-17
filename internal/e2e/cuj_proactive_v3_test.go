@@ -77,7 +77,7 @@ pulse:
 	// Seed D1 upcoming 1:1 in 20m + D9 workspace NeedsOwner: true
 	_ = os.MkdirAll(filepath.Join(env.vaultDir, "memory", "pulse"), 0o700)
 	calBytes, _ := json.Marshal([]pulse.CalendarSlot{
-		{ID: "cal-1on1", Title: "1:1 Sync with Alice", StartAt: time.Now().Add(20 * time.Minute).UTC().Format(time.RFC3339), Attendees: []string{"alice@example.com"}, Scope: "engineering"},
+		{ID: "cal-1on1", Title: "1:1 Sync with Alice", StartAt: time.Now().Add(20 * time.Minute).UTC().Format(time.RFC3339), Attendees: []string{"alice@example.com"}, Scope: "engineering", OrganizerSelf: true},
 	})
 	_ = os.WriteFile(filepath.Join(env.vaultDir, "memory", "pulse", "calendar_cache.json"), calBytes, 0o600)
 

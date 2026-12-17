@@ -15,7 +15,10 @@ import (
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
-const DesktopPiggybackMinInterval = 15 * time.Minute
+const (
+	DesktopPiggybackMinInterval = 15 * time.Minute
+	CalendarCacheStaleInterval  = 30 * time.Minute
+)
 
 func piggybackStampPath(vaultDir string) string {
 	return filepath.Join(vaultDir, "memory", "watcher", ".desktop_piggyback_stamp")
@@ -80,13 +83,31 @@ func DesktopPollNeeded(vaultDir string, minInterval time.Duration, now time.Time
 				}
 			}
 		}
-		// Non-pollable (and pollable) desktop connectors with prestage: true low-sensitivity queries (RFC-0036 P1-4).
+		// Non-pollable (and pollable) desktop connectors with prestage: true low-sensitivity queries (RFC-0036 P1-4)
+		// or high-sensitivity `events` queries backing `memory/pulse/calendar_cache.json` (RFC-0038, no internal/radar import).
+		isCalendarWithEvents := false
+		if rc.ID == "gcalendar" || strings.EqualFold(strings.TrimSpace(rc.Manifest.ChannelKind), "calendar") {
+			if _, hasEvents := rc.Manifest.Queries["events"]; hasEvents {
+				isCalendarWithEvents = true
+			}
+		}
 		for _, acct := range resolveQueryAccounts(vaultDir, rc) {
 			if !rc.EffectiveRequiresDesktopSession(vaultDir, acct) {
 				continue
 			}
 			if hasStaleDesktopPrestageQuery(vaultDir, rc, acct, minInterval, now) {
 				addNeeded(accountKey(rc.ID, acct))
+				continue
+			}
+			if isCalendarWithEvents {
+				calTTL := CalendarCacheStaleInterval
+				if minInterval > calTTL {
+					calTTL = minInterval
+				}
+				calPath := filepath.Join(vaultDir, "memory", "pulse", "calendar_cache.json")
+				if info, sErr := os.Stat(calPath); sErr != nil || now.Sub(info.ModTime()) >= calTTL {
+					addNeeded(accountKey(rc.ID, acct))
+				}
 			}
 		}
 	}

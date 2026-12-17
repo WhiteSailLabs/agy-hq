@@ -55,6 +55,13 @@ living_spaces:
 # watcher:
 #   exclude_patterns: [] # Case-insensitive substrings dropped before enqueuing (matched against sender, subject, thread_key, permalink)
 
+# Optional live top-of-mind radar & presence settings (RFC-0038):
+# radar:
+#   enabled: true
+#   idle_after: "4h"      # Pause routine proactive sweeps after this idle gap (ignore_idle: true triggers keep running)
+#   outbound_ttl: "30m"   # Cache TTL for optional connector list_outbound signals
+#   calendar_ttl: "30m"   # Refresh TTL for memory/pulse/calendar_cache.json (stale cutoff is 4h)
+
 spaces:
   - id: morning-ops
     title: "Morning Command & Triage"

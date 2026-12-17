@@ -1060,8 +1060,16 @@ func extractTypedFreebusySlots(data map[string]interface{}) ([]FreebusySlot, err
 	if !exists || rawBusy == nil {
 		return []FreebusySlot{}, nil
 	}
-	list, ok := rawBusy.([]interface{})
-	if !ok {
+	var list []interface{}
+	switch typed := rawBusy.(type) {
+	case []interface{}:
+		list = typed
+	case []map[string]interface{}:
+		list = make([]interface{}, len(typed))
+		for i, m := range typed {
+			list[i] = m
+		}
+	default:
 		return nil, fmt.Errorf("watch_stage: freebusy.busy must be an array (got %T)", rawBusy)
 	}
 	slots := make([]FreebusySlot, 0, len(list))

@@ -17,7 +17,7 @@ import (
 )
 
 // CurrentSchemaVersion is the monotonic schema version for the private local/ Vault.
-const CurrentSchemaVersion = 14
+const CurrentSchemaVersion = 15
 
 // SchemaState is persisted at local/memory/schema_version.json.
 type SchemaState struct {
@@ -223,6 +223,32 @@ func Migrate(vaultDir, templateDir string) (*MigrationReport, error) {
 		_ = store.WriteAtomic(filepath.Join(stageRoot, ".gitignore"), []byte("*\n"), 0o600)
 		mergedIgnore := mergeGitignoreAdditiveFromTemplate(templateDir, "gitignore.tmpl", filepath.Join(vaultDir, ".gitignore"))
 		recordStep("v14_watcher_daemon_prestaging", fmt.Sprintf("Merged %d gitignore rule(s) and ensured private/watch_stage/{threads,queries}", mergedIgnore))
+	}
+
+	// Migration v14 -> v15: Live Top-of-Mind Radar & Prep-First Directories (RFC-0038) —
+	// non-destructively create memory/radar/, memory/outbox/briefs/, memory/rules/{explicit,learned}.md,
+	// private/watch_stage/{bundles,snapshots}/, and private/runtime/internal_gates/.
+	if prev.Version < 15 {
+		for _, rel := range []string{
+			filepath.Join("memory", "radar"),
+			filepath.Join("memory", "outbox", "briefs"),
+			filepath.Join("memory", "rules"),
+			filepath.Join("private", "watch_stage", "bundles"),
+			filepath.Join("private", "watch_stage", "snapshots"),
+			filepath.Join("private", "runtime", "internal_gates"),
+		} {
+			_ = os.MkdirAll(filepath.Join(vaultDir, rel), 0o700)
+		}
+		seedRuleFile := func(name, header string) {
+			p := filepath.Join(vaultDir, "memory", "rules", name)
+			if _, sErr := os.Stat(p); os.IsNotExist(sErr) {
+				_ = store.WriteAtomic(p, []byte(header), 0o600)
+			}
+		}
+		seedRuleFile("explicit.md", "# Explicit Proactive Rules (Human-Owned)\n# Lines: `Focus on: ...` or `Avoid: ...` (<= 4,000 bytes)\n")
+		seedRuleFile("learned.md", "# Learned Calibration Rules (Tighten-Only)\n# Lines: `Suppress: ...`, `Downrank: ...`, or `Cooldown: ...` (<= 2,500 bytes)\n")
+		mergedIgnore := mergeGitignoreAdditiveFromTemplate(templateDir, "gitignore.tmpl", filepath.Join(vaultDir, ".gitignore"))
+		recordStep("v15_live_radar_and_prep_dirs", fmt.Sprintf("Merged %d gitignore rule(s) and ensured memory/{radar,outbox/briefs,rules} and private/{watch_stage/bundles,runtime/internal_gates}", mergedIgnore))
 	}
 
 	// 3. Synchronize unedited installed starter templates (dpkg-style, preserving RSI rule blocks)

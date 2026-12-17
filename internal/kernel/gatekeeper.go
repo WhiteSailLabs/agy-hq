@@ -110,6 +110,10 @@ func resolveScheduleDispatch(vaultDir string, s ScheduleTrigger, precheckDigest 
 // RegisteredPulsePrecheck allows cmd/hq to wire internal/pulse.RunPrecheck in-process without import cycles.
 var RegisteredPulsePrecheck func(ctx context.Context, vaultDir string, now time.Time, dryRun bool) ([]byte, error)
 
+// RegisteredPresenceSuppressed allows cmd/hq to wire internal/radar presence/OOO suppression
+// without introducing an import cycle from internal/kernel to internal/radar (RFC-0038).
+var RegisteredPresenceSuppressed func(vaultDir, schedID, skill string, now time.Time) (bool, string)
+
 func isSelfPulsePrecheckArgs(args []string) bool {
 	return len(args) >= 2 && args[0] == "pulse" && args[1] == "precheck"
 }
@@ -466,6 +470,18 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 	for _, cand := range candidates {
 		s := cand.sched
 		slotKey := cand.slotKey
+		if scheduledMode && !forceCheck && !s.IgnoreIdle && RegisteredPresenceSuppressed != nil {
+			if suppressed, reason := RegisteredPresenceSuppressed(vaultDir, s.ID, s.Skill, now); suppressed {
+				zeroTokenSaves++
+				mutations = append(mutations, cursorMutation{
+					id:         s.ID,
+					slotKey:    slotKey,
+					statusNote: reason,
+					skipped:    true,
+				})
+				continue
+			}
+		}
 		shouldSpawn := false
 		precheckDigest := ""
 		nextStdoutSHA := cand.prevStdoutSHA
@@ -740,7 +756,11 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 						cur.LastStatus = m.statusNote
 					} else if m.skipped {
 						cur.LastCronSlot = m.slotKey
-						cur.LastStatus = "ok"
+						if m.statusNote != "" {
+							cur.LastStatus = m.statusNote
+						} else {
+							cur.LastStatus = "ok"
+						}
 						cur.SkipsCount++
 					} else if m.spawned {
 						cur.LastCronSlot = m.slotKey

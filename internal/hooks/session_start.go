@@ -18,6 +18,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/outbox"
+	"github.com/zjshen14/agy-hq/internal/radar"
 	"github.com/zjshen14/agy-hq/internal/taint"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/version"
@@ -506,6 +507,15 @@ func HandleSessionStart(r io.Reader, w io.Writer, vaultDir string) error {
 		}
 	}
 
+	// RFC-0038 Pillar 1: Live Top-of-Mind Radar (Zone 2 <= 550 B, trusted sessions only; Zone 1 stays byte-stable).
+	hasRadarSection := false
+	if !leanAuto && !isTaintedStart {
+		if radarSec := radar.FormatZone2Section(vaultDir, now, radar.DefaultZone2MaxBytes); radarSec != "" {
+			zone2Sections = append(zone2Sections, radarSec)
+			hasRadarSection = true
+		}
+	}
+
 	// Role-Scoped Active Vault Facts (Deterministic Go Physics + Temporal Precedence Directive)
 	if activeFacts, _, _, err := vault.LoadFactsStateAt(vaultDir, now); err == nil && len(activeFacts) > 0 {
 		factMaxCount, factMaxBytes := 15, 2200
@@ -533,6 +543,8 @@ func HandleSessionStart(r io.Reader, w io.Writer, vaultDir string) error {
 		repCap := 900
 		if leanAuto {
 			repCap = 600
+		} else if hasRadarSection {
+			repCap = 650
 		}
 		zone2Sections = append(zone2Sections, "## Recently Reported to User\n"+trimBytesPreservingLines(reportedDigest, repCap))
 	}

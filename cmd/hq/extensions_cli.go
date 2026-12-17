@@ -18,6 +18,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/offer"
+	"github.com/zjshen14/agy-hq/internal/radar"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/watcher"
 	"github.com/zjshen14/agy-hq/internal/webui"
@@ -509,6 +510,11 @@ func runWatchCLI(vaultDir string, args []string) {
 		if *desktopOnly && allowDesktop && !*dryRun {
 			qCtx, qCancel := context.WithTimeout(context.Background(), watcher.BatchPrestageTimeout)
 			_ = watcher.RefreshStagedQueries(qCtx, vaultDir, true, true, now, "desktop_piggyback")
+			_, _ = radar.SyncCalendarCache(qCtx, vaultDir, radar.CalendarSyncOptions{
+				Now:               now,
+				AllowDesktopScope: true,
+				DesktopOnly:       true,
+			})
 			qCancel()
 		}
 		if *asJSON {

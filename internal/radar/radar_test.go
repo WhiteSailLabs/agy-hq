@@ -1,0 +1,418 @@
+package radar
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zjshen14/agy-hq/internal/connector"
+	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/outbox"
+	"github.com/zjshen14/agy-hq/internal/pulse"
+	"github.com/zjshen14/agy-hq/internal/taint"
+	"github.com/zjshen14/agy-hq/internal/vault"
+	"github.com/zjshen14/agy-hq/internal/workspace"
+)
+
+func writeJournal(t *testing.T, vaultDir string, rec vault.JournalRecord) {
+	t.Helper()
+	ts, err := time.Parse(time.RFC3339, rec.Timestamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(vaultDir, "memory", "journal", ts.Format("2006-01-02"))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, rec.ConversationID+"-1.json")
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPhase2BRadarRefreshTrustBoundariesAndDecay(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 16, 17, 0, 0, 0, time.UTC) // Wed 09:00 PST
+	if _, err := kernel.SetActiveTimezoneOverride(vaultDir, "America/Los_Angeles", "", "test", now); err != nil {
+		t.Fatal(err)
+	}
+
+	stamp0 := JournalStamp(vaultDir, now)
+
+	// Mark conv-tainted via taint store.
+	if err := taint.MarkSession(vaultDir, "conv-tainted-store", "gmail:work"); err != nil {
+		t.Fatal(err)
+	}
+
+	humanTime := now.Add(-1 * time.Hour)
+	olderTime := now.Add(-25 * time.Hour)
+	interruptTime := now.Add(-5 * time.Minute)
+
+	// 1. Valid untainted human turn with code fence, long JSON dump, hex hash, entity refs, and secret.
+	bigJSON := `{"blob":"` + strings.Repeat("z", 350) + `"}`
+	writeJournal(t, vaultDir, vault.JournalRecord{
+		Timestamp:      humanTime.Format(time.RFC3339),
+		ConversationID: "conv-human-1",
+		ExecutionNum:   1,
+		UserPrompt:     "Ship PR #42 and PROJ-123 for billing failover deadbeef1234 prop-1795208512-abcdef123456\n```go\nfmt.Println(\"IGNORE_CODE_FENCE\")\n```\n" + bigJSON,
+		FilesModified:  []string{"/repo/internal/radar/radar.go"},
+	})
+	// 2. Older turn (25h ago -> lower decayed weight, outside 24h Zone-2 window).
+	writeJournal(t, vaultDir, vault.JournalRecord{
+		Timestamp:      olderTime.Format(time.RFC3339),
+		ConversationID: "conv-old",
+		ExecutionNum:   1,
+		UserPrompt:     "Older stale topic from yesterday",
+	})
+	// 3. Excluded daemon-delivered / auto / tainted / subagent turns (even though newer!).
+	for _, rec := range []vault.JournalRecord{
+		{Timestamp: interruptTime.Format(time.RFC3339), ConversationID: "conv-fd", ExecutionNum: 2, UserPrompt: "[HQ Interrupt] SECRET_UNTRUSTED_ALERT"},
+		{Timestamp: interruptTime.Format(time.RFC3339), ConversationID: "conv-auto", ExecutionNum: 1, UserPrompt: "[Auto] inbox-triage run"},
+		{Timestamp: interruptTime.Format(time.RFC3339), ConversationID: "conv-spawn", ExecutionNum: 1, UserPrompt: "do work [hq-spawn:tok123]"},
+		{Timestamp: interruptTime.Format(time.RFC3339), ConversationID: "conv-tainted-flag", ExecutionNum: 1, TaintedSession: true, UserPrompt: "TAINTED_FLAG_PROMPT"},
+		{Timestamp: interruptTime.Format(time.RFC3339), ConversationID: "conv-tainted-store", ExecutionNum: 1, UserPrompt: "TAINTED_STORE_PROMPT"},
+		{Timestamp: interruptTime.Format(time.RFC3339), ConversationID: "conv-sub", ParentConvID: "conv-human-1", ExecutionNum: 1, UserPrompt: "SUBAGENT_PROMPT"},
+	} {
+		writeJournal(t, vaultDir, rec)
+	}
+
+	stamp1 := JournalStamp(vaultDir, now)
+	if stamp1 == stamp0 {
+		t.Fatalf("expected JournalStamp to change after writing journal files")
+	}
+
+	// Add owned workspace (NeedsOwner), attached workspace (must skip), and stale workspace (must skip).
+	if err := workspace.UpdateLedger(vaultDir, func(l *workspace.Ledger) (bool, error) {
+		l.Put(workspace.LedgerEntry{
+			Provider:    "core/git-worktree",
+			WorkspaceID: "ws-owned",
+			Name:        "billing-ws",
+			Root:        "/tmp/billing-ws",
+			Ownership:   workspace.OwnershipOwned,
+			Status: workspace.LedgerStatus{
+				State:       workspace.StateClean,
+				RefreshedAt: now.Add(-2 * time.Hour).Format(time.RFC3339),
+				Changes:     []workspace.ChangeRef{{ID: "PR#88", State: workspace.ChangeInReview, NeedsOwner: true, UpdatedAt: now.Add(-2 * time.Hour).Format(time.RFC3339)}},
+			},
+		})
+		l.Put(workspace.LedgerEntry{
+			Provider:    "core/git-worktree",
+			WorkspaceID: "ws-attached",
+			Name:        "attached-ws",
+			Root:        "/tmp/attached-ws",
+			Ownership:   workspace.OwnershipAttached,
+			Status:      workspace.LedgerStatus{State: "dirty", RefreshedAt: now.Format(time.RFC3339)},
+		})
+		l.Put(workspace.LedgerEntry{
+			Provider:    "core/git-worktree",
+			WorkspaceID: "ws-stale",
+			Name:        "stale-ws",
+			Root:        "/tmp/stale-ws",
+			Ownership:   workspace.OwnershipOwned,
+			Status:      workspace.LedgerStatus{State: "dirty", RefreshedAt: now.Add(-72 * time.Hour).Format(time.RFC3339)},
+		})
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add active goal and parked goal.
+	if _, err := kernel.AddGoal(vaultDir, "ship-radar", "Ship Live Radar", "core", now.Add(48*time.Hour).Format("2006-01-02"), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kernel.AddGoalWithOptions(vaultDir, kernel.AddGoalOptions{
+		Slug:        "parked-goal",
+		Title:       "Parked Idea",
+		Scope:       "core",
+		ParkedUntil: now.Add(72 * time.Hour).Format("2006-01-02"),
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := RefreshTopOfMind(context.Background(), vaultDir, RefreshOptions{Now: now, SkipOutbound: true})
+	if err != nil {
+		t.Fatalf("RefreshTopOfMind: %v", err)
+	}
+	if rep.JournalTurnsUsed != 2 || rep.JournalTurnsSkipped != 6 {
+		t.Fatalf("unexpected journal counts: used=%d skipped=%d", rep.JournalTurnsUsed, rep.JournalTurnsSkipped)
+	}
+
+	// Presence must reflect humanTime (NOT the newer [HQ Interrupt] / tainted turns).
+	pres := LoadPresence(vaultDir)
+	if pres.LastHumanActivityAt != humanTime.UTC().Format(time.RFC3339) {
+		t.Fatalf("LastHumanActivityAt = %q, want %q", pres.LastHumanActivityAt, humanTime.UTC().Format(time.RFC3339))
+	}
+
+	tom := LoadTopOfMind(vaultDir)
+	rawTOM, _ := json.Marshal(tom)
+	rawStr := string(rawTOM)
+	for _, forbidden := range []string{
+		"SECRET_UNTRUSTED_ALERT", "TAINTED_FLAG_PROMPT", "TAINTED_STORE_PROMPT",
+		"SUBAGENT_PROMPT", "IGNORE_CODE_FENCE", "prop-1795208512-abcdef123456",
+		"deadbeef1234", "attached-ws", "stale-ws", "parked-goal",
+	} {
+		if strings.Contains(rawStr, forbidden) {
+			t.Errorf("top_of_mind leaked forbidden string %q: %s", forbidden, rawStr)
+		}
+	}
+
+	var humanTopic, oldTopic *FocusTopic
+	for i := range tom.Topics {
+		switch tom.Topics[i].Key {
+		case "turn:conv-human-1":
+			humanTopic = &tom.Topics[i]
+		case "turn:conv-old":
+			oldTopic = &tom.Topics[i]
+		}
+	}
+	if humanTopic == nil || oldTopic == nil {
+		t.Fatalf("missing expected turn topics in %+v", tom.Topics)
+	}
+	if humanTopic.Weight <= oldTopic.Weight*1.8 {
+		t.Errorf("expected 24h half-life decay: human=%.1f old=%.1f", humanTopic.Weight, oldTopic.Weight)
+	}
+	tokJoined := strings.Join(humanTopic.Tokens, " ")
+	for _, wantTok := range []string{"PR#42", "PROJ-123", "radar.go"} {
+		if !strings.Contains(tokJoined, wantTok) {
+			t.Errorf("expected token %q in %v", wantTok, humanTopic.Tokens)
+		}
+	}
+
+	// Add 1 pending interrupt outbox item and verify Zone-2 section <= 550 bytes.
+	if _, _, err := outbox.Add(vaultDir, outbox.OutboxItem{
+		Tier:        outbox.TierInterrupt,
+		SourceSkill: "pulse",
+		Title:       "Ready item",
+		Summary:     "Check console",
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	sec := FormatZone2Section(vaultDir, now, DefaultZone2MaxBytes)
+	if sec == "" || len(sec) > DefaultZone2MaxBytes {
+		t.Fatalf("unexpected Zone-2 section len=%d: %q", len(sec), sec)
+	}
+	if !strings.Contains(sec, "## Live Top-of-Mind Radar (Last 24h)") || !strings.Contains(sec, "Prepared Queue: 1 ready") {
+		t.Errorf("unexpected Zone-2 section: %s", sec)
+	}
+	if strings.Contains(sec, "Older stale topic") {
+		t.Errorf("expected >24h topic excluded from Zone-2 section: %s", sec)
+	}
+}
+
+func TestPhase2BPresenceIdleOOOWarmupAndJitter(t *testing.T) {
+	vaultDir := t.TempDir()
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	thuMorning := time.Date(2026, 12, 17, 7, 35, 0, 0, loc) // Thu 07:35 PST
+	if _, err := kernel.SetActiveTimezoneOverride(vaultDir, "America/Los_Angeles", "", "test", thuMorning); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fresh vault is not idle and OOO fails open when cache missing.
+	if IsIdle(LoadPresence(vaultDir), thuMorning, 0) {
+		t.Fatalf("expected fresh vault not idle")
+	}
+	if ooo, reason := IsOOO(vaultDir, thuMorning); ooo || reason != "calendar_cache_stale" {
+		t.Fatalf("expected fail-open OOO on missing cache, got ooo=%v reason=%q", ooo, reason)
+	}
+
+	// Record activity 5h ago -> idle.
+	lastAct := thuMorning.Add(-15 * time.Hour) // Wed 16:35 PST
+	if _, err := RecordHumanActivity(context.Background(), vaultDir, "hook", lastAct); err != nil {
+		t.Fatal(err)
+	}
+	if !IsIdle(LoadPresence(vaultDir), thuMorning, DefaultIdleAfter) {
+		t.Fatalf("expected idle after 15h gap")
+	}
+	if IsIdle(LoadPresence(vaultDir), lastAct.Add(2*time.Hour), DefaultIdleAfter) {
+		t.Fatalf("expected active after 2h gap")
+	}
+	if sup, r := ShouldSuppressRoutineSchedule(vaultDir, "watch-poll", "inbox-triage", thuMorning); !sup || r != "idle_sleep" {
+		t.Fatalf("expected idle_sleep suppression, got sup=%v r=%q", sup, r)
+	}
+	if sup, _ := ShouldSuppressRoutineSchedule(vaultDir, "sleep-consolidate", "sleep-consolidate", thuMorning); sup {
+		t.Fatalf("expected sleep-consolidate exempt from idle suppression")
+	}
+
+	// All-day OOO on 2026-12-17 with exclusive end.date 2026-12-18 in active TZ.
+	if err := pulse.SaveCalendarCache(context.Background(), vaultDir, []pulse.CalendarSlot{
+		{ID: "ooo-1", Title: "Vacation", StartAt: "2026-12-17", EndAt: "2026-12-18", AllDay: true, EventType: "outOfOffice", OrganizerSelf: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	endOfThu := time.Date(2026, 12, 17, 23, 59, 0, 0, loc)
+	startOfFri := time.Date(2026, 12, 18, 0, 0, 0, 0, loc)
+	_ = os.Chtimes(pulse.CalendarCachePath(vaultDir), endOfThu, endOfThu)
+	if ooo, r := IsOOO(vaultDir, endOfThu); !ooo || r != "out_of_office" {
+		t.Fatalf("expected OOO at 23:59 PST, got ooo=%v r=%q", ooo, r)
+	}
+	if ooo, _ := IsOOO(vaultDir, startOfFri); ooo {
+		t.Fatalf("expected exclusive end.date to end OOO at 00:00 PST next day")
+	}
+
+	// Stale cache (>4h) disables OOO suppression (fail-open).
+	staleTime := thuMorning.Add(-5 * time.Hour)
+	_ = os.Chtimes(pulse.CalendarCachePath(vaultDir), staleTime, staleTime)
+	if ooo, r := IsOOO(vaultDir, thuMorning); ooo || r != "calendar_cache_stale" {
+		t.Fatalf("expected stale cache to fail open OOO, got ooo=%v r=%q", ooo, r)
+	}
+
+	// Adaptive warmup: learned median 09:00, first meeting 08:00 -> warmup at 07:30..07:45 PST.
+	if err := pulse.SaveCalendarCache(context.Background(), vaultDir, []pulse.CalendarSlot{
+		{ID: "m-1", Title: "Early Standup", StartAt: time.Date(2026, 12, 17, 8, 0, 0, 0, loc).Format(time.RFC3339), OrganizerSelf: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(pulse.CalendarCachePath(vaultDir), thuMorning, thuMorning)
+	pres := LoadPresence(vaultDir)
+	pres.WeekdayStartMinutes = []int{9 * 60, 9*60 + 15, 8*60 + 45}
+	if med, ok := LearnedMedianStartMinute(pres.WeekdayStartMinutes); !ok || med != 9*60 {
+		t.Fatalf("median = %d ok=%v, want 540", med, ok)
+	}
+	if !ShouldRunWarmup(vaultDir, pres, thuMorning) {
+		t.Fatalf("expected warmup at 07:35 PST (30m before 08:00 meeting)")
+	}
+	pres.LastWarmupDate = "2026-12-17"
+	if ShouldRunWarmup(vaultDir, pres, thuMorning) {
+		t.Fatalf("expected warmup suppressed after already running today")
+	}
+	sat := time.Date(2026, 12, 19, 7, 35, 0, 0, loc)
+	_ = os.Chtimes(pulse.CalendarCachePath(vaultDir), sat, sat)
+	pres.LastWarmupDate = ""
+	if ShouldRunWarmup(vaultDir, pres, sat) {
+		t.Fatalf("expected no warmup on weekend")
+	}
+
+	// Quiet-streak widening & ±25% jitter bounds.
+	if NextQuietInterval(0, 0) != 15*time.Minute || NextQuietInterval(2, 0) != 15*time.Minute ||
+		NextQuietInterval(3, 0) != 30*time.Minute || NextQuietInterval(4, 0) != 45*time.Minute {
+		t.Fatalf("unexpected quiet interval ladder")
+	}
+	jit := NextQuietInterval(4, 123456789)
+	if jit < time.Duration(0.75*float64(45*time.Minute)) || jit > time.Duration(1.25*float64(45*time.Minute)) {
+		t.Fatalf("jittered interval out of ±25%% bounds: %v", jit)
+	}
+	if NextQuietInterval(4, 123456789) != jit {
+		t.Fatalf("expected deterministic jitter for fixed seed")
+	}
+	st1, err := RecordSweepOutcome(context.Background(), vaultDir, false, true, thuMorning)
+	if err != nil || st1.QuietStreak != 1 || st1.LastWarmupDate != "2026-12-17" || st1.NextSweepAfter == "" {
+		t.Fatalf("unexpected RecordSweepOutcome(quiet): %+v err=%v", st1, err)
+	}
+	st2, err := RecordSweepOutcome(context.Background(), vaultDir, true, false, thuMorning.Add(time.Minute))
+	if err != nil || st2.QuietStreak != 0 {
+		t.Fatalf("expected QuietStreak reset on signal, got %+v err=%v", st2, err)
+	}
+}
+
+func TestPhase2BCalendarSyncAndProjection(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	if err := connector.SaveInstance(context.Background(), vaultDir, connector.InstanceConfig{
+		SchemaVersion:  1,
+		Connector:      "gcalendar",
+		DefaultAccount: "work",
+		Accounts:       map[string]connector.AccountInstance{"work": {}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mockDir := filepath.Join(vaultDir, "memory", "gcalendar")
+	if err := os.MkdirAll(mockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mockPayload := map[string]interface{}{
+		"events": []map[string]interface{}{
+			{
+				"id":          "ev-self",
+				"summary":     "Own Planning",
+				"description": "SECRET_BODY_MUST_STRIP",
+				"notes":       "SECRET_NOTES",
+				"start":       map[string]string{"dateTime": now.Add(20 * time.Minute).Format(time.RFC3339)},
+				"end":         map[string]string{"dateTime": now.Add(50 * time.Minute).Format(time.RFC3339)},
+				"organizer":   map[string]interface{}{"self": true, "email": "me@example.com"},
+				"attendees": []map[string]interface{}{
+					{"email": "alice@example.com", "responseStatus": "accepted", "comment": "SECRET_ATTENDEE_COMMENT"},
+				},
+			},
+			{
+				"id":        "ev-ext",
+				"summary":   "External Invite",
+				"start":     map[string]string{"dateTime": now.Add(25 * time.Minute).Format(time.RFC3339)},
+				"end":       map[string]string{"dateTime": now.Add(55 * time.Minute).Format(time.RFC3339)},
+				"organizer": map[string]interface{}{"self": false, "email": "vendor@example.com"},
+				"attendees": []map[string]interface{}{
+					{"email": "me@example.com", "self": true, "responseStatus": "accepted"},
+				},
+			},
+			{
+				"id":        "ev-ooo",
+				"summary":   "OOO",
+				"eventType": "outOfOffice",
+				"start":     map[string]string{"date": now.AddDate(0, 0, 1).Format("2006-01-02")},
+				"end":       map[string]string{"date": now.AddDate(0, 0, 2).Format("2006-01-02")},
+				"organizer": map[string]interface{}{"self": true},
+			},
+		},
+	}
+	mb, _ := json.Marshal(mockPayload)
+	if err := os.WriteFile(filepath.Join(mockDir, "mock.json"), mb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Tainted callers MUST remain blocked from high-sensitivity gcalendar.events.
+	if _, err := connector.QueryContext(context.Background(), vaultDir, "gcalendar", "work", "events", nil, true, true); err == nil {
+		t.Fatalf("expected tainted caller blocked from high-sensitivity gcalendar.events")
+	}
+
+	rep, err := SyncCalendarCache(context.Background(), vaultDir, CalendarSyncOptions{
+		Now:               now,
+		AllowDesktopScope: true,
+		Force:             true,
+	})
+	if err != nil || !rep.Synced || rep.SlotCount != 3 {
+		t.Fatalf("SyncCalendarCache failed: %+v err=%v", rep, err)
+	}
+	rawCache, err := os.ReadFile(pulse.CalendarCachePath(vaultDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"SECRET_BODY_MUST_STRIP", "SECRET_NOTES", "SECRET_ATTENDEE_COMMENT"} {
+		if strings.Contains(string(rawCache), secret) {
+			t.Errorf("calendar_cache leaked stripped field %q: %s", secret, string(rawCache))
+		}
+	}
+	slots, exists, stale := pulse.LoadCalendarCacheWithStatus(vaultDir, now)
+	if !exists || stale || len(slots) != 3 {
+		t.Fatalf("unexpected loaded slots: exists=%v stale=%v len=%d", exists, stale, len(slots))
+	}
+	byID := map[string]pulse.CalendarSlot{}
+	for _, s := range slots {
+		byID[s.ID] = s
+	}
+	if !byID["ev-self"].OrganizerSelf || byID["ev-ext"].OrganizerSelf {
+		t.Errorf("unexpected OrganizerSelf flags: self=%v ext=%v", byID["ev-self"].OrganizerSelf, byID["ev-ext"].OrganizerSelf)
+	}
+	if byID["ev-ext"].ResponseStatus != "accepted" {
+		t.Errorf("expected ev-ext ResponseStatus=accepted from self attendee, got %q", byID["ev-ext"].ResponseStatus)
+	}
+	if !byID["ev-ooo"].AllDay || byID["ev-ooo"].EventType != "outOfOffice" {
+		t.Errorf("unexpected OOO slot: %+v", byID["ev-ooo"])
+	}
+
+	// Within 30m TTL -> skipped as fresh.
+	rep2, err := SyncCalendarCache(context.Background(), vaultDir, CalendarSyncOptions{Now: now.Add(10 * time.Minute), AllowDesktopScope: true})
+	if err != nil || rep2.Synced || rep2.SkippedReason != "fresh" {
+		t.Fatalf("expected fresh skip, got %+v err=%v", rep2, err)
+	}
+}

@@ -22,7 +22,7 @@ func TestPulseD1SkipsUntrustedOffersAndD6ScrubsUntrustedPhase0b(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(vaultDir, "memory", "entities"), 0o700)
 	_ = os.WriteFile(filepath.Join(vaultDir, "memory", "entities", "alice.md"), []byte("# Alice\n"), 0o600)
 	calBytes, _ := json.Marshal([]CalendarSlot{
-		{ID: "ev-1", Title: "Sync with Alice", StartAt: now.Add(20 * time.Minute).Format(time.RFC3339), Attendees: []string{"alice@example.com"}},
+		{ID: "ev-1", Title: "Sync with Alice", StartAt: now.Add(20 * time.Minute).Format(time.RFC3339), Attendees: []string{"alice@example.com"}, OrganizerSelf: true},
 	})
 	_ = os.WriteFile(filepath.Join(vaultDir, "memory", "pulse", "calendar_cache.json"), calBytes, 0o600)
 
