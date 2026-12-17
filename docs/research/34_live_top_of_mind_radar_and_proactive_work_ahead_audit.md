@@ -1,6 +1,6 @@
-# 33 — Forensic Audit: Why `agy-hq` Feels Reactive During the Day — Intraday Top-of-Mind Blind Spots, Extensible Channel Gaps & Passive Notification Dead-Ends
+# 34 — Forensic Audit: Why `agy-hq` Feels Reactive During the Day — Intraday Top-of-Mind Blind Spots, Extensible Channel Gaps & Passive Notification Dead-Ends
 
-> **Status:** Complete — Rev 13 (Phase 1 Research & Multi-Round Live-Binary Audit — Feeds [RFC-0037](../design/0037-live-radar-extensible-signals-and-work-ahead.md); renumbered from 32 to 33 on rebase onto `56dd092`)
+> **Status:** Complete — Rev 13 (Phase 1 Research & Multi-Round Live-Binary Audit — Feeds [RFC-0038](../design/0038-live-radar-extensible-signals-and-work-ahead.md); renumbered to 34 on rebase onto `85141d2`)
 > **Date:** 2026-12-16
 > **Scope:** Source-level and live-binary audit of `agy-hq` at `f4baa81` (rebased onto `56dd092`, `v0.4.1-dev`, Vault schema `v14`) across `internal/{pulse,watcher,connector,offer,outbox,approvals,authz,events,hooks,vault,rsi,obs,redact,kernel,taint,brief,channels,doctor,hostpaths,plugin,extension,webui,ci}`, `cmd/hq/`, `templates/connectors/`, and `.agents/plugins/agy-hq/`.
 > **Privacy Note:** Purely open-source architectural audit against tracked engine code. Zero personal data, user identifiers, message content, or proprietary/internal tool details are included.
@@ -14,7 +14,7 @@
 Yet in daily use — both on **home/personal** workstations and with **work/enterprise** extension packs — it still feels **reactive**. Source audit and 9 rounds of adversarial live-binary probing isolate:
 - **Six root causes** explaining the intraday reactivity gap (§2),
 - **Ten pre-existing Ring-0 security bugs** on `origin/main` (`f4baa81`, rebased on `56dd092`) that must be fixed in standalone prerequisite PRs (**Phase 0a/0b/0c**) before expanding proactive automation (§3), and
-- **Eight engineering constraints** dictating RFC-0037's final architecture (§4), including why dropping an intermediate `ActiveTask.TaintedOrigin` semi-trusted tier preserves security simplicity.
+- **Eight engineering constraints** dictating RFC-0038's final architecture (§4), including why dropping an intermediate `ActiveTask.TaintedOrigin` semi-trusted tier preserves security simplicity.
 
 ---
 
@@ -33,7 +33,7 @@ Yet in daily use — both on **home/personal** workstations and with **work/ente
 
 ## 3. Pre-Existing Ring-0 Security Findings on `origin/main` (`f4baa81` / `56dd092`)
 
-Live-binary and static probing surfaced ten pre-existing security defects tracked in [RFC-0037 §3](../design/0037-live-radar-extensible-signals-and-work-ahead.md) (`S-1`–`S-10`), split into three standalone prerequisite PRs (**Phase 0a:** `S-1`–`S-6`; **Phase 0b:** `S-7`–`S-9`; **Phase 0c:** `S-10`):
+Live-binary and static probing surfaced ten pre-existing security defects tracked in [RFC-0038 §3](../design/0038-live-radar-extensible-signals-and-work-ahead.md) (`S-1`–`S-10`), split into three standalone prerequisite PRs (**Phase 0a:** `S-1`–`S-6`; **Phase 0b:** `S-7`–`S-9`; **Phase 0c:** `S-10`):
 
 1. **Zero-cap `hq outbox act` self-approval (`S-1`, Phase 0a):** `cmd/hq/proactive_cli.go:198-219` runs no caller checks and `internal/pulse/act.go:50-73` calls raw `approvals.ApproveProposal` directly, bypassing `approvals.ApproveFromCLI` (`--cap`) even under `HQ_FORCE_CAP_CHECK=1`. Fixed by refusing `approve_proposal` from `hq outbox act` CLI outright (no `--cap` flag) and routing Console HTTP through `DecisionSourceDaemonHTTP` + `approvals.ApproveFromTrustedDaemon`.
 2. **Dual `--cmd` + `-- <argv>` smuggling & preview spoofing (`S-2`):** `cmd/hq/messaging_cli.go:48-58,108-123` accepts both `--cmd` and `-- <argv>` (surfaces render `Command`, execution runs `CommandArgv`), keeps `--cmd` with `--draft`, allows spoofed reserved `--type` hiding commands in `propose_guards.go:478-542`, and `enrichPendingDraftPayload` (`webui.go:639-671`) scrapes `--draft` from `p.Command`.
@@ -48,7 +48,7 @@ Live-binary and static probing surfaced ten pre-existing security defects tracke
 
 ---
 
-## 4. Eight Key Engineering Constraints Handed Off to RFC-0037
+## 4. Eight Key Engineering Constraints Handed Off to RFC-0038
 
 1. **Unify on `internal/outbox/` (no second work-ahead store):** Reuse `RankOutbox = 60`, `Decisions`, `Corroboration`, `channels/`, and `rsi/`; store escape-by-default Markdown-subset briefs off-row at `memory/outbox/briefs/<id>.{md,html}` (`14d` TTL on closed items, max `200` files) and track `Revision` + Ring-0-stamped `ProposalSHA` (`409 Conflict` on mismatch).
 2. **Keep the authz model strictly binary (drop `ActiveTask.TaintedOrigin`):** Multi-round adversarial probing showed that adding a third semi-trusted interactive tier creates endless allowlist/denylist friction across CLI, Vault, and UI surfaces. Tainted briefs render inside `<iframe sandbox="">` (`null` origin, strict meta CSP, plain non-clickable URLs; clickable `https://` `Evidence` links in outer trusted Console card) with SHA-bound 1-tap `0`-token `Approve & Execute` and an opaque-`itemID`-only `Open Thread` (`hq watch read --outbox-id=<id>`) engaging `ProfileQuarantinedReader` upon read.
