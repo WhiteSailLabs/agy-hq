@@ -60,6 +60,7 @@ type EvalReport struct {
 	MutationDeltas []MutationEvalDelta `json:"mutationDeltas,omitempty"`
 	Regressions    []string            `json:"regressions,omitempty"`
 	Advisories     int                 `json:"advisories"`
+	Outcomes       OutcomeGradeSummary `json:"outcomes"`
 }
 
 // IsHeldOutConversation deterministically assigns 50% of conversations to the Held-Out split
@@ -266,6 +267,7 @@ func Evaluate(vaultDir string, since time.Duration) (*EvalReport, error) {
 		MutationDeltas: deltas,
 		Regressions:    regressions,
 		Advisories:     len(ListAdvisories(vaultDir)),
+		Outcomes:       SummarizeGradedOutcomes(vaultDir, since, now),
 	}, nil
 }
 

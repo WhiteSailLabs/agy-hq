@@ -347,6 +347,8 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 						_ = outbox.PruneBriefFiles(vaultDir, obItems, now)
 					}
 					_ = kernel.PruneInternalGateMarkers(vaultDir, time.Hour, now)
+					_, _ = kernel.SweepAutoWorkerWrapUps(vaultDir, now, *dryRun, nil)
+					_, _ = kernel.SweepOrphanAutoCascades(vaultDir, kernel.DefaultOrphanAutoCascadeAge, now, *dryRun)
 					_ = metrics.PruneOldFiles(vaultDir, metrics.DefaultRetentionDays, now)
 					_ = webui.SyncMarkdownConsole(vaultDir)
 					sp.End(nil)

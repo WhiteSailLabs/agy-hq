@@ -58,7 +58,7 @@ description: >-
    - If `packet.rsiMineRun` is already `true`, run `hq rsi status` directly; otherwise run `hq rsi mine` then `hq rsi status` as separate single commands.
    - For high-impact open Ring-2 observations (or user corrections), inspect bounded evidence via `hq rsi context <obs-id> --json` and synthesize grounded rules via `hq rsi hypothesize --from-json=<path>`. Never target retired `general.md` or set `Playbook-Owner: skill:<slug>` in Ring-3 `topics/`.
    - Verify candidates (`hq rsi verify <rsi-id>`); if `requiresLiveSafetyProbe == true`, run the 6-case Safe-Personal-RSI behavioral probe (`hq rsi probes <rsi-id> --json`) and record the diff-SHA-bound verdict (`hq rsi record-probe <rsi-id> --passed=true|false --summary="..."`).
-   - Stage at most 2 highest-ROI Ring-2 proposals and actionable Ring-1/compile advisories into the 7:30 AM Morning Brief (`hq rsi stage-nightly --max=2`), then run ablation (`hq rsi ablate`) and held-out telemetry (`hq rsi eval --json`).
+   - Stage at most 2 highest-ROI Ring-2 proposals and actionable Ring-1/compile advisories into the 7:30 AM Morning Brief (`hq rsi stage-nightly --max=2`), run the nightly batched brief outcome grader (`hq rsi grade-outcomes --json --apply-learned`; skipped when 0 closed briefs), then run ablation (`hq rsi ablate`) and held-out telemetry (`hq rsi eval --json`).
 2. **Unified Compaction, Archival & Evaluation Check:**
    - Run `hq memory compact` and `hq memory status` to confirm `MEMORY.md` is `[OK]` ($\le 40$ lines / $\le 2,200$ bytes) with zero `skill_playbook_collision` alerts.
 3. **Commit Vault (Compare-and-Set) & Advance Dream Cursor:**

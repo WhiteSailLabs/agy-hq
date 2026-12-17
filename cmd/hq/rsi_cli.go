@@ -1,16 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/proactive"
 	"github.com/zjshen14/agy-hq/internal/rsi"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/webui"
@@ -339,12 +342,60 @@ func runRSICLI(rootDir, vaultDir string, args []string) {
 		fmt.Printf("  Funnel:          obs=%d (%d open) · draft=%d · verified=%d · proposed=%d · canary=%d · promoted=%d · rejected=%d · reverted=%d\n",
 			rep.Funnel.ObservationsTotal, rep.Funnel.ObservationsOpen, rep.Funnel.HypothesesDraft, rep.Funnel.HypothesesVerified,
 			rep.Funnel.HypothesesProposed, rep.Funnel.CanariesActive, rep.Funnel.PromotedCount, rep.Funnel.RejectedCount, rep.Funnel.RevertedCount)
+		fmt.Printf("  Outcomes:        graded=%d · artifacts=%d (approved=%d, rejected=%d, expired=%d, superseded=%d)\n",
+			rep.Outcomes.GradedCount, rep.Outcomes.Artifacts.Total, rep.Outcomes.Artifacts.ApprovedAndExecuted,
+			rep.Outcomes.Artifacts.Rejected, rep.Outcomes.Artifacts.ExpiredUnused, rep.Outcomes.Artifacts.Superseded)
 		if len(rep.Regressions) > 0 {
 			fmt.Println("  GUARD Regressions:")
 			for _, reg := range rep.Regressions {
 				fmt.Printf("    ! %s\n", reg)
 			}
 		}
+
+	case "grade-outcomes":
+		requireAutoDreamHolder(vaultDir, "rsi grade-outcomes")
+		fs := flag.NewFlagSet("rsi grade-outcomes", flag.ExitOnError)
+		maxItems := fs.Int("max", rsi.DefaultMaxGradedBriefsPerNight, "Maximum closed prepared briefs to grade in one batch")
+		noLLM := fs.Bool("no-llm", false, "Skip the batched zero-tool LS grader call and use deterministic artifact/status grading only")
+		applyLearned := fs.Bool("apply-learned", false, "Append suggested tighten-only rules to memory/rules/learned.md (sleep-consolidate only)")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(args)
+
+		now := time.Now().UTC()
+		if *applyLearned {
+			callerConv, isTainted, _, _ := callerTrustState(vaultDir)
+			if isTainted || callerConv == "" || !kernel.IsSleepConsolidateAutoAttempt(vaultDir, callerConv) {
+				fmt.Fprintln(os.Stderr, "hq rsi grade-outcomes --apply-learned blocked (PR-4): only untainted `sleep-consolidate` may update memory/rules/learned.md")
+				os.Exit(1)
+			}
+		}
+		var gateFn rsi.GatePromptFunc
+		if !*noLLM && kernel.HasReachableLSSession(vaultDir) {
+			pCfg := proactive.LoadConfig(vaultDir)
+			gateFn = func(ctx context.Context, prompt string) (string, error) {
+				return kernel.RunHiddenGatePrompt(ctx, vaultDir, prompt, pCfg.MaxDailyGateCalls, now)
+			}
+		}
+		rep, err := rsi.GradeClosedBriefs(context.Background(), vaultDir, rsi.GradeOptions{
+			MaxItems:          *maxItems,
+			GateFn:            gateFn,
+			ApplyLearnedRules: *applyLearned,
+		}, now)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq rsi grade-outcomes failed: %v\n", err)
+			os.Exit(1)
+		}
+		if *asJSON {
+			printJSON(rep)
+			return
+		}
+		if rep.Skipped {
+			fmt.Println("RSI Outcome Grader: skipped (0 ungraded closed briefs)")
+			return
+		}
+		fmt.Printf("RSI Outcome Grader: graded=%d (usedLLM=%v, appliedLearned=%v) · artifacts=%d (approved=%d, rejected=%d, expired=%d, superseded=%d)\n",
+			rep.GradedCount, rep.UsedLLM, rep.AppliedLearnedRule, rep.Artifacts.Total,
+			rep.Artifacts.ApprovedAndExecuted, rep.Artifacts.Rejected, rep.Artifacts.ExpiredUnused, rep.Artifacts.Superseded)
 
 	case "ablate":
 		requireAutoDreamHolder(vaultDir, "rsi ablate")
