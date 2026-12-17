@@ -1,0 +1,62 @@
+name: macOS Unit (-race) & CUJ E2E
+
+# Run macOS arm64 tests in a dedicated workflow so GitHub-hosted runner
+# capacity timeouts do not turn the primary Linux + cross-build CI gate
+# (or README badge) red or queue redundantly on every hq/** push.
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "docs/**"
+      - "assets/**"
+      - "README.md"
+      - "AGENTS.md"
+      - "templates/**/*.md"
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - "docs/**"
+      - "assets/**"
+      - "README.md"
+      - "AGENTS.md"
+      - "templates/**/*.md"
+  schedule:
+    # Daily off-peak run (09:00 UTC / 01:00 PST).
+    - cron: "0 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-macos:
+    name: Unit (-race) & CUJ E2E (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go toolchain
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Configure synthetic git identity for test worktrees
+        run: |
+          git config --global user.email "test@agy-hq.local"
+          git config --global user.name "agy-hq CI"
+
+      - name: Run unit & concurrency tests with race detector
+        run: |
+          go test -race -count=1 ./cmd/... $(go list ./internal/... | grep -v '/internal/e2e$')
+
+      - name: Run Critical User Journeys (CUJ) E2E Acceptance Suite
+        run: go test -v -count=1 ./internal/e2e -run "^TestCUJ"

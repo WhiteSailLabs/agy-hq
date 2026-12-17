@@ -26,7 +26,7 @@ jobs:
       code_changed: ${{ steps.changes.outputs.code_changed }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 2
 
@@ -48,7 +48,7 @@ jobs:
           fi
 
       - name: Set up Go toolchain
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: false
@@ -77,21 +77,17 @@ jobs:
         run: ./bin/hq ci check-harness
 
   test:
-    name: Unit (-race) & CUJ E2E (${{ matrix.os }})
+    name: Unit (-race) & CUJ E2E (ubuntu-latest)
     needs: guard
     if: needs.guard.outputs.code_changed == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go toolchain
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: false
@@ -105,7 +101,7 @@ jobs:
         run: |
           go test -race -count=1 ./cmd/... $(go list ./internal/... | grep -v '/internal/e2e$')
 
-      - name: Run Critical User Journeys (CUJ 1-47) E2E Acceptance Suite
+      - name: Run Critical User Journeys (CUJ) E2E Acceptance Suite
         run: go test -v -count=1 ./internal/e2e -run "^TestCUJ"
 
   cross-build:
@@ -116,10 +112,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go toolchain
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: false
