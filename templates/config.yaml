@@ -90,7 +90,7 @@ spaces:
 
 console:
   listen_addr: "127.0.0.1:4242"
-  # allowed_hosts: [] # Additional exact Host/Origin entries permitted by the cookieless sidecar proxy
+  # allowed_hosts: [] # Additional Host/Origin entries (exact or *.domain.tld) permitted by the cookieless sidecar proxy
 
 # Optional voice-call bridge settings (RFC-0034 v1.1):
 # voice:

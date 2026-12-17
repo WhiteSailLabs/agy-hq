@@ -272,7 +272,38 @@ func isSidecarLoopbackHost(host string) bool {
 	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
-func isAllowedSidecarHost(hostPort string, allowed map[string]bool) bool {
+type sidecarHostAllowlist struct {
+	exact    map[string]bool
+	suffixes []string // leading-dot lowercase suffixes with >= 2 labels (e.g. ".proxy.example.net")
+}
+
+func newSidecarHostAllowlist(entries []string) sidecarHostAllowlist {
+	al := sidecarHostAllowlist{exact: make(map[string]bool, len(entries))}
+	for _, raw := range entries {
+		clean := strings.ToLower(strings.TrimSpace(raw))
+		if clean == "" || clean == "*" {
+			continue
+		}
+		if strings.HasPrefix(clean, "*.") {
+			rest := strings.TrimPrefix(clean, "*.")
+			if rest == "" || strings.ContainsAny(rest, "*:/") ||
+				strings.Count(rest, ".") < 1 ||
+				strings.HasPrefix(rest, ".") || strings.HasSuffix(rest, ".") ||
+				strings.Contains(rest, "..") {
+				continue
+			}
+			al.suffixes = append(al.suffixes, "."+rest)
+			continue
+		}
+		if strings.Contains(clean, "*") {
+			continue
+		}
+		al.exact[clean] = true
+	}
+	return al
+}
+
+func (al sidecarHostAllowlist) allows(hostPort string) bool {
 	trimmed := strings.ToLower(strings.TrimSpace(hostPort))
 	if trimmed == "" {
 		return false
@@ -286,7 +317,15 @@ func isAllowedSidecarHost(hostPort string, allowed map[string]bool) bool {
 	if isSidecarLoopbackHost(host) {
 		return true
 	}
-	return allowed[trimmed] || allowed[host]
+	if al.exact[trimmed] || al.exact[host] {
+		return true
+	}
+	for _, suf := range al.suffixes {
+		if strings.HasSuffix(host, suf) && len(host) > len(suf) {
+			return true
+		}
+	}
+	return false
 }
 
 func constTimeTokenEqual(expected, candidate string) bool {
@@ -346,13 +385,7 @@ func NewConsoleSidecarHandler(opts ConsoleSidecarOptions) (http.Handler, error) 
 		return nil, fmt.Errorf("invalid target daemon address %q: %w", targetHost, err)
 	}
 
-	allowedHosts := make(map[string]bool, len(opts.AllowedHosts))
-	for _, h := range opts.AllowedHosts {
-		clean := strings.ToLower(strings.TrimSpace(h))
-		if clean != "" {
-			allowedHosts[clean] = true
-		}
-	}
+	allowedHosts := newSidecarHostAllowlist(opts.AllowedHosts)
 
 	preload := resolvePreloadJS(opts.VaultDir)
 	rp := &httputil.ReverseProxy{
@@ -400,7 +433,7 @@ func NewConsoleSidecarHandler(opts ConsoleSidecarOptions) (http.Handler, error) 
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/preload.js", func(w http.ResponseWriter, r *http.Request) {
-		if !isAllowedSidecarHost(r.Host, allowedHosts) {
+		if !allowedHosts.allows(r.Host) {
 			http.Error(w, "forbidden: host not allowlisted", http.StatusForbidden)
 			return
 		}
@@ -416,7 +449,7 @@ func NewConsoleSidecarHandler(opts ConsoleSidecarOptions) (http.Handler, error) 
 		}
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if !isAllowedSidecarHost(r.Host, allowedHosts) {
+		if !allowedHosts.allows(r.Host) {
 			http.Error(w, "forbidden: host not allowlisted", http.StatusForbidden)
 			return
 		}
@@ -424,7 +457,7 @@ func NewConsoleSidecarHandler(opts ConsoleSidecarOptions) (http.Handler, error) 
 		originAllowlisted := false
 		if origin != "" {
 			ou, oErr := url.Parse(origin)
-			if oErr != nil || (ou.Scheme != "http" && ou.Scheme != "https") || !isAllowedSidecarHost(ou.Host, allowedHosts) {
+			if oErr != nil || (ou.Scheme != "http" && ou.Scheme != "https") || !allowedHosts.allows(ou.Host) {
 				http.Error(w, "forbidden: origin not allowlisted", http.StatusForbidden)
 				return
 			}

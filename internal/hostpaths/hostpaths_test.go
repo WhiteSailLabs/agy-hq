@@ -151,3 +151,34 @@ func TestConsoleSidecarLayoutResolution(t *testing.T) {
 		t.Fatal("expected custom socket not recognized as known default")
 	}
 }
+
+func TestIsConsoleSidecarHostEnv(t *testing.T) {
+	cases := []struct {
+		name string
+		conv string
+		traj string
+		meta string
+		want bool
+	}{
+		{"empty", "", "", "", false},
+		{"malformed_json", "", "", "{bad", false},
+		{"tool_call", "", "", `{"tool":{"conversationId":"c1"}}`, false},
+		{"other_sidecar", "", "", `{"sidecar":{"sidecarId":"other"}}`, false},
+		{"mixed_with_conv", "c1", "", `{"sidecar":{"sidecarId":"agy-hq-console"}}`, false},
+		{"mixed_with_traj", "", "t1", `{"sidecar":{"sidecarId":"agy-hq-console"}}`, false},
+		{"mixed_with_tool_field", "", "", `{"sidecar":{"sidecarId":"agy-hq-console"},"tool":{}}`, false},
+		{"mixed_with_root_conv", "", "", `{"sidecar":{"sidecarId":"agy-hq-console"},"rootConversationId":"r1"}`, false},
+		{"standalone_sidecar", "", "", `{"sidecar":{"sidecarId":"agy-hq-console","config":{"hasWebUi":true}}}`, true},
+		{"plugin_sidecar", "", "", `{"sidecar":{"sidecarId":"agy-hq/agy-hq-console"}}`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ANTIGRAVITY_CONVERSATION_ID", tc.conv)
+			t.Setenv("ANTIGRAVITY_TRAJECTORY_ID", tc.traj)
+			t.Setenv("ANTIGRAVITY_SOURCE_METADATA", tc.meta)
+			if got := IsConsoleSidecarHostEnv(); got != tc.want {
+				t.Fatalf("IsConsoleSidecarHostEnv() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

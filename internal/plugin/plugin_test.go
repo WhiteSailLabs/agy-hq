@@ -319,3 +319,37 @@ func TestInstallWithConsoleSidecarInProjectMode(t *testing.T) {
 		t.Fatalf("expected ConsoleSidecarInstalled=true and LegacySidecarFound=false, got %+v", st)
 	}
 }
+
+func TestConsoleAllowedHostsManifestSyncAndDigest(t *testing.T) {
+	vaultDir := t.TempDir()
+	cfgText := "console:\n  listen_addr: \"127.0.0.1:4242\"\n  allowed_hosts: [\"console.example.com\", \"*.proxy.example.net\", \"bad host\"]\n"
+	if err := os.WriteFile(filepath.Join(vaultDir, "config.yaml"), []byte(cfgText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hosts := readVaultConsoleAllowedHosts(vaultDir)
+	if strings.Join(hosts, ",") != "console.example.com,*.proxy.example.net" {
+		t.Fatalf("unexpected hosts: %v", hosts)
+	}
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	for _, d := range []string{srcDir, dstDir} {
+		_ = os.MkdirAll(filepath.Join(d, "sidecars", "agy-hq-console"), 0o755)
+		_ = os.WriteFile(filepath.Join(d, "sidecars", "agy-hq-console", "sidecar.json"), []byte("{\n  \"command\": \"sh\",\n  \"has_web_ui\": true\n}\n"), 0o644)
+	}
+	dstManifest := filepath.Join(dstDir, "sidecars", "agy-hq-console", "sidecar.json")
+	if err := applyConsoleAllowedHostsManifest(dstManifest, hosts); err != nil {
+		t.Fatalf("applyConsoleAllowedHostsManifest: %v", err)
+	}
+	raw, err := os.ReadFile(dstManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"HQ_CONSOLE_ALLOWED_HOSTS": "console.example.com,*.proxy.example.net"`) {
+		t.Fatalf("expected HQ_CONSOLE_ALLOWED_HOSTS in manifest, got:\n%s", string(raw))
+	}
+	d1, _, err1 := ComputeBundleDigest(srcDir)
+	d2, _, err2 := ComputeBundleDigest(dstDir)
+	if err1 != nil || err2 != nil || d1 != d2 {
+		t.Fatalf("expected bundle digests equal after injecting HQ_CONSOLE_ALLOWED_HOSTS: d1=%s d2=%s err1=%v err2=%v", d1, d2, err1, err2)
+	}
+}

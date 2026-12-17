@@ -220,3 +220,28 @@ func TestPhase2DSidecarAFUnixProxy(t *testing.T) {
 		t.Fatalf("unexpected unix proxy body: %q", string(body))
 	}
 }
+
+func TestPhase2DSidecarWildcardAllowlist(t *testing.T) {
+	al := newSidecarHostAllowlist([]string{"console.example.com", "*.proxy.example.net", "*", "*.com", "*.bad..net", "foo.*.example.net"})
+	cases := []struct {
+		host string
+		want bool
+	}{
+		{"localhost:4242", true},
+		{"console.example.com", true},
+		{"sub.console.example.com", false},
+		{"abc.proxy.example.net", true},
+		{"a.b.proxy.example.net", true},
+		{"proxy.example.net", false},
+		{"evilproxy.example.net", false},
+		{"evil.com", false},
+		{"anything.org", false},
+		{"x.bad..net", false},
+		{"foo.bar.example.net", false},
+	}
+	for _, tc := range cases {
+		if got := al.allows(tc.host); got != tc.want {
+			t.Fatalf("allows(%q) = %v, want %v", tc.host, got, tc.want)
+		}
+	}
+}

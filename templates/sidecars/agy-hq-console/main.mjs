@@ -20,7 +20,26 @@ function hasAgentSessionEnv() {
   );
 }
 
-if (hasAgentSessionEnv()) {
+function isConsoleSidecarHostEnv() {
+  if ((process.env.ANTIGRAVITY_CONVERSATION_ID || '').trim() ||
+      (process.env.ANTIGRAVITY_TRAJECTORY_ID || '').trim()) {
+    return false;
+  }
+  const raw = (process.env.ANTIGRAVITY_SOURCE_METADATA || '').trim();
+  if (!raw) return false;
+  try {
+    const meta = JSON.parse(raw);
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
+    if (meta.tool !== undefined || meta.stepIndex !== undefined) return false;
+    if (String(meta.conversationId || '').trim() || String(meta.rootConversationId || '').trim()) return false;
+    const sid = meta.sidecar && typeof meta.sidecar === 'object' ? String(meta.sidecar.sidecarId || '').trim() : '';
+    return sid === 'agy-hq-console' || sid.endsWith('/agy-hq-console');
+  } catch {
+    return false;
+  }
+}
+
+if (hasAgentSessionEnv() && !isConsoleSidecarHostEnv()) {
   console.error('[sidecar] refused: cannot launch inside an agent session environment');
   process.exit(1);
 }
@@ -142,12 +161,22 @@ function resolveSocketPath() {
 const socketPath = resolveSocketPath();
 const targetHost = socketPath ? 'localhost' : `${TARGET_HOST}:${TARGET_PORT}`;
 
-const allowedHosts = new Set(
-  (process.env.HQ_CONSOLE_ALLOWED_HOSTS || '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean)
-);
+const allowedHosts = new Set();
+const allowedHostSuffixes = [];
+for (const entry of (process.env.HQ_CONSOLE_ALLOWED_HOSTS || '').split(',')) {
+  const clean = entry.trim().toLowerCase();
+  if (!clean || clean === '*') continue;
+  if (clean.startsWith('*.')) {
+    const rest = clean.slice(2);
+    if (!rest || /[*:/]/.test(rest) || !rest.includes('.') || rest.startsWith('.') || rest.endsWith('.') || rest.includes('..')) {
+      continue;
+    }
+    allowedHostSuffixes.push('.' + rest);
+    continue;
+  }
+  if (clean.includes('*')) continue;
+  allowedHosts.add(clean);
+}
 
 function isLoopbackHost(host) {
   const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
@@ -169,7 +198,8 @@ function isAllowedHost(hostPort) {
   const raw = String(hostPort || '').trim().toLowerCase();
   if (!raw) return false;
   const host = splitHost(raw);
-  return isLoopbackHost(host) || allowedHosts.has(raw) || allowedHosts.has(host);
+  if (isLoopbackHost(host) || allowedHosts.has(raw) || allowedHosts.has(host)) return true;
+  return allowedHostSuffixes.some((suf) => host.endsWith(suf) && host.length > suf.length);
 }
 
 function constTimeEq(expected, candidate) {

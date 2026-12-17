@@ -960,7 +960,7 @@ func runBriefCLI(vaultDir string, args []string) {
 // runSidecarFastPath executes `hq sidecar console` BEFORE any Vault/config/telemetry/LS I/O
 // so it runs cleanly under a zero-exception sidecar sandbox (RFC-0038 §4.7).
 func runSidecarFastPath(args []string) {
-	if hostpaths.HasAgentSessionEnv() {
+	if hostpaths.HasAgentSessionEnv() && !hostpaths.IsConsoleSidecarHostEnv() {
 		fmt.Fprintln(os.Stderr, "hq sidecar console refused: cannot run inside an agent session environment")
 		os.Exit(1)
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/version"
+	"github.com/zjshen14/agy-hq/internal/yamlmini"
 )
 
 const (
@@ -276,6 +277,9 @@ func ComputeBundleDigest(pluginDir string) (string, int, error) {
 		data, err := os.ReadFile(filepath.Join(pluginDir, filepath.FromSlash(rel)))
 		if err != nil {
 			return "", 0, err
+		}
+		if rel == "sidecars/agy-hq-console/sidecar.json" {
+			data = normalizeConsoleSidecarManifestForDigest(data)
 		}
 		_, _ = h.Write([]byte(rel))
 		_, _ = h.Write([]byte{0})
@@ -646,6 +650,66 @@ func ensureConvenienceBinSymlink(pluginDir, targetBin string) {
 	}
 }
 
+func normalizeConsoleSidecarManifestForDigest(raw []byte) []byte {
+	var doc map[string]interface{}
+	if json.Unmarshal(raw, &doc) != nil {
+		return raw
+	}
+	if envMap, ok := doc["env"].(map[string]interface{}); ok {
+		delete(envMap, "HQ_CONSOLE_ALLOWED_HOSTS")
+		if len(envMap) == 0 {
+			delete(doc, "env")
+		}
+	}
+	canon, err := json.Marshal(doc)
+	if err != nil {
+		return raw
+	}
+	return canon
+}
+
+func readVaultConsoleAllowedHosts(vaultDir string) []string {
+	if strings.TrimSpace(vaultDir) == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(vaultDir, "config.yaml"))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, entry := range yamlmini.ExtractSectionStringList(string(raw), "console", "allowed_hosts") {
+		clean := strings.TrimSpace(entry)
+		if clean == "" || strings.ContainsAny(clean, " \t\r\n,") {
+			continue
+		}
+		out = append(out, clean)
+	}
+	return out
+}
+
+func applyConsoleAllowedHostsManifest(manifestPath string, hosts []string) error {
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return err
+	}
+	var doc map[string]interface{}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return err
+	}
+	envMap, _ := doc["env"].(map[string]interface{})
+	if envMap == nil {
+		envMap = map[string]interface{}{}
+	}
+	envMap["HQ_CONSOLE_ALLOWED_HOSTS"] = strings.Join(hosts, ",")
+	doc["env"] = envMap
+	updated, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	updated = append(updated, '\n')
+	return store.WriteAtomic(manifestPath, updated, 0o644)
+}
+
 func cleanupLegacyStandaloneSidecar() string {
 	legacyDir, err := DefaultLegacySidecarDir()
 	if err != nil || legacyDir == "" {
@@ -860,6 +924,17 @@ func Install(opts InstallOptions) (*InstallReport, error) {
 		chosenVault, err = vault.DefaultGlobalVaultDir()
 		if err != nil {
 			return nil, err
+		}
+	}
+
+	// Sync local vault console.allowed_hosts into the installed sidecar manifest env so the
+	// sandboxed sidecar never reads the vault directly while honoring configured proxy hosts.
+	if allowedHosts := readVaultConsoleAllowedHosts(chosenVault); len(allowedHosts) > 0 {
+		if consoleSidecarDir != "" {
+			_ = applyConsoleAllowedHostsManifest(filepath.Join(consoleSidecarDir, "sidecar.json"), allowedHosts)
+		}
+		if opts.GlobalScope {
+			_ = applyConsoleAllowedHostsManifest(filepath.Join(globalPluginDir, "sidecars", "agy-hq-console", "sidecar.json"), allowedHosts)
 		}
 	}
 

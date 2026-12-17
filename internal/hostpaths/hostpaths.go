@@ -38,6 +38,41 @@ func HasAgentSessionEnv() bool {
 		strings.TrimSpace(os.Getenv("ANTIGRAVITY_TRAJECTORY_ID")) != ""
 }
 
+// IsConsoleSidecarHostEnv reports whether ANTIGRAVITY_SOURCE_METADATA identifies the host-managed
+// `agy-hq-console` sidecar process with no conversation, trajectory, or tool-call markers present.
+// Fails closed (returns false) on empty, malformed, unknown-sidecar, or mixed metadata.
+func IsConsoleSidecarHostEnv() bool {
+	if strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")) != "" ||
+		strings.TrimSpace(os.Getenv("ANTIGRAVITY_TRAJECTORY_ID")) != "" ||
+		ResolveConversationID() != "" {
+		return false
+	}
+	raw := strings.TrimSpace(os.Getenv("ANTIGRAVITY_SOURCE_METADATA"))
+	if raw == "" {
+		return false
+	}
+	var meta struct {
+		Sidecar *struct {
+			SidecarID string `json:"sidecarId"`
+		} `json:"sidecar"`
+		Tool               json.RawMessage `json:"tool"`
+		ConversationID     string          `json:"conversationId"`
+		RootConversationID string          `json:"rootConversationId"`
+		StepIndex          json.RawMessage `json:"stepIndex"`
+	}
+	if json.Unmarshal([]byte(raw), &meta) != nil {
+		return false
+	}
+	if meta.Sidecar == nil || len(meta.Tool) > 0 ||
+		strings.TrimSpace(meta.ConversationID) != "" ||
+		strings.TrimSpace(meta.RootConversationID) != "" ||
+		len(meta.StepIndex) > 0 {
+		return false
+	}
+	sid := strings.TrimSpace(meta.Sidecar.SidecarID)
+	return sid == "agy-hq-console" || strings.HasSuffix(sid, "/agy-hq-console")
+}
+
 // MaxUnixSocketPathLen is the portable POSIX sun_path byte cap for AF_UNIX sockets (RFC-0038 §4.7).
 const MaxUnixSocketPathLen = 100
 
