@@ -1,6 +1,7 @@
 package pulse
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -31,10 +32,15 @@ const (
 	DecisionSourceDaemonHTTP DecisionSource = "daemon_http"
 )
 
-// DecisionExecContext carries caller provenance and optional digest binding for ExecuteDecisionWithContext.
+// ErrDecisionConflict indicates a stale itemRevision or mismatched proposal SHA-256 (mapped to HTTP 409 Conflict).
+var ErrDecisionConflict = errors.New("decision conflict")
+
+// DecisionExecContext carries caller provenance and optional digest/revision binding for ExecuteDecisionWithContext.
 type DecisionExecContext struct {
 	Source              DecisionSource
 	ExpectedProposalSHA string
+	ExpectedRevision    int
+	RequireExpectedSHA  bool
 }
 
 func decisionSHAMatches(fullSHA, want string) bool {
@@ -58,6 +64,15 @@ func ExecuteDecisionWithContext(vaultDir, itemID, optID string, ctx DecisionExec
 	item, err := outbox.GetByID(vaultDir, itemID)
 	if err != nil {
 		return DecisionExecResult{}, err
+	}
+	if ctx.ExpectedRevision > 0 {
+		curRev := item.Revision
+		if curRev < 1 {
+			curRev = 1
+		}
+		if curRev != ctx.ExpectedRevision {
+			return DecisionExecResult{}, fmt.Errorf("%w: outbox item %q revision mismatch (want %d, got %d)", ErrDecisionConflict, itemID, ctx.ExpectedRevision, curRev)
+		}
 	}
 	if err := outbox.ValidateDecisionOptions(&item); err != nil {
 		return DecisionExecResult{}, fmt.Errorf("decision validation failed: %w", err)
@@ -90,11 +105,14 @@ func ExecuteDecisionWithContext(vaultDir, itemID, optID string, ctx DecisionExec
 		if pendingSHA == "" {
 			return res, fmt.Errorf("proposal %q not pending or missing sha256", opt.ProposalID)
 		}
+		if ctx.RequireExpectedSHA && strings.TrimSpace(ctx.ExpectedProposalSHA) == "" {
+			return res, fmt.Errorf("%w: proposal %q requires renderedProposalSHA256", ErrDecisionConflict, opt.ProposalID)
+		}
 		if optSHA := strings.TrimSpace(opt.ProposalSHA); optSHA != "" && !decisionSHAMatches(pendingSHA, optSHA) {
-			return res, fmt.Errorf("proposal %q sha256 mismatch against decision option", opt.ProposalID)
+			return res, fmt.Errorf("%w: proposal %q sha256 mismatch against decision option", ErrDecisionConflict, opt.ProposalID)
 		}
 		if wantSHA := strings.TrimSpace(ctx.ExpectedProposalSHA); wantSHA != "" && !decisionSHAMatches(pendingSHA, wantSHA) {
-			return res, fmt.Errorf("proposal %q sha256 mismatch against expected digest", opt.ProposalID)
+			return res, fmt.Errorf("%w: proposal %q sha256 mismatch against expected digest", ErrDecisionConflict, opt.ProposalID)
 		}
 		outStr, aErr := approvals.ApproveFromTrustedDaemon(vaultDir, opt.ProposalID, pendingSHA)
 		if aErr != nil {

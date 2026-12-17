@@ -774,6 +774,9 @@ func RunWithObs(vaultDir string, precomputedObs *obs.DashboardSummary) []CheckRe
 	// 23. Stage C Internal Gate Zero-Tool Isolation Self-Test (RFC-0038 §4.4)
 	results = append(results, runStageCGateSelfTest(vaultDir, now))
 
+	// 24. Console Sidecar Sandbox & Global Install (RFC-0038 §4.6 / §4.7)
+	results = append(results, runSidecarSandboxCheck(vaultDir))
+
 	return results
 }
 
@@ -813,5 +816,78 @@ func runStageCGateSelfTest(vaultDir string, now time.Time) CheckResult {
 		Name:   "Stage C Internal Gate Isolation",
 		Status: "PASS",
 		Detail: fmt.Sprintf("all 3 hooks short-circuit cleanly (SessionStart={}, PreToolUse=deny, Stop=stop) · %s", modeLabel),
+	}
+}
+
+func runSidecarSandboxCheck(vaultDir string) CheckResult {
+	roots := hostpaths.Resolve(vaultDir)
+	globalManifest := filepath.Join(roots.PluginsDir, "agy-hq", "sidecars", "agy-hq-console", "sidecar.json")
+	globalBin := filepath.Join(roots.PluginsDir, "agy-hq", "bin", "hq")
+	standaloneManifest := filepath.Join(roots.ConfigDir, "sidecars", "agy-hq-console", "sidecar.json")
+	standaloneBin := filepath.Join(roots.ConfigDir, "sidecars", "agy-hq-console", "bin", "hq")
+
+	manifestPath, binPath, installKind := "", "", "none"
+	if _, err := os.Stat(globalManifest); err == nil {
+		manifestPath, binPath, installKind = globalManifest, globalBin, "global-plugin"
+	} else if _, err := os.Stat(standaloneManifest); err == nil {
+		manifestPath, binPath, installKind = standaloneManifest, standaloneBin, "standalone-sidecar"
+	}
+	if manifestPath == "" {
+		return CheckResult{
+			Name:   "Console Sidecar Sandbox",
+			Status: "WARN",
+			Detail: "no global plugin or standalone sidecar installed (host sidecar discovery requires `hq plugin install --global` or `--install-console-sidecar`; only static hq_console_live.html is available)",
+		}
+	}
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return CheckResult{Name: "Console Sidecar Sandbox", Status: "WARN", Detail: fmt.Sprintf("unreadable %s: %v", manifestPath, err)}
+	}
+	var manifest struct {
+		Sandbox map[string]interface{} `json:"sandbox"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return CheckResult{Name: "Console Sidecar Sandbox", Status: "FAIL", Detail: fmt.Sprintf("invalid JSON in %s: %v", manifestPath, err)}
+	}
+	var bad []string
+	for _, k := range []string{"allow_unrestricted_network", "allow_unrestricted_rpcs", "disable_sandbox", "allow_full_network"} {
+		if v, ok := manifest.Sandbox[k]; ok {
+			if b, isBool := v.(bool); isBool && b {
+				bad = append(bad, k)
+			}
+		}
+	}
+	if len(bad) > 0 {
+		return CheckResult{
+			Name:   "Console Sidecar Sandbox",
+			Status: "FAIL",
+			Detail: fmt.Sprintf("%s declares broad sandbox exception(s): %s", installKind, strings.Join(bad, ", ")),
+		}
+	}
+	var notes []string
+	if fi, lErr := os.Lstat(binPath); lErr != nil {
+		notes = append(notes, "bundled bin/hq missing")
+	} else if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		notes = append(notes, "bundled bin/hq is a symlink (re-run `hq plugin install` to bundle regular file)")
+	}
+	sock := kernel.ReadDaemonConsoleSocket(vaultDir)
+	if sock != "" && len(sock) > hostpaths.MaxUnixSocketPathLen {
+		notes = append(notes, fmt.Sprintf("c.sock path %d > %d bytes", len(sock), hostpaths.MaxUnixSocketPathLen))
+	}
+	if len(notes) > 0 {
+		return CheckResult{
+			Name:   "Console Sidecar Sandbox",
+			Status: "WARN",
+			Detail: fmt.Sprintf("%s zero-exception sandbox declared, but: %s", installKind, strings.Join(notes, "; ")),
+		}
+	}
+	sockInfo := "socket pending"
+	if sock != "" {
+		sockInfo = "c.sock=" + sock
+	}
+	return CheckResult{
+		Name:   "Console Sidecar Sandbox",
+		Status: "PASS",
+		Detail: fmt.Sprintf("%s zero-exception sandbox, regular bin/hq bundled (%s)", installKind, sockInfo),
 	}
 }

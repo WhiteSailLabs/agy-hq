@@ -66,6 +66,8 @@ living_spaces:
 # proactive:
 #   work_ahead_enabled: true
 #   editorial_gate_enabled: false # Opt-in Stage C hidden zero-tool gate (default: deterministic fail-closed fallback)
+#   console_primary_surface: true # Calm Front Desk default (critical + schedule untainted only; prepared feed in HQ Console)
+#   mobile_push_policy: when_away # when_away | always | never
 #   max_daily_prep_spawns: 12     # Sub-cap of quota.max_daily_spawns
 #   max_active_prepared: 10
 #   max_daily_gate_calls: 30
@@ -88,6 +90,7 @@ spaces:
 
 console:
   listen_addr: "127.0.0.1:4242"
+  # allowed_hosts: [] # Additional exact Host/Origin entries permitted by the cookieless sidecar proxy
 
 # Optional voice-call bridge settings (RFC-0034 v1.1):
 # voice:

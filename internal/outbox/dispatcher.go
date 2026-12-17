@@ -151,11 +151,38 @@ func FormatInterruptCard(it OutboxItem) string {
 	return sb.String()
 }
 
+// DispatchSurfaceOutcome records per-surface delivery results from Pass 1 unified interrupt dispatch (RFC-0038 §4.6).
+type DispatchSurfaceOutcome struct {
+	ConsoleSurfaced    bool
+	MobileQueued       bool
+	FrontDeskDelivered bool
+	FrontDeskDeferred  bool
+}
+
+// UnifiedInterruptDeliverFunc routes a verified interrupt across Console, Mobile, and Front Desk.
+type UnifiedInterruptDeliverFunc func(item OutboxItem, formattedCard string) (DispatchSurfaceOutcome, error)
+
 // DispatchPendingInterrupts executes a 3-phase lock-safe delivery pipeline:
 // Phase A (under RankOutbox): reaps stale dispatching claims, skips brief-leased items, and claims StatusDispatching.
 // Phase B (unlocked): calls deliverFn over HTTP/IPC without holding RankOutbox.
 // Phase C (under RankOutbox): reloads items.jsonl (preserving concurrent Add writes) and commits StatusDelivered or retry backoff.
 func DispatchPendingInterrupts(vaultDir string, now time.Time, deliverFn InterruptDeliverFunc) ([]OutboxItem, error) {
+	if deliverFn == nil {
+		return nil, nil
+	}
+	return DispatchPendingInterruptsUnified(vaultDir, now, func(it OutboxItem, card string) (DispatchSurfaceOutcome, error) {
+		if err := deliverFn(it, card); err != nil {
+			return DispatchSurfaceOutcome{}, err
+		}
+		return DispatchSurfaceOutcome{FrontDeskDelivered: true}, nil
+	})
+}
+
+// DispatchPendingInterruptsUnified executes Pass 1 of RFC-0038's 2-pass unified interrupt dispatch:
+// both leased and vacant pending interrupts run once through corroboration + Stage C and commit
+// StatusDelivered alongside per-surface timestamps so offline Front Desk never drops mobile pushes
+// or triggers repeated Stage C gating.
+func DispatchPendingInterruptsUnified(vaultDir string, now time.Time, deliverFn UnifiedInterruptDeliverFunc) ([]OutboxItem, error) {
 	if deliverFn == nil {
 		return nil, nil
 	}
@@ -224,11 +251,12 @@ func DispatchPendingInterrupts(vaultDir string, now time.Time, deliverFn Interru
 
 	// Phase B: Verify & deliver outside the lock so slow HTTP/connector/LS calls never block producers.
 	type deliveryOutcome struct {
-		id   string
-		err  error
-		ver  VerificationResult
-		gate EditorialGateDecision
-		item OutboxItem
+		id      string
+		err     error
+		ver     VerificationResult
+		gate    EditorialGateDecision
+		surface DispatchSurfaceOutcome
+		item    OutboxItem
 	}
 	outcomes := make(map[string]deliveryOutcome, len(claimed))
 	for _, it := range claimed {
@@ -256,8 +284,8 @@ func DispatchPendingInterrupts(vaultDir string, now time.Time, deliverFn Interru
 			}
 		}
 		card := FormatInterruptCard(it)
-		dErr := deliverFn(it, card)
-		outcomes[it.ID] = deliveryOutcome{id: it.ID, err: dErr, ver: ver, gate: gateDec, item: it}
+		surf, dErr := deliverFn(it, card)
+		outcomes[it.ID] = deliveryOutcome{id: it.ID, err: dErr, ver: ver, gate: gateDec, surface: surf, item: it}
 	}
 
 	// Phase C: Re-acquire RankOutbox, reload items.jsonl, and commit outcomes.
@@ -346,6 +374,18 @@ func DispatchPendingInterrupts(vaultDir string, now time.Time, deliverFn Interru
 			it.DeliveryAttempts++
 			it.NextAttemptAt = ""
 			it.LastDeliveryError = ""
+			if out.surface.ConsoleSurfaced && it.ConsoleSurfacedAt == "" {
+				it.ConsoleSurfacedAt = nowStr
+			}
+			if out.surface.MobileQueued && it.MobileQueuedAt == "" {
+				it.MobileQueuedAt = nowStr
+			}
+			if out.surface.FrontDeskDelivered {
+				it.FrontDeskDeliveredAt = nowStr
+				it.FrontDeskDeferred = false
+			} else if out.surface.FrontDeskDeferred {
+				it.FrontDeskDeferred = true
+			}
 			delivered = append(delivered, *it)
 			if it.Corroboration != nil && it.Corroboration.Mode == VerifyModeMonitorRefetch && strings.TrimSpace(it.Corroboration.MonitorID) != "" {
 				baselineCommits = append(baselineCommits, baselineCommit{
@@ -368,5 +408,103 @@ func DispatchPendingInterrupts(vaultDir string, now time.Time, deliverFn Interru
 			_ = RegisteredMonitorBaselineCommitter(vaultDir, bc.monitorID, bc.snapshot, now)
 		}
 	}
+	return delivered, err
+}
+
+const deferredFrontDeskMaxAge = 24 * time.Hour
+
+// DispatchDeferredFrontDesk executes Pass 2 of RFC-0038's 2-pass unified interrupt dispatch:
+// when `[HQ] Front Desk` and LS are reachable, delivers `FrontDeskDeferred && FrontDeskDeliveredAt == ""`
+// items younger than 24h while skipping corroboration, Stage C, mobile re-push, and already-acted items.
+func DispatchDeferredFrontDesk(vaultDir string, now time.Time, deliverFn InterruptDeliverFunc) ([]OutboxItem, error) {
+	if deliverFn == nil || strings.TrimSpace(vaultDir) == "" {
+		return nil, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowStr := now.UTC().Format(time.RFC3339)
+	cutoff := now.Add(-deferredFrontDeskMaxAge)
+	var eligible []OutboxItem
+	err := WithOutboxLock(vaultDir, func() error {
+		items, lErr := LoadAllUnlocked(vaultDir)
+		if lErr != nil || len(items) == 0 {
+			return lErr
+		}
+		dirty := false
+		for i := range items {
+			it := &items[i]
+			if it.Tier != TierInterrupt || !it.FrontDeskDeferred || it.FrontDeskDeliveredAt != "" {
+				continue
+			}
+			// Skip already-acted, snoozed, dismissed, or promoted items.
+			if it.Status != StatusDelivered {
+				it.FrontDeskDeferred = false
+				dirty = true
+				continue
+			}
+			refTS := strings.TrimSpace(it.UpdatedAt)
+			if refTS == "" {
+				refTS = strings.TrimSpace(it.CreatedAt)
+			}
+			if ts, pErr := time.Parse(time.RFC3339, refTS); pErr == nil && ts.Before(cutoff) {
+				it.FrontDeskDeferred = false
+				dirty = true
+				continue
+			}
+			if it.NextAttemptAt != "" {
+				if nextAt, pErr := time.Parse(time.RFC3339, it.NextAttemptAt); pErr == nil && now.Before(nextAt) {
+					continue
+				}
+			}
+			eligible = append(eligible, *it)
+		}
+		if !dirty {
+			return nil
+		}
+		return SaveCanonicalUnlocked(vaultDir, items)
+	})
+	if err != nil || len(eligible) == 0 {
+		return nil, err
+	}
+
+	results := make(map[string]error, len(eligible))
+	for _, it := range eligible {
+		results[it.ID] = deliverFn(it, FormatInterruptCard(it))
+	}
+
+	var delivered []OutboxItem
+	err = WithOutboxLock(vaultDir, func() error {
+		items, lErr := LoadAllUnlocked(vaultDir)
+		if lErr != nil {
+			return lErr
+		}
+		dirty := false
+		for i := range items {
+			it := &items[i]
+			dErr, ok := results[it.ID]
+			if !ok || !it.FrontDeskDeferred || it.FrontDeskDeliveredAt != "" || it.Status != StatusDelivered {
+				continue
+			}
+			it.UpdatedAt = nowStr
+			if dErr != nil {
+				it.DeliveryAttempts++
+				it.LastDeliveryError = strings.TrimSpace(dErr.Error())
+				it.NextAttemptAt = now.Add(deliveryBackoff(it.DeliveryAttempts)).UTC().Format(time.RFC3339)
+				dirty = true
+				continue
+			}
+			it.FrontDeskDeliveredAt = nowStr
+			it.FrontDeskDeferred = false
+			it.NextAttemptAt = ""
+			it.LastDeliveryError = ""
+			delivered = append(delivered, *it)
+			dirty = true
+		}
+		if !dirty {
+			return nil
+		}
+		return SaveCanonicalUnlocked(vaultDir, items)
+	})
 	return delivered, err
 }

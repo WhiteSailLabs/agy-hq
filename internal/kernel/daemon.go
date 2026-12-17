@@ -145,9 +145,10 @@ type TriggersConfig struct {
 }
 
 type daemonState struct {
-	PID       int    `json:"pid"`
-	Addr      string `json:"addr"`
-	StartedAt string `json:"startedAt"`
+	PID           int    `json:"pid"`
+	Addr          string `json:"addr"`
+	ConsoleSocket string `json:"consoleSocket,omitempty"`
+	StartedAt     string `json:"startedAt"`
 }
 
 // DaemonInfo holds the running state, PID, uptime, and declared triggers of the background daemon.
@@ -155,6 +156,7 @@ type DaemonInfo struct {
 	Running                 bool               `json:"running"`
 	PID                     int                `json:"pid,omitempty"`
 	Addr                    string             `json:"addr,omitempty"`
+	ConsoleSocket           string             `json:"consoleSocket,omitempty"`
 	StartedAt               string             `json:"startedAt,omitempty"`
 	UptimeSeconds           int64              `json:"uptimeSeconds,omitempty"`
 	UptimeStr               string             `json:"uptime,omitempty"`
@@ -628,6 +630,12 @@ func formatDuration(d time.Duration) string {
 // it gracefully terminates any unmanaged sidecar-spawned hq daemon occupying the lease so the
 // system service never enters a 5s crash-restart loop.
 func RecordDaemonStart(vaultDir, addr string) error {
+	return RecordDaemonStartWithSocket(vaultDir, addr, "")
+}
+
+// RecordDaemonStartWithSocket registers the running daemon in local/memory/daemon.json along with
+// its optional AF_UNIX console socket path (RFC-0038 §4.7).
+func RecordDaemonStartWithSocket(vaultDir, addr, consoleSocket string) error {
 	p := daemonStatePath(vaultDir)
 	if data, err := os.ReadFile(p); err == nil {
 		var existing daemonState
@@ -654,15 +662,29 @@ func RecordDaemonStart(vaultDir, addr string) error {
 		return err
 	}
 	st := daemonState{
-		PID:       os.Getpid(),
-		Addr:      addr,
-		StartedAt: time.Now().Format(time.RFC3339),
+		PID:           os.Getpid(),
+		Addr:          addr,
+		ConsoleSocket: strings.TrimSpace(consoleSocket),
+		StartedAt:     time.Now().Format(time.RFC3339),
 	}
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
 	return store.WriteAtomic(p, b, 0o644)
+}
+
+// ReadDaemonConsoleSocket returns the persisted consoleSocket from local/memory/daemon.json, if any.
+func ReadDaemonConsoleSocket(vaultDir string) string {
+	data, err := os.ReadFile(daemonStatePath(vaultDir))
+	if err != nil {
+		return ""
+	}
+	var st daemonState
+	if json.Unmarshal(data, &st) != nil {
+		return ""
+	}
+	return strings.TrimSpace(st.ConsoleSocket)
 }
 
 // RecordDaemonStop cleans up local/memory/daemon.json upon daemon shutdown.
@@ -797,6 +819,7 @@ func GetDaemonInfo(vaultDir string) DaemonInfo {
 				info.Running = true
 				info.PID = st.PID
 				info.Addr = st.Addr
+				info.ConsoleSocket = st.ConsoleSocket
 				info.StartedAt = st.StartedAt
 				if t, err := time.Parse(time.RFC3339, st.StartedAt); err == nil {
 					dur := time.Since(t)

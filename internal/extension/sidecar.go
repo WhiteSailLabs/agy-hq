@@ -2,9 +2,8 @@ package extension
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/subtle"
-	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -23,13 +22,47 @@ import (
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
-const defaultDaemonTargetAddr = "127.0.0.1:4242"
+const (
+	defaultDaemonTargetAddr = "127.0.0.1:4242"
+	// SidecarIdleTimeout exceeds Go http.DefaultTransport's 90s IdleConnTimeout to prevent 502 races on POST.
+	SidecarIdleTimeout = 100 * time.Second
+)
+
+// ErrEmptySidecarToken is returned when the console sidecar starts without ANTIGRAVITY_SIDECAR_UI_TOKEN.
+var ErrEmptySidecarToken = errors.New("ANTIGRAVITY_SIDECAR_UI_TOKEN is required (refusing to start unauthenticated sidecar proxy)")
+
+// vc10ForwardedHeaders are stripped on the sidecar->daemon hop because :4242 fails closed on proxy headers (VC-10).
+var vc10ForwardedHeaders = []string{
+	"X-Forwarded-For",
+	"X-Forwarded-Host",
+	"X-Forwarded-Proto",
+	"Forwarded",
+	"Cf-Connecting-Ip",
+	"Cf-Ray",
+	"Tailscale-User-Login",
+}
 
 const fallbackPreloadJS = `(function() {
-  const params = new URLSearchParams(window.location.search);
-  const token = params.get('token') || '';
+  const cfg = (window.__ANTIGRAVITY_SIDECAR_CONFIG__ && typeof window.__ANTIGRAVITY_SIDECAR_CONFIG__ === 'object')
+    ? window.__ANTIGRAVITY_SIDECAR_CONFIG__
+    : {};
+  const rawSearch = (typeof window.__ANTIGRAVITY_SIDECAR_SEARCH__ === 'string' && window.__ANTIGRAVITY_SIDECAR_SEARCH__)
+    ? window.__ANTIGRAVITY_SIDECAR_SEARCH__
+    : (window.location && window.location.search ? window.location.search : '');
+  const params = new URLSearchParams(rawSearch.startsWith('?') ? rawSearch : ('?' + rawSearch));
+  const token = String(cfg.token || params.get('token') || '');
+  const conversationId = String(cfg.conversationId || params.get('conversationId') || '');
+  function postHost(type, payload) {
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ source: 'agy-hq-sidecar', type: type, payload: payload || {} }, '*');
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
   window.addEventListener('message', (event) => {
-    if (event.data?.type === 'theme-change' && event.data.payload?.cssVariables) {
+    if (event.data && event.data.type === 'theme-change' && event.data.payload && event.data.payload.cssVariables) {
       for (const [k, v] of Object.entries(event.data.payload.cssVariables)) {
         document.documentElement.style.setProperty(k, v);
       }
@@ -37,21 +70,40 @@ const fallbackPreloadJS = `(function() {
   });
   window.sidecar = {
     token: token,
-    fetch: (url, opts = {}) => {
-      opts.headers = opts.headers || {};
-      if (token && !opts.headers['x-sidecar-token']) opts.headers['x-sidecar-token'] = token;
-      return fetch(url, opts);
+    conversationId: conversationId,
+    fetch: (input, opts) => {
+      opts = Object.assign({}, opts || {});
+      const hdrs = new Headers(opts.headers || {});
+      if (token && !hdrs.has('x-sidecar-token')) hdrs.set('x-sidecar-token', token);
+      opts.headers = hdrs;
+      return fetch(input, opts);
+    },
+    ui: {
+      toggleConversation: (id, options) => postHost('sidecar:ui:toggleConversation', { conversationId: String(id || ''), options: options || {} }),
+      toggleAuxPane: (options) => postHost('sidecar:ui:toggleAuxPane', options || {}),
+      openExternal: (targetUrl) => {
+        const s = String(targetUrl || '').trim();
+        if (!/^https?:\/\//i.test(s) || s.length > 8192) return false;
+        if (postHost('sidecar:ui:openExternal', { url: s })) return true;
+        try { window.open(s, '_blank', 'noopener,noreferrer'); return true; } catch (e) { return false; }
+      }
     }
   };
 })();`
 
-// ConsoleSidecarOptions configures the pure-Go `hq sidecar console` server (`RFC-0017d` §5.3).
+// ConsoleSidecarOptions configures the pure-Go `hq sidecar console` server (RFC-0038 §4.7).
 type ConsoleSidecarOptions struct {
-	ListenAddr      string
-	TargetAddr      string
-	UIToken         string
-	VaultDir        string
+	ListenAddr   string
+	TargetAddr   string
+	SocketPath   string
+	UIToken      string
+	VaultDir     string
+	AllowedHosts []string
+	// SuperviseDaemon defaults to false in RFC-0038 (daemon lifecycle is managed by systemd/launchd outside the sandbox).
 	SuperviseDaemon bool
+	// AllowEmptyTokenForTest disables the empty-token refusal for explicit loopback unit tests.
+	// In this mode Origin/Sec-Fetch-Site headers are NEVER normalized.
+	AllowEmptyTokenForTest bool
 }
 
 // SanitizedDaemonEnv strips session-scoped Antigravity/sidecar variables before spawning `hq daemon`.
@@ -82,10 +134,45 @@ func SanitizedDaemonEnv(base []string) []string {
 }
 
 func resolvePreloadJS(vaultDir string) string {
-	roots := hostpaths.Resolve(vaultDir)
-	candidates := []string{
-		filepath.Join(roots.ConfigDir, "node_modules", "sidecar_sdk", "preload.js"),
-		filepath.Join(roots.AppDataDir, "lib", "node_modules", "sidecar_sdk", "preload.js"),
+	var candidates []string
+	// 1. Walk ancestors of ANTIGRAVITY_EXECUTABLE_DATA_DIR for bundled sidecar_sdk/preload.js (zero Vault I/O).
+	if ed := strings.TrimSpace(os.Getenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR")); ed != "" {
+		cur := filepath.Clean(ed)
+		for i := 0; i < 6; i++ {
+			candidates = append(candidates, filepath.Join(cur, "lib", "node_modules", "sidecar_sdk", "preload.js"))
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
+	}
+	// 2. Explicit NODE_PATH entries.
+	if np := strings.TrimSpace(os.Getenv("NODE_PATH")); np != "" {
+		for _, part := range filepath.SplitList(np) {
+			if p := strings.TrimSpace(part); p != "" {
+				candidates = append(candidates, filepath.Join(p, "sidecar_sdk", "preload.js"))
+			}
+		}
+	}
+	// 3. Plugin-root local override (when shipped inside the bundle).
+	if pr := strings.TrimSpace(os.Getenv("PLUGIN_ROOT")); pr != "" {
+		candidates = append(candidates, filepath.Join(pr, "sidecars", "agy-hq-console", "preload.js"))
+	}
+	// 4. Explicit host config/appData dirs (avoid hostpaths.Resolve/roots.json when vaultDir == "" inside sandbox).
+	if vaultDir != "" {
+		roots := hostpaths.Resolve(vaultDir)
+		candidates = append(candidates,
+			filepath.Join(roots.ConfigDir, "node_modules", "sidecar_sdk", "preload.js"),
+			filepath.Join(roots.AppDataDir, "lib", "node_modules", "sidecar_sdk", "preload.js"),
+		)
+	} else {
+		if cd := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONFIG_DIR")); cd != "" {
+			candidates = append(candidates, filepath.Join(cd, "node_modules", "sidecar_sdk", "preload.js"))
+		}
+		if ad := strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DATA_DIR")); ad != "" {
+			candidates = append(candidates, filepath.Join(ad, "lib", "node_modules", "sidecar_sdk", "preload.js"))
+		}
 	}
 	for _, p := range candidates {
 		if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
@@ -93,14 +180,6 @@ func resolvePreloadJS(vaultDir string) string {
 		}
 	}
 	return fallbackPreloadJS
-}
-
-func mintSessionSecret() string {
-	var buf [32]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return fmt.Sprintf("fallback-%d", time.Now().UnixNano())
-	}
-	return hex.EncodeToString(buf[:])
 }
 
 var (
@@ -188,69 +267,220 @@ func resolveDaemonTargetAddr(raw string) string {
 	return targetAddr
 }
 
-// NewConsoleSidecarHandler builds the authenticated reverse-proxy HTTP handler for `hq sidecar console`.
+func isSidecarLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+func isAllowedSidecarHost(hostPort string, allowed map[string]bool) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(hostPort))
+	if trimmed == "" {
+		return false
+	}
+	host := trimmed
+	if h, _, err := net.SplitHostPort(trimmed); err == nil {
+		host = strings.Trim(h, "[]")
+	} else {
+		host = strings.Trim(trimmed, "[]")
+	}
+	if isSidecarLoopbackHost(host) {
+		return true
+	}
+	return allowed[trimmed] || allowed[host]
+}
+
+func constTimeTokenEqual(expected, candidate string) bool {
+	if expected == "" || len(candidate) != len(expected) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(candidate), []byte(expected)) == 1
+}
+
+type sidecarRewriteCtxKey struct{}
+
+type sidecarRewriteFlags struct {
+	normalizeOrigin bool
+	stripQueryToken bool
+}
+
+// NewConsoleSidecarHandler builds the fail-closed, cookieless reverse-proxy HTTP handler for `hq sidecar console`.
+// Auth rules (RFC-0038 §4.7):
+//   - Empty UIToken is rejected unless AllowEmptyTokenForTest is true (and test mode never normalizes Origin/Sec-Fetch-Site).
+//   - Zero session cookies (no hq_sidecar_session).
+//   - GET/HEAD /preload.js and /favicon.svg are served unauthenticated.
+//   - All /api/* requests and all non-GET/HEAD requests require constant-time X-Sidecar-Token header only (no ?token=, no cookie).
+//   - GET/HEAD document routes accept X-Sidecar-Token header OR a single-use ?token= query parameter.
+//   - Non-allowlisted Host or Origin headers receive 403 Forbidden.
+//   - All 5 VC-10 proxy headers are stripped via ReverseProxy.Rewrite; Origin/Sec-Fetch-Site are normalized ONLY for
+//     exact-allowlisted origins after header-token verification passes.
 func NewConsoleSidecarHandler(opts ConsoleSidecarOptions) (http.Handler, error) {
+	uiToken := strings.TrimSpace(opts.UIToken)
+	if uiToken == "" && !opts.AllowEmptyTokenForTest {
+		return nil, ErrEmptySidecarToken
+	}
+
+	sockPath := strings.TrimSpace(opts.SocketPath)
 	targetAddr := resolveDaemonTargetAddr(opts.TargetAddr)
-	targetURL, err := url.Parse("http://" + targetAddr)
+	targetHost := targetAddr
+	transport := &http.Transport{
+		Proxy:               nil,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 5 * time.Second,
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+	}
+	if sockPath != "" {
+		if len(sockPath) > hostpaths.MaxUnixSocketPathLen {
+			return nil, fmt.Errorf("console socket path exceeds %d-byte limit (%d bytes)", hostpaths.MaxUnixSocketPathLen, len(sockPath))
+		}
+		targetHost = "localhost"
+		unixDialer := &net.Dialer{Timeout: 5 * time.Second}
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return unixDialer.DialContext(ctx, "unix", sockPath)
+		}
+	}
+	targetURL, err := url.Parse("http://" + targetHost)
 	if err != nil {
-		return nil, fmt.Errorf("invalid target daemon address %q: %w", targetAddr, err)
+		return nil, fmt.Errorf("invalid target daemon address %q: %w", targetHost, err)
+	}
+
+	allowedHosts := make(map[string]bool, len(opts.AllowedHosts))
+	for _, h := range opts.AllowedHosts {
+		clean := strings.ToLower(strings.TrimSpace(h))
+		if clean != "" {
+			allowedHosts[clean] = true
+		}
 	}
 
 	preload := resolvePreloadJS(opts.VaultDir)
-	uiToken := opts.UIToken
-	sessionSecret := mintSessionSecret()
-
-	rp := httputil.NewSingleHostReverseProxy(targetURL)
-	origDirector := rp.Director
-	rp.Director = func(req *http.Request) {
-		origDirector(req)
-		req.Host = targetAddr
-	}
-	rp.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusBadGateway)
-		_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html><body style="background:#0b0f19;color:#e6edf3;font-family:sans-serif;padding:24px;">
+	rp := &httputil.ReverseProxy{
+		Transport: transport,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(targetURL)
+			pr.Out.Host = targetHost
+			for _, hdr := range vc10ForwardedHeaders {
+				pr.Out.Header.Del(hdr)
+			}
+			// Never forward ambient browser cookies across the sidecar proxy.
+			pr.Out.Header.Del("Cookie")
+			if flags, ok := pr.In.Context().Value(sidecarRewriteCtxKey{}).(sidecarRewriteFlags); ok {
+				if flags.stripQueryToken && pr.Out.URL != nil {
+					q := pr.Out.URL.Query()
+					q.Del("token")
+					pr.Out.URL.RawQuery = q.Encode()
+				}
+				if flags.normalizeOrigin {
+					pr.Out.Header.Set("Origin", "http://"+targetHost)
+					pr.Out.Header.Set("Sec-Fetch-Site", "same-origin")
+				}
+			}
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusBadGateway)
+			label := targetHost
+			if sockPath != "" {
+				label = "unix socket"
+			}
+			_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html><body style="background:#0b0f19;color:#e6edf3;font-family:sans-serif;padding:24px;">
       <h2>Connecting to agy-hq daemon...</h2>
-      <p style="color:#8b949e">Daemon is launching on %s. Connecting...</p>
-      <script>setTimeout(() => location.reload(), 1500);</script>
-    </body></html>`, targetAddr)
+      <p style="color:#8b949e">Daemon is not reachable (%s). Start or wait for the managed hq daemon service.</p>
+      <script>setTimeout(() => location.reload(), 2000);</script>
+    </body></html>`, label)
+		},
 	}
+
+	var (
+		tokMu          sync.Mutex
+		queryTokenUsed bool
+	)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/preload.js", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/preload.js", func(w http.ResponseWriter, r *http.Request) {
+		if !isAllowedSidecarHost(r.Host, allowedHosts) {
+			http.Error(w, "forbidden: host not allowlisted", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(preload))
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(preload))
+		}
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		providedTok := r.Header.Get("X-Sidecar-Token")
-		if providedTok == "" {
-			providedTok = r.URL.Query().Get("token")
+		if !isAllowedSidecarHost(r.Host, allowedHosts) {
+			http.Error(w, "forbidden: host not allowlisted", http.StatusForbidden)
+			return
 		}
-		tokOK := uiToken == "" || (len(providedTok) == len(uiToken) && subtle.ConstantTimeCompare([]byte(providedTok), []byte(uiToken)) == 1)
-
-		cookieOK := false
-		if c, cErr := r.Cookie("hq_sidecar_session"); cErr == nil && len(c.Value) == len(sessionSecret) {
-			cookieOK = subtle.ConstantTimeCompare([]byte(c.Value), []byte(sessionSecret)) == 1
-		}
-
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			if uiToken != "" && !tokOK && !cookieOK {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusUnauthorized)
-				_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		originAllowlisted := false
+		if origin != "" {
+			ou, oErr := url.Parse(origin)
+			if oErr != nil || (ou.Scheme != "http" && ou.Scheme != "https") || !isAllowedSidecarHost(ou.Host, allowedHosts) {
+				http.Error(w, "forbidden: origin not allowlisted", http.StatusForbidden)
 				return
 			}
-		} else if tokOK {
-			http.SetCookie(w, &http.Cookie{
-				Name:     "hq_sidecar_session",
-				Value:    sessionSecret,
-				Path:     "/",
-				HttpOnly: true,
-				SameSite: http.SameSiteStrictMode,
-			})
+			originAllowlisted = true
 		}
-		rp.ServeHTTP(w, r)
+
+		isReadOnly := r.Method == http.MethodGet || r.Method == http.MethodHead
+		if isReadOnly && r.URL.Path == "/favicon.svg" {
+			rp.ServeHTTP(w, r)
+			return
+		}
+
+		hdrTok := strings.TrimSpace(r.Header.Get("X-Sidecar-Token"))
+		headerTokOK := uiToken != "" && constTimeTokenEqual(uiToken, hdrTok)
+		isAPI := strings.HasPrefix(r.URL.Path, "/api/")
+		usedQueryTok := false
+
+		if uiToken != "" {
+			if isAPI || !isReadOnly {
+				if !headerTokOK {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"error":"unauthorized: X-Sidecar-Token header required"}`))
+					return
+				}
+			} else if !headerTokOK {
+				qTok := r.URL.Query().Get("token")
+				if !constTimeTokenEqual(uiToken, qTok) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+					return
+				}
+				tokMu.Lock()
+				already := queryTokenUsed
+				if !already {
+					queryTokenUsed = true
+				}
+				tokMu.Unlock()
+				if already {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"error":"unauthorized: single-use query token already redeemed"}`))
+					return
+				}
+				usedQueryTok = true
+			}
+		}
+
+		// Never normalize Origin/Sec-Fetch-Site in no-token test mode or without a verified header token.
+		normalize := uiToken != "" && headerTokOK && originAllowlisted
+		ctx := context.WithValue(r.Context(), sidecarRewriteCtxKey{}, sidecarRewriteFlags{
+			normalizeOrigin: normalize,
+			stripQueryToken: usedQueryTok || r.URL.Query().Has("token"),
+		})
+		rp.ServeHTTP(w, r.WithContext(ctx))
 	})
 	return mux, nil
 }
@@ -261,6 +491,9 @@ func RunConsoleSidecar(ctx context.Context, opts ConsoleSidecarOptions) error {
 	opts.TargetAddr = targetAddr
 	if opts.UIToken == "" {
 		opts.UIToken = os.Getenv("ANTIGRAVITY_SIDECAR_UI_TOKEN")
+	}
+	if strings.TrimSpace(opts.UIToken) == "" && !opts.AllowEmptyTokenForTest {
+		return ErrEmptySidecarToken
 	}
 
 	if opts.SuperviseDaemon {
@@ -294,7 +527,7 @@ func RunConsoleSidecar(ctx context.Context, opts ConsoleSidecarOptions) error {
 		}
 	}
 
-	if listenAddr == "" || listenAddr == targetAddr {
+	if listenAddr == "" || (opts.SocketPath == "" && listenAddr == targetAddr) {
 		fmt.Printf("[sidecar] agy-hq-console initialized (daemon target %s)\n", targetAddr)
 		<-ctx.Done()
 		return nil
@@ -311,6 +544,7 @@ func RunConsoleSidecar(ctx context.Context, opts ConsoleSidecarOptions) error {
 	srv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       SidecarIdleTimeout,
 	}
 	go func() {
 		<-ctx.Done()
@@ -318,7 +552,11 @@ func RunConsoleSidecar(ctx context.Context, opts ConsoleSidecarOptions) error {
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
 	}()
-	fmt.Printf("[sidecar] agy-hq-console listening on %s (proxying to %s)\n", ln.Addr().String(), targetAddr)
+	upstreamDesc := targetAddr
+	if opts.SocketPath != "" {
+		upstreamDesc = "unix://" + opts.SocketPath
+	}
+	fmt.Printf("[sidecar] agy-hq-console listening on %s (proxying to %s)\n", ln.Addr().String(), upstreamDesc)
 	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		return err
 	}

@@ -175,7 +175,7 @@ func TestSyncMarkdownConsoleHeaderPill(t *testing.T) {
 	}
 
 	str := string(content)
-	expectedPill := "[🎛️ Open Interactive Console (Side Pane)](sidecar://agy-hq-console/)"
+	expectedPill := "[🎛️ Open Interactive Console (Side Pane)](sidecar://agy-hq/agy-hq-console/)"
 	if !strings.Contains(str, expectedPill) {
 		t.Fatalf("expected CONSOLE.md to contain sidecar header pill %q, got:\n%s", expectedPill, str)
 	}

@@ -297,6 +297,7 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 		}
 		state := loadStateCached(vaultDir)
 		state.CSRFToken = ""
+		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, state)
 	}))
 
@@ -1065,5 +1066,6 @@ var pageTmpl = template.Must(template.New("console").Funcs(consoleTemplateFuncs(
 
 func renderHTML(w http.ResponseWriter, state DashboardState) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	_ = pageTmpl.Execute(w, state)
 }

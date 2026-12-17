@@ -289,7 +289,7 @@ func TestCUJ48_ConsoleUXTokenCalibrationAndDualArtifactSync(t *testing.T) {
 	}
 	mdStr := string(mdBytes)
 	collapsedPASS := strings.Contains(mdStr, "checks passed.") || strings.Contains(mdStr, "other check(s) `PASS`")
-	if !strings.Contains(mdStr, "512k") || !collapsedPASS || !strings.Contains(mdStr, "sidecar://agy-hq-console/") || !strings.Contains(mdStr, "hq_console_live.html") || strings.Contains(mdStr, "QBU") {
+	if !strings.Contains(mdStr, "512k") || !collapsedPASS || !strings.Contains(mdStr, "sidecar://agy-hq/agy-hq-console/") || !strings.Contains(mdStr, "hq_console_live.html") || strings.Contains(mdStr, "QBU") {
 		t.Fatalf("unexpected CONSOLE.md content:\n%s", mdStr)
 	}
 

@@ -5,6 +5,7 @@
   "display_name": "agy-hq Console",
   "description": "Live interactive control console, pending approvals, task board, and health monitor for agy-hq.",
   "has_web_ui": true,
+  "sandbox": {},
   "agent_permissions": {
     "allows_user_interactions": true
   },
@@ -14,6 +15,12 @@
       {
         "path": "/",
         "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "HQ Console",
+        "show_in_toolbar": true
+      },
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_SIDEBAR",
         "title": "HQ Console"
       }
     ]

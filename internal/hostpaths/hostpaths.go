@@ -38,6 +38,39 @@ func HasAgentSessionEnv() bool {
 		strings.TrimSpace(os.Getenv("ANTIGRAVITY_TRAJECTORY_ID")) != ""
 }
 
+// MaxUnixSocketPathLen is the portable POSIX sun_path byte cap for AF_UNIX sockets (RFC-0038 §4.7).
+const MaxUnixSocketPathLen = 100
+
+// ResolveConsolePluginDataDir returns the writable plugin data directory for `agy-hq/agy-hq-console`
+// (honoring PLUGIN_DATA, else ANTIGRAVITY_EXECUTABLE_DATA_DIR, else <AppDataDir>/sidecar_data/agy-hq/agy-hq-console).
+// When vaultDir is empty it avoids any Vault reads (safe inside the sidecar pre-Vault fast-path).
+func ResolveConsolePluginDataDir(vaultDir string) string {
+	if pd := strings.TrimSpace(os.Getenv("PLUGIN_DATA")); pd != "" {
+		return filepath.Clean(pd)
+	}
+	if ed := strings.TrimSpace(os.Getenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR")); ed != "" {
+		return filepath.Clean(ed)
+	}
+	roots := Resolve(vaultDir)
+	if strings.TrimSpace(roots.AppDataDir) == "" {
+		return ""
+	}
+	return filepath.Join(roots.AppDataDir, "sidecar_data", "agy-hq", "agy-hq-console")
+}
+
+// DefaultConsoleSocketPath returns `<pluginDataDir>/c.sock` when non-empty and within MaxUnixSocketPathLen.
+func DefaultConsoleSocketPath(vaultDir string) string {
+	dir := ResolveConsolePluginDataDir(vaultDir)
+	if dir == "" {
+		return ""
+	}
+	cand := filepath.Join(dir, "c.sock")
+	if len(cand) > MaxUnixSocketPathLen {
+		return ""
+	}
+	return cand
+}
+
 // Roots holds canonical resolved Antigravity host directories across standard and enterprise layouts.
 type Roots struct {
 	HomeDir       string `json:"homeDir"`

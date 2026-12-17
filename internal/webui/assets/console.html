@@ -249,6 +249,19 @@
   .svg-chart { width: 100%; height: 120px; display: block; }
   a { color: var(--accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
+  .prepared-card { border-color: rgba(56, 189, 248, 0.35); background: linear-gradient(180deg, rgba(56, 189, 248, 0.05), transparent 60px), var(--card); }
+  .prepared-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 6px; font-size: 11px; color: var(--muted); }
+  .deadline-chip { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: var(--warn-glow); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.35); }
+  .ready-chip { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: var(--ok-glow); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.35); font-weight: 600; }
+  .brief-frame { width: 100%; min-height: 180px; max-height: 420px; border: 1px solid var(--border); border-radius: 6px; background: #fff; margin-top: 8px; }
+  .evidence-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .evidence-link { font-size: 11px; color: var(--accent); background: var(--accent-glow); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 4px; padding: 2px 6px; cursor: pointer; }
+  .updates-box { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: var(--card-alt); border: 1px solid var(--border); font-size: 11px; }
+  .hq-popover { margin-top: 8px; padding: 10px; border-radius: 8px; background: #0f172a; border: 1px solid rgba(56, 189, 248, 0.45); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-size: 12px; }
+  .hq-popover input[type="text"], .hq-popover input[type="datetime-local"], .hq-popover select { width: 100%; margin-top: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--card-alt); color: var(--text); font-size: 12px; }
+  .hq-popover .pop-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 8px; flex-wrap: wrap; }
+  .hq-popover-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
+  .undo-toast { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: 8px; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.4); color: #bbf7d0; font-size: 12px; }
 </style>
 </head>
 <body{{if .StaticMode}} data-static-mode="1"{{end}}>
@@ -342,6 +355,31 @@
 
 <!-- ==================== TAB 1: NEEDS ME ==================== -->
 <section class="tab-panel {{if eq $defTab "needs_me"}}active{{end}}" id="panel-needs_me">
+  <div id="prepared-feed-section">
+  {{if .ProactiveV3.PreparedItems}}
+    <h2>
+      <span>Prepared for You (<span id="prepared-count">{{len .ProactiveV3.PreparedItems}}</span>)</span>
+      <span class="muted h2-sub">Ready-to-Act Briefings · Isolated Preview</span>
+    </h2>
+    <div id="prepared-feed-list">
+      {{range $idx, $it := .ProactiveV3.PreparedItems}}
+      <div class="card prepared-card" id="prepared-{{$it.ID}}" data-rev="{{$it.Revision}}"{{if ge $idx 3}} style="display:none"{{end}}>
+        <div class="meta-row">
+          <strong style="font-size:13px">{{$it.Title}}</strong>
+          <div style="display:flex;gap:4px;align-items:center">
+            {{if $it.DeadlineAt}}<time class="deadline-chip" datetime="{{$it.DeadlineAt}}">Due {{$it.DeadlineAt}}</time>{{end}}
+            <span class="badge {{if $it.Tainted}}badge-warn{{else}}badge-info{{end}}">{{if $it.Tainted}}external{{else}}local{{end}}</span>
+          </div>
+        </div>
+        <div class="muted" style="margin:4px 0;color:#cbd5e1">{{if $it.InShort}}{{$it.InShort}}{{else if $it.PrepSummary}}{{$it.PrepSummary}}{{else}}{{$it.Summary}}{{end}}</div>
+        {{if $it.WhyNow}}<div class="muted" style="font-size:11px">Why now: {{$it.WhyNow}}</div>{{end}}
+        {{if $it.Updates}}<div class="muted" style="font-size:11px;margin-top:4px">Updates ({{len $it.Updates}})</div>{{end}}
+      </div>
+      {{end}}
+    </div>
+  {{end}}
+  </div>
+
   <h2>
     <span>Pending Approvals (<span id="pending-count">{{len .Pending}}</span>)</span>
     <span class="muted h2-sub">1-Tap Cryptographic SHA-256 Authorization</span>
@@ -1118,6 +1156,86 @@ let latestState = null;
 let activeTokenWindow = 'today';
 let memSearchQuery = '';
 let memScopeFilter = 'all';
+let showAllPrepared = false;
+const expandedPreparedBriefs = new Set();
+const expandedPreparedUpdates = new Set();
+const preparedBriefCache = new Map();
+let activeInlinePopover = null;
+
+function closeInlinePopover() {
+  if (activeInlinePopover && activeInlinePopover.parentElement) {
+    activeInlinePopover.remove();
+  }
+  activeInlinePopover = null;
+}
+
+function mountInlinePopover(anchorBtn, buildFn) {
+  closeInlinePopover();
+  const host = (anchorBtn && anchorBtn.closest && anchorBtn.closest('.card')) || (anchorBtn && anchorBtn.parentElement) || document.body;
+  const pop = document.createElement('div');
+  pop.className = 'hq-popover';
+  pop.setAttribute('role', 'dialog');
+  buildFn(pop);
+  host.appendChild(pop);
+  activeInlinePopover = pop;
+  const focusable = pop.querySelector('input, select, button');
+  if (focusable) focusable.focus();
+  return pop;
+}
+
+function hqInlineConfirm(anchorBtn, message, confirmLabel, onConfirm) {
+  mountInlinePopover(anchorBtn, (pop) => {
+    pop.innerHTML = '<div>' + escapeHTML(message) + '</div>' +
+      '<div class="pop-actions">' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-pop-cancel="1">Cancel</button>' +
+      '<button type="button" class="btn btn-approve btn-sm" data-pop-ok="1">' + escapeHTML(confirmLabel || 'Confirm') + '</button>' +
+      '</div>';
+    pop.querySelector('[data-pop-cancel]').addEventListener('click', closeInlinePopover);
+    pop.querySelector('[data-pop-ok]').addEventListener('click', () => {
+      closeInlinePopover();
+      onConfirm();
+    });
+  });
+}
+
+function hqInlinePrompt(anchorBtn, message, defaultValue, submitLabel, onSubmit) {
+  mountInlinePopover(anchorBtn, (pop) => {
+    pop.innerHTML = '<div>' + escapeHTML(message) + '</div>' +
+      '<input type="text" data-pop-input="1" value="' + escapeHTML(defaultValue || '') + '">' +
+      '<div class="pop-actions">' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-pop-cancel="1">Cancel</button>' +
+      '<button type="button" class="btn btn-approve btn-sm" data-pop-ok="1">' + escapeHTML(submitLabel || 'Submit') + '</button>' +
+      '</div>';
+    const inp = pop.querySelector('[data-pop-input]');
+    const commit = () => {
+      const val = inp ? inp.value : '';
+      closeInlinePopover();
+      onSubmit(val);
+    };
+    pop.querySelector('[data-pop-cancel]').addEventListener('click', closeInlinePopover);
+    pop.querySelector('[data-pop-ok]').addEventListener('click', commit);
+    if (inp) inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') commit(); if (e.key === 'Escape') closeInlinePopover(); });
+  });
+}
+
+function showUndoToast(message, onUndo) {
+  const container = document.getElementById('flash-container');
+  if (!container) return;
+  const toast = document.createElement('div');
+  toast.className = 'undo-toast';
+  toast.innerHTML = '<span>' + escapeHTML(message) + '</span>' +
+    '<div style="display:flex;gap:6px"><button type="button" class="btn btn-secondary btn-sm" data-undo-btn="1">Undo</button>' +
+    '<button type="button" class="btn" style="background:none;color:inherit;padding:0 4px" data-undo-close="1">✕</button></div>';
+  container.innerHTML = '';
+  container.appendChild(toast);
+  const timer = setTimeout(() => { if (toast.parentElement) toast.remove(); }, 5000);
+  toast.querySelector('[data-undo-close]').addEventListener('click', () => { clearTimeout(timer); toast.remove(); });
+  toast.querySelector('[data-undo-btn]').addEventListener('click', async () => {
+    clearTimeout(timer);
+    toast.remove();
+    await onUndo();
+  });
+}
 
 function hqFetch(url, options) {
   options = options || {};
@@ -1213,6 +1331,9 @@ function activateTab(tabId, persist) {
     btn.addEventListener('click', () => {
       activeTokenWindow = btn.getAttribute('data-win') || 'today';
       document.querySelectorAll('.win-btn').forEach(x => x.classList.toggle('active', x === btn));
+      if (latestState && latestState.proactiveV3) {
+        renderPreparedFeed(latestState.proactiveV3.preparedItems || []);
+      }
       if (latestState && latestState.observability) {
         renderTokensTab(latestState.observability);
       }
@@ -1252,11 +1373,16 @@ async function hqPost(url, payload, fallbackMsg, extractMsg) {
       body: JSON.stringify(Object.assign({}, payload || {}, { csrf_token: CSRF_TOKEN }))
     });
     const data = await res.json();
-    const msg = extractMsg ? extractMsg(data) : (data.message || data.error || fallbackMsg);
+    const isConflict = res.status === 409 || Boolean(data && data.conflict);
+    const msg = isConflict
+      ? ('Card updated since last view — refreshed (' + (data.error || '409 conflict') + ')')
+      : (extractMsg ? extractMsg(data) : (data.message || data.error || fallbackMsg));
     showFlash(msg || fallbackMsg, !data.ok);
     await refreshState();
+    return { status: res.status, data: data };
   } catch (err) {
     showFlash('Error: ' + (err && err.message ? err.message : fallbackMsg), true);
+    return { status: 0, data: null };
   }
 }
 
@@ -1310,7 +1436,179 @@ function fallbackCopyText(text, onDone) {
   }
 }
 
+async function togglePreparedBrief(id, rev) {
+  if (expandedPreparedBriefs.has(id)) {
+    expandedPreparedBriefs.delete(id);
+    if (latestState && latestState.proactiveV3) renderPreparedFeed(latestState.proactiveV3.preparedItems || []);
+    return;
+  }
+  expandedPreparedBriefs.add(id);
+  const key = id + ':' + (rev || 1);
+  if (!preparedBriefCache.has(key)) {
+    try {
+      const res = await hqFetch('/api/briefs/' + encodeURIComponent(id), { headers: { 'Accept': 'text/html' } });
+      if (res.ok) {
+        preparedBriefCache.set(key, await res.text());
+      } else {
+        preparedBriefCache.set(key, '<p style="font-family:sans-serif;font-size:12px">Brief unavailable (HTTP ' + res.status + ').</p>');
+      }
+    } catch (e) {
+      preparedBriefCache.set(key, '<p style="font-family:sans-serif;font-size:12px">Brief fetch failed.</p>');
+    }
+  }
+  if (latestState && latestState.proactiveV3) renderPreparedFeed(latestState.proactiveV3.preparedItems || []);
+}
+
+function openPreparedSnoozePopover(anchorBtn, id) {
+  const defaultFallback = new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 16);
+  mountInlinePopover(anchorBtn, (pop) => {
+    pop.innerHTML = '<div><strong>Snooze prepared item</strong></div>' +
+      '<div class="pop-actions" style="justify-content:flex-start;margin-top:6px">' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-sn-dur="1h">1h</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-sn-dur="4h">4h</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-sn-dur="24h">24h</button>' +
+      '</div>' +
+      '<div class="muted" style="margin-top:8px;font-size:11px">Or wake on condition (mandatory fallback TTL):</div>' +
+      '<div class="hq-popover-row">' +
+      '<select data-sn-kind="1">' +
+      '<option value="">-- Condition --</option>' +
+      '<option value="thread_reply">thread_reply</option>' +
+      '<option value="ci_status_change">ci_status_change</option>' +
+      '<option value="review_activity">review_activity</option>' +
+      '<option value="workspace_change">workspace_change</option>' +
+      '<option value="goal_due">goal_due</option>' +
+      '<option value="time">time</option>' +
+      '</select>' +
+      '<input type="text" data-sn-target="1" placeholder="Target value (optional)">' +
+      '</div>' +
+      '<input type="datetime-local" data-sn-fb="1" value="' + escapeHTML(defaultFallback) + '">' +
+      '<div class="pop-actions">' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-pop-cancel="1">Cancel</button>' +
+      '<button type="button" class="btn btn-approve btn-sm" data-sn-save="1">Set Wake</button>' +
+      '</div>';
+    pop.querySelector('[data-pop-cancel]').addEventListener('click', closeInlinePopover);
+    pop.querySelectorAll('[data-sn-dur]').forEach(b => b.addEventListener('click', () => {
+      const dur = b.getAttribute('data-sn-dur');
+      closeInlinePopover();
+      hqPost('/api/prepared/snooze', { id: id, duration: dur }, 'Snoozed ' + id);
+    }));
+    pop.querySelector('[data-sn-save]').addEventListener('click', () => {
+      const kind = (pop.querySelector('[data-sn-kind]') || {}).value || '';
+      const targetVal = ((pop.querySelector('[data-sn-target]') || {}).value || '').trim();
+      const fbRaw = (pop.querySelector('[data-sn-fb]') || {}).value || '';
+      if (!kind || !fbRaw) {
+        showFlash('Select a wake condition and fallback time', true);
+        return;
+      }
+      const fbISO = new Date(fbRaw).toISOString();
+      const item = ((latestState && latestState.proactiveV3 && latestState.proactiveV3.preparedItems) || []).find(x => x.id === id) || {};
+      closeInlinePopover();
+      hqPost('/api/prepared/snooze', {
+        id: id,
+        wakePredicate: {
+          kind: kind,
+          connector: item.connector || '',
+          account: item.account || '',
+          threadKey: item.threadKey || '',
+          entityKey: item.entityKey || '',
+          targetValue: targetVal,
+          fallbackAt: fbISO
+        }
+      }, 'Snoozed until ' + kind);
+    });
+  });
+}
+
+function renderPreparedFeed(items) {
+  const sec = document.getElementById('prepared-feed-section');
+  if (!sec) return;
+  items = Array.isArray(items) ? items.slice(0, 10) : [];
+  if (items.length === 0) {
+    sec.innerHTML = '';
+    return;
+  }
+  const visible = showAllPrepared ? items : items.slice(0, 3);
+  let html = '<h2><span>Prepared for You (<span id="prepared-count">' + items.length + '</span>)</span>' +
+    '<span class="muted h2-sub">Ready-to-Act Briefings · Isolated Preview</span></h2><div id="prepared-feed-list">';
+  for (const it of visible) {
+    const rev = it.revision && it.revision > 0 ? it.revision : 1;
+    const decisions = Array.isArray(it.decisions) ? it.decisions : [];
+    const primaryApprove = decisions.find(d => d.kind === 'approve_proposal');
+    const readyTag = primaryApprove ? '<span class="ready-chip">Ready: ' + escapeHTML(primaryApprove.label) + '</span>' : '';
+    const dlTag = it.deadlineAt ? '<time class="deadline-chip" datetime="' + escapeHTML(it.deadlineAt) + '">Due ' + escapeHTML(it.deadlineAt) + '</time>' : '';
+    const provTag = '<span class="badge ' + (it.tainted ? 'badge-warn' : 'badge-info') + '">' + (it.tainted ? 'external' : 'local') + '</span>';
+    const bodyText = it.inShort || it.prepSummary || it.summary || '';
+    const updates = Array.isArray(it.updates) ? it.updates : [];
+    let updHtml = '';
+    if (updates.length > 0) {
+      const openU = expandedPreparedUpdates.has(it.id);
+      updHtml = '<div style="margin-top:4px"><button type="button" class="btn btn-secondary btn-sm" style="font-size:10px;padding:1px 6px" data-hq-action="prepared-toggle-updates" data-id="' + escapeHTML(it.id) + '">Updates (' + updates.length + ')' + (openU ? ' ▾' : ' ▸') + '</button></div>';
+      if (openU) {
+        updHtml += '<div class="updates-box">' + updates.map(u => '<div><code>r' + escapeHTML(u.revision) + '</code> ' + escapeHTML(u.at || '') + ' — ' + escapeHTML(u.summary || '') + '</div>').join('') + '</div>';
+      }
+    }
+    const evidence = Array.isArray(it.evidence) ? it.evidence.filter(e => e && typeof e.url === 'string' && e.url.startsWith('https://')) : [];
+    let evHtml = '';
+    if (evidence.length > 0) {
+      evHtml = '<div class="evidence-row">' + evidence.map(e => '<button type="button" class="evidence-link" data-hq-action="open-external" data-url="' + escapeHTML(e.url) + '">↗ ' + escapeHTML(e.label || e.url) + '</button>').join('') + '</div>';
+    }
+    let btns = '';
+    for (const opt of decisions) {
+      if (opt.kind === 'approve_proposal') {
+        const sha = opt.proposalSha || '';
+        const shortS = sha ? sha.slice(0, 12) : '';
+        btns += '<button type="button" class="btn btn-approve btn-sm" data-hq-action="prepared-approve" data-id="' + escapeHTML(it.id) + '" data-opt="' + escapeHTML(opt.id) + '" data-sha="' + escapeHTML(sha) + '" data-rev="' + rev + '" data-preview="' + escapeHTML(opt.preview || opt.label) + '">✓ ' + escapeHTML(opt.label) + (shortS ? ' (' + escapeHTML(shortS) + ')' : '') + '</button>';
+      } else {
+        btns += '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="outbox-act" data-id="' + escapeHTML(it.id) + '" data-opt="' + escapeHTML(opt.id) + '" data-rev="' + rev + '">' + escapeHTML(opt.label) + '</button>';
+      }
+    }
+    if (it.briefRelPath && !IS_STATIC) {
+      const openB = expandedPreparedBriefs.has(it.id);
+      btns += '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-brief" data-id="' + escapeHTML(it.id) + '" data-rev="' + rev + '">' + (openB ? 'Hide Brief' : 'View Brief') + '</button>';
+    }
+    if (!IS_STATIC) {
+      btns += '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-resolve" data-id="' + escapeHTML(it.id) + '">Resolve</button>';
+      btns += '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-snooze" data-id="' + escapeHTML(it.id) + '">Snooze</button>';
+      btns += '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-not-useful" data-id="' + escapeHTML(it.id) + '">Not Useful</button>';
+      btns += '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-open-thread" data-id="' + escapeHTML(it.id) + '">Open Thread</button>';
+    }
+    html += '<div class="card prepared-card" id="prepared-' + escapeHTML(it.id) + '" data-rev="' + rev + '">' +
+      '<div class="meta-row"><strong style="font-size:13px">' + escapeHTML(it.title) + '</strong><div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">' + readyTag + dlTag + provTag + '</div></div>' +
+      (bodyText ? '<div class="muted" style="margin:4px 0;color:#cbd5e1">' + escapeHTML(bodyText) + '</div>' : '') +
+      (it.whyNow ? '<div class="muted" style="font-size:11px">Why now: ' + escapeHTML(it.whyNow) + '</div>' : '') +
+      evHtml + updHtml +
+      '<div class="actions" style="margin-top:8px">' + btns + '</div>' +
+      (expandedPreparedBriefs.has(it.id) ? '<div class="brief-slot" data-brief-id="' + escapeHTML(it.id) + '" data-brief-rev="' + rev + '"></div>' : '') +
+      '</div>';
+  }
+  if (items.length > 3) {
+    html += '<div style="margin-top:6px"><button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-show-toggle">' +
+      (showAllPrepared ? 'Show Fewer' : ('Show ' + (items.length - 3) + ' More')) + '</button></div>';
+  }
+  sec.innerHTML = html + '</div>';
+  sec.querySelectorAll('.brief-slot').forEach(slot => {
+    const bid = slot.getAttribute('data-brief-id');
+    const brev = slot.getAttribute('data-brief-rev');
+    const cached = preparedBriefCache.get(bid + ':' + brev) || '';
+    const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', '');
+    frame.className = 'brief-frame';
+    frame.title = 'Prepared Brief ' + bid;
+    frame.srcdoc = cached;
+    slot.appendChild(frame);
+  });
+}
+
 document.addEventListener('click', function(ev) {
+  if (!IS_STATIC) {
+    const convLink = ev.target && ev.target.closest ? ev.target.closest('a[href^="conversation://"]') : null;
+    if (convLink && window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function') {
+      ev.preventDefault();
+      const cid = convLink.getAttribute('href').slice('conversation://'.length);
+      if (cid) window.sidecar.ui.toggleConversation(cid, { split: 'right' });
+      return;
+    }
+  }
   const btn = ev.target && ev.target.closest ? ev.target.closest('[data-hq-action]') : null;
   if (!btn) return;
   const act = btn.getAttribute('data-hq-action') || '';
@@ -1322,12 +1620,13 @@ document.addEventListener('click', function(ev) {
   }
   if (act === 'approve') {
     const sha = btn.getAttribute('data-sha') || '';
-    if (!confirm('Execute approved action for proposal ' + id + ' (sha256: ' + sha + ')?')) return;
-    hqPost('/api/approve', { id: id, sha256: sha }, 'Approved ' + id);
+    hqInlineConfirm(btn, 'Execute approved action for proposal ' + id + ' (sha256: ' + sha + ')?', 'Approve & Execute', () => {
+      hqPost('/api/approve', { id: id, sha256: sha }, 'Approved ' + id);
+    });
   } else if (act === 'reject') {
-    const reason = prompt('Reason for rejecting ' + id + ' (optional):', 'Rejected via HQ Console');
-    if (reason === null) return;
-    hqPost('/api/reject', { id: id, reason: reason }, 'Rejected ' + id);
+    hqInlinePrompt(btn, 'Reason for rejecting ' + id + ' (optional):', 'Rejected via HQ Console', 'Reject', (reason) => {
+      hqPost('/api/reject', { id: id, reason: reason }, 'Rejected ' + id);
+    });
   } else if (act === 'complete-task') {
     const slug = btn.getAttribute('data-slug') || '';
     hqPost('/api/tasks/complete', { slug: slug }, 'Completed ' + slug);
@@ -1336,11 +1635,13 @@ document.addEventListener('click', function(ev) {
     hqPost('/api/tasks/archive', { slug: slug }, 'Archived ' + slug);
   } else if (act === 'idea-action' && id) {
     const op = btn.getAttribute('data-idea-op') || '';
-    let reason = '';
     if (op === 'dismiss') {
-      reason = prompt('Optional reason for dismissing idea ' + id + ':', 'Not relevant right now') || '';
+      hqInlinePrompt(btn, 'Optional reason for dismissing idea ' + id + ':', 'Not relevant right now', 'Dismiss', (reason) => {
+        hqPost('/api/ideas/action', { id: id, action: op, reason: reason, duration: '24h' }, 'Updated ' + id);
+      });
+      return;
     }
-    hqPost('/api/ideas/action', { id: id, action: op, reason: reason, duration: '24h' }, 'Updated ' + id);
+    hqPost('/api/ideas/action', { id: id, action: op, reason: '', duration: '24h' }, 'Updated ' + id);
   } else if (act === 'space-override' && id) {
     const mode = btn.getAttribute('data-mode') || 'auto';
     hqPost('/api/console-spaces/set', { id: id, mode: mode }, 'Updated space ' + id);
@@ -1349,14 +1650,60 @@ document.addEventListener('click', function(ev) {
     hqPost('/api/triggers/action', { id: id, action: op }, 'Updated schedule ' + id);
   } else if (act === 'outbox-act' && id) {
     const opt = btn.getAttribute('data-opt') || '';
-    hqPost('/api/outbox/act', { id: id, option: opt }, 'Updated decision', d => (d.result && d.result.summary) || d.error || 'Updated decision');
+    const sha = btn.getAttribute('data-sha') || '';
+    const rev = parseInt(btn.getAttribute('data-rev') || '0', 10) || 0;
+    hqPost('/api/outbox/act', { id: id, option: opt, renderedProposalSHA256: sha, itemRevision: rev }, 'Updated decision', d => (d.result && d.result.summary) || d.error || 'Updated decision');
+  } else if (act === 'prepared-approve' && id) {
+    const opt = btn.getAttribute('data-opt') || '';
+    const sha = btn.getAttribute('data-sha') || '';
+    const rev = parseInt(btn.getAttribute('data-rev') || '1', 10) || 1;
+    const prev = btn.getAttribute('data-preview') || opt;
+    hqInlineConfirm(btn, 'Approve & execute: ' + prev + (sha ? ' (sha256: ' + sha.slice(0, 12) + ', rev ' + rev + ')' : ''), 'Approve & Execute', () => {
+      hqPost('/api/prepared/act', { itemID: id, optID: opt, renderedProposalSHA256: sha, itemRevision: rev }, 'Approved ' + id, d => (d.result && d.result.summary) || d.error || 'Approved');
+    });
+  } else if (act === 'prepared-brief' && id) {
+    togglePreparedBrief(id, btn.getAttribute('data-rev') || '1');
+  } else if (act === 'prepared-toggle-updates' && id) {
+    if (expandedPreparedUpdates.has(id)) expandedPreparedUpdates.delete(id); else expandedPreparedUpdates.add(id);
+    if (latestState && latestState.proactiveV3) renderPreparedFeed(latestState.proactiveV3.preparedItems || []);
+  } else if (act === 'prepared-show-toggle') {
+    showAllPrepared = !showAllPrepared;
+    if (latestState && latestState.proactiveV3) renderPreparedFeed(latestState.proactiveV3.preparedItems || []);
+  } else if (act === 'prepared-resolve' && id) {
+    hqPost('/api/prepared/resolve', { id: id }, 'Resolved ' + id).then(r => {
+      if (r && r.data && r.data.ok) {
+        const prevStatus = r.data.previousStatus || 'delivered';
+        showUndoToast('Resolved ' + id, () => hqPost('/api/prepared/undo', { id: id, previousStatus: prevStatus }, 'Restored ' + id));
+      }
+    });
+  } else if (act === 'prepared-snooze' && id) {
+    openPreparedSnoozePopover(btn, id);
+  } else if (act === 'prepared-not-useful' && id) {
+    hqInlinePrompt(btn, 'Not useful — why? (optional; added as an Avoid rule in memory/rules/explicit.md)', '', 'Dismiss', (note) => {
+      hqPost('/api/prepared/not-useful', { id: id, userNote: note }, 'Dismissed ' + id, d => d.ruleAdded ? 'Dismissed & saved Avoid rule' : 'Dismissed');
+    });
+  } else if (act === 'prepared-open-thread' && id) {
+    hqPost('/api/prepared/open-thread', { id: id }, 'Opened thread', d => d.ok ? 'Opened thread ' + (d.conversationId || '') : (d.error || 'Open thread failed')).then(r => {
+      if (r && r.data && r.data.ok && r.data.conversationId && window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function') {
+        window.sidecar.ui.toggleConversation(r.data.conversationId, { split: 'right' });
+      }
+    });
+  } else if (act === 'open-external') {
+    const u = btn.getAttribute('data-url') || '';
+    if (!u.startsWith('https://')) return;
+    if (window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.openExternal === 'function') {
+      window.sidecar.ui.openExternal(u);
+    } else {
+      window.open(u, '_blank', 'noopener,noreferrer');
+    }
   } else if (act === 'restage-proposal' && id) {
     hqPost('/api/approvals/restage', { id: id }, 'Restage failed', d => d.ok ? ('Restaged as ' + (d.proposal && d.proposal.id)) : (d.error || 'Restage failed'));
   } else if (act === 'dismiss-expired' && id) {
     hqPost('/api/approvals/dismiss-expired', { id: id }, 'Dismiss failed', d => d.ok ? ('Dismissed expired ' + id) : (d.error || 'Dismiss failed'));
   } else if (act === 'memory-prune-fact' && id) {
-    if (!confirm('Soft-expire verified fact ' + id + ' from active memory?')) return;
-    hqPost('/api/memory/prune-fact', { id: id }, 'Pruned ' + id);
+    hqInlineConfirm(btn, 'Soft-expire verified fact ' + id + ' from active memory?', 'Prune Fact', () => {
+      hqPost('/api/memory/prune-fact', { id: id }, 'Pruned ' + id);
+    });
   } else if (act === 'memory-compact') {
     hqPost('/api/memory/compact-facts', {}, 'Compacted facts');
   } else if (act === 'memory-profile-cmd') {
@@ -1855,12 +2202,13 @@ function renderAllFromState(state) {
   const pv3 = state.proactiveV3 || {};
   const pending = state.pending || [];
   const expired = pv3.expiredProposals || [];
+  const prepared = pv3.preparedItems || [];
   const decisions = pv3.decisionCards || [];
   const tasks = state.tasks || [];
   const ideas = state.ideas || [];
   const workspaces = state.workspaces || [];
   const schedules = state.schedules || [];
-  const actionTotal = pending.length + expired.length + decisions.length;
+  const actionTotal = pending.length + expired.length + prepared.length + decisions.length;
 
   const upd = document.getElementById('last-updated');
   if (upd && state.updatedAt) upd.textContent = 'Updated ' + state.updatedAt;
@@ -1883,6 +2231,9 @@ function renderAllFromState(state) {
   const tbTok = document.getElementById('tab-badge-tokens');
   if (tbTok) { tbTok.textContent = fmtTokens(obs.todayUncachedTokens); tbTok.className = 'tab-count' + ((obs.totalAnomalies || 0) > 0 ? ' warn' : ''); }
   setText('tab-badge-ops', schedules.length);
+
+  // 0. Needs Me: Prepared for You (RFC-0038 §4.6)
+  renderPreparedFeed(prepared);
 
   // 1. Needs Me: Pending Approvals (preserving ExpiresAt & Contextual PII Warning!)
   setText('pending-count', pending.length);
@@ -1948,7 +2299,7 @@ function renderAllFromState(state) {
         let btns = '';
         for (const opt of (dc.decisions || [])) {
           const cls = opt.recommended ? 'btn-approve' : 'btn-secondary';
-          btns += '<button type="button" class="btn ' + cls + '" style="font-size:11px;padding:4px 8px" data-hq-action="outbox-act" data-id="' + escapeHTML(dc.id) + '" data-opt="' + escapeHTML(opt.id) + '">' + escapeHTML(opt.label) + '</button>';
+          btns += '<button type="button" class="btn ' + cls + '" style="font-size:11px;padding:4px 8px" data-hq-action="outbox-act" data-id="' + escapeHTML(dc.id) + '" data-opt="' + escapeHTML(opt.id) + '" data-sha="' + escapeHTML(opt.proposalSha || '') + '" data-rev="' + (dc.revision || 1) + '">' + escapeHTML(opt.label) + '</button>';
         }
         dHtml += '<div class="card" id="decision-' + escapeHTML(dc.id) + '">' +
           '<div class="meta-row"><strong>⚡ ' + escapeHTML(dc.title) + '</strong><span class="badge badge-info">' + escapeHTML(dc.sourceSkill) + '</span></div>' +
@@ -2111,6 +2462,9 @@ function renderAllFromState(state) {
     const el = document.getElementById('hq-bootstrap-state');
     if (el && el.textContent) {
       latestState = JSON.parse(el.textContent);
+      if (latestState && latestState.proactiveV3) {
+        renderPreparedFeed(latestState.proactiveV3.preparedItems || []);
+      }
       if (latestState && latestState.observability) {
         renderTokensTab(latestState.observability);
       }

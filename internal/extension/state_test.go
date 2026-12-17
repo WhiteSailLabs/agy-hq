@@ -218,31 +218,47 @@ func TestConsoleSidecarHandlerAuthAndProxy(t *testing.T) {
 		t.Fatalf("expected 401 without token, got %d", resp1.StatusCode)
 	}
 
-	// 2. GET /?token=... mints HttpOnly session cookie, which authorizes subsequent POST
+	// 2. GET /?token=... succeeds ONCE with zero session cookies (RFC-0038 cookieless proxy); replay fails 401.
 	resp2, err := http.Get(srv.URL + "/?token=secret-ui-tok-123")
 	if err != nil {
 		t.Fatalf("GET with token: %v", err)
 	}
 	_ = resp2.Body.Close()
-	var sessionCookie *http.Cookie
-	for _, c := range resp2.Cookies() {
-		if c.Name == "hq_sidecar_session" {
-			sessionCookie = c
-		}
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on first GET /?token=, got %d", resp2.StatusCode)
 	}
-	if sessionCookie == nil || !sessionCookie.HttpOnly {
-		t.Fatalf("expected HttpOnly hq_sidecar_session cookie, got %+v", sessionCookie)
+	if len(resp2.Cookies()) != 0 {
+		t.Fatalf("expected zero cookies (no hq_sidecar_session), got %+v", resp2.Cookies())
+	}
+	respReplay, err := http.Get(srv.URL + "/?token=secret-ui-tok-123")
+	if err != nil {
+		t.Fatalf("replay GET with token: %v", err)
+	}
+	_ = respReplay.Body.Close()
+	if respReplay.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on replayed single-use query token, got %d", respReplay.StatusCode)
+	}
+
+	// 3. POST /api/action with X-Sidecar-Token header succeeds 200; ?token= on /api/ is rejected 401.
+	reqBadAPI, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/action?token=secret-ui-tok-123", strings.NewReader(`{}`))
+	respBadAPI, err := http.DefaultClient.Do(reqBadAPI)
+	if err != nil {
+		t.Fatalf("POST with query token: %v", err)
+	}
+	_ = respBadAPI.Body.Close()
+	if respBadAPI.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for POST /api/ with query token only, got %d", respBadAPI.StatusCode)
 	}
 
 	req3, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/action", strings.NewReader(`{}`))
-	req3.AddCookie(sessionCookie)
+	req3.Header.Set("X-Sidecar-Token", "secret-ui-tok-123")
 	resp3, err := http.DefaultClient.Do(req3)
 	if err != nil {
-		t.Fatalf("POST with session cookie: %v", err)
+		t.Fatalf("POST with X-Sidecar-Token header: %v", err)
 	}
 	_ = resp3.Body.Close()
 	if resp3.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 with session cookie, got %d", resp3.StatusCode)
+		t.Fatalf("expected 200 with X-Sidecar-Token header, got %d", resp3.StatusCode)
 	}
 }
 

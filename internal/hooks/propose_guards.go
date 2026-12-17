@@ -96,6 +96,29 @@ func isBlockedEventsTokenShell(cmdLine string) bool {
 	})
 }
 
+// isBlockedSidecarShell detects quote/env/`go run`-wrapped invocations of `hq sidecar` (RFC-0038 §4.7).
+func isBlockedSidecarShell(cmdLine string) bool {
+	for _, seg := range obs.SplitShellSegmentsUnquoted(cmdLine) {
+		rest, ok := extractHQSegmentArgs(seg)
+		if !ok || len(rest) < 2 {
+			continue
+		}
+		for _, a := range rest[1:] {
+			if a == "--" {
+				break
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(a), "sidecar") {
+				return true
+			}
+			break
+		}
+	}
+	return false
+}
+
 // isBlockedEventsAPIShell detects direct shell references to the daemon `/api/events` endpoint.
 func isBlockedEventsAPIShell(cmdLine string) bool {
 	return reEventsAPIRoute.MatchString(cmdLine)

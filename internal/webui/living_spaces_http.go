@@ -13,7 +13,6 @@ import (
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/living"
 	"github.com/zjshen14/agy-hq/internal/outbox"
-	"github.com/zjshen14/agy-hq/internal/pulse"
 	"github.com/zjshen14/agy-hq/internal/timers"
 )
 
@@ -21,6 +20,7 @@ import (
 type ProactiveV3State struct {
 	LivingSpaces     []living.SpaceSummary          `json:"livingSpaces,omitempty"`
 	ExpiredProposals []approvals.InterventionRecord `json:"expiredProposals,omitempty"`
+	PreparedItems    []outbox.OutboxItem            `json:"preparedItems,omitempty"`
 	DecisionCards    []outbox.OutboxItem            `json:"decisionCards,omitempty"`
 	RecentActivity   []kernel.ActivityRecord        `json:"recentActivity,omitempty"`
 }
@@ -37,10 +37,15 @@ func enrichProactiveV3State(vaultDir string, state *DashboardState, now time.Tim
 	}
 	spaces, _ := living.List(vaultDir)
 	expired, _ := approvals.ListExpiredProposals(vaultDir, 7*24*time.Hour, now)
+	prepared := loadPreparedFeedItems(vaultDir, now)
+	preparedIDs := make(map[string]bool, len(prepared))
+	for _, p := range prepared {
+		preparedIDs[p.ID] = true
+	}
 	allInterrupts, _ := outbox.List(vaultDir, outbox.TierInterrupt, "", now)
 	var decisionCards []outbox.OutboxItem
 	for _, it := range allInterrupts {
-		if len(it.Decisions) == 0 {
+		if preparedIDs[it.ID] || len(it.Decisions) == 0 {
 			continue
 		}
 		if it.Status == outbox.StatusPending || it.Status == outbox.StatusDelivered {
@@ -53,6 +58,7 @@ func enrichProactiveV3State(vaultDir string, state *DashboardState, now time.Tim
 	state.ProactiveV3 = ProactiveV3State{
 		LivingSpaces:     spaces,
 		ExpiredProposals: expired,
+		PreparedItems:    prepared,
 		DecisionCards:    decisionCards,
 		RecentActivity:   kernel.LoadRecentActivity(vaultDir, 10),
 	}
@@ -156,16 +162,10 @@ func registerProactiveV3Routes(mux *http.ServeMux, vaultDir, csrfToken string) {
 		_, _ = w.Write([]byte(shell))
 	})
 
-	registerCSRFPost(mux, vaultDir, csrfToken, "/api/outbox/act", true, func(p postActionPayload) csrfPostResult {
-		res, err := pulse.ExecuteDecisionWithContext(vaultDir, p.ID, p.Option, pulse.DecisionExecContext{
-			Source:              pulse.DecisionSourceDaemonHTTP,
-			ExpectedProposalSHA: p.SHA256,
-		}, time.Now())
-		if err != nil {
-			return csrfPostResult{OK: false, StatusCode: http.StatusBadRequest, Message: "Decision failed: " + err.Error(), ErrMsg: err.Error()}
-		}
-		return csrfPostResult{OK: true, Message: res.Summary, Extra: map[string]interface{}{"result": res}}
+	mux.HandleFunc("/api/outbox/act", func(w http.ResponseWriter, r *http.Request) {
+		handleOutboxActWithConflict(w, r, vaultDir, csrfToken)
 	})
+	registerPreparedRoutes(mux, vaultDir, csrfToken)
 
 	registerCSRFPost(mux, vaultDir, csrfToken, "/api/approvals/restage", true, func(p postActionPayload) csrfPostResult {
 		fresh, err := approvals.RestageExpiredProposal(vaultDir, p.ID, time.Now())

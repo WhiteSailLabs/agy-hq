@@ -5020,22 +5020,23 @@ func TestCUJ34_ExtensionPacksTrustAndHostPortability(t *testing.T) {
 	}
 	_ = unauthResp.Body.Close()
 
-	// Authenticated GET with `?token=` exchanges `hq_sidecar_session` cookie; subsequent POST with cookie succeeds 200 OK
+	// Authenticated GET with single-use `?token=` succeeds with zero cookies (RFC-0038 cookieless proxy);
+	// subsequent POST requires constant-time `X-Sidecar-Token` header.
 	authGet, err := http.Get(sidecarSrv.URL + "/?token=ui-secret-token-34")
 	if err != nil || authGet.StatusCode != http.StatusOK {
 		t.Fatalf("authenticated GET failed: err=%v resp=%v", err, authGet)
 	}
 	cookies := authGet.Cookies()
 	_ = authGet.Body.Close()
-	if len(cookies) == 0 {
-		t.Fatal("expected SameSite=Strict session cookie from authenticated GET")
+	if len(cookies) != 0 {
+		t.Fatalf("expected zero cookies from cookieless sidecar GET, got %+v", cookies)
 	}
 
 	postReq, _ := http.NewRequest(http.MethodPost, sidecarSrv.URL+"/api/action", strings.NewReader(`{}`))
-	postReq.AddCookie(cookies[0])
+	postReq.Header.Set("X-Sidecar-Token", "ui-secret-token-34")
 	postResp, err := http.DefaultClient.Do(postReq)
 	if err != nil || postResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected cookie-authenticated POST 200 OK, err=%v resp=%v", err, postResp)
+		t.Fatalf("expected header-authenticated POST 200 OK, err=%v resp=%v", err, postResp)
 	}
 	_ = postResp.Body.Close()
 }

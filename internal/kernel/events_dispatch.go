@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/channels"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/outbox"
+	"github.com/zjshen14/agy-hq/internal/proactive"
 	"github.com/zjshen14/agy-hq/internal/routing"
 	"github.com/zjshen14/agy-hq/internal/watcher"
 )
@@ -947,29 +949,91 @@ func enqueueQueuedInboxFile(vaultDir, dstPath, name string, now time.Time) {
 	}, now)
 }
 
-// DispatchOutboxToFrontDesk delivers pending `interrupt` outbox notifications to the active
-// `[HQ] Front Desk` conversation when leased and reachable, persisting anti-repetition records
-// in `local/memory/reported.jsonl` and retrying with exponential backoff on transient failures.
+func shouldSendInterruptToFrontDesk(it outbox.OutboxItem, consolePrimary bool) bool {
+	if !consolePrimary {
+		return true
+	}
+	if it.Critical && !it.Tainted {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(it.SourceSkill), "schedule") && !it.Tainted
+}
+
+func isOwnerIdleMoreThan(vaultDir string, threshold time.Duration, now time.Time) bool {
+	raw, err := os.ReadFile(filepath.Join(vaultDir, "memory", "radar", "presence.json"))
+	if err != nil {
+		return false
+	}
+	var pres struct {
+		LastHumanActivityAt string `json:"last_human_activity_at"`
+	}
+	if json.Unmarshal(raw, &pres) != nil || strings.TrimSpace(pres.LastHumanActivityAt) == "" {
+		return false
+	}
+	ts, err := time.Parse(time.RFC3339, strings.TrimSpace(pres.LastHumanActivityAt))
+	if err != nil {
+		return false
+	}
+	return now.Sub(ts) > threshold
+}
+
+// DispatchOutboxToFrontDesk executes RFC-0038's unified 2-pass interrupt dispatch:
+// Pass 1 evaluates both leased and vacant pending interrupts once through corroboration + Stage C
+// and records per-surface timestamps (Console, Mobile, Front Desk or FrontDeskDeferred) without
+// failing or re-gating when LS is offline.
+// Pass 2 delivers deferred Front Desk items (< 24h old, still unacted) once Front Desk & LS are reachable.
 func DispatchOutboxToFrontDesk(vaultDir string, now time.Time, dryRun bool) (int, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	fd, ok := GetFrontDesk(vaultDir)
-	if !ok || strings.TrimSpace(fd.ConversationID) == "" {
-		_ = channels.EnqueuePendingInterruptsWhenDeskVacant(vaultDir, now)
-		fRep, _ := channels.SyncAndFlush(context.Background(), vaultDir, now, dryRun)
-		return fRep.NotificationsSent, nil
+	fd, hasFDLease := GetFrontDesk(vaultDir)
+	hasFD := hasFDLease && strings.TrimSpace(fd.ConversationID) != ""
+	deskCID := ""
+	if hasFD {
+		deskCID = strings.TrimSpace(fd.ConversationID)
 	}
-	delivered, err := outbox.DispatchPendingInterrupts(vaultDir, now, func(it outbox.OutboxItem, formattedCard string) error {
-		title := "[HQ Interrupt] " + it.Title
-		_, dErr := DeliverMessageToSession(vaultDir, fd.ConversationID, title, formattedCard, dryRun)
-		return dErr
+	hasLS := dryRun || HasReachableLSSession(vaultDir)
+	pCfg := proactive.LoadConfig(vaultDir)
+	away := !hasFD || !hasLS || isOwnerIdleMoreThan(vaultDir, 10*time.Minute, now)
+	pushPolicy := strings.ToLower(strings.TrimSpace(pCfg.MobilePushPolicy))
+	if pushPolicy == "" {
+		pushPolicy = "when_away"
+	}
+
+	// Pass 1: Unified verification, Stage C editorial gate, and per-surface delivery.
+	delivered, err := outbox.DispatchPendingInterruptsUnified(vaultDir, now, func(it outbox.OutboxItem, formattedCard string) (outbox.DispatchSurfaceOutcome, error) {
+		surf := outbox.DispatchSurfaceOutcome{ConsoleSurfaced: true}
+		if shouldSendInterruptToFrontDesk(it, pCfg.ConsolePrimarySurface) {
+			if hasFD && hasLS {
+				title := "[HQ Interrupt] " + it.Title
+				if _, dErr := DeliverMessageToSession(vaultDir, deskCID, title, formattedCard, dryRun); dErr == nil {
+					surf.FrontDeskDelivered = true
+				} else {
+					surf.FrontDeskDeferred = true
+				}
+			} else {
+				surf.FrontDeskDeferred = true
+			}
+		}
+		shouldMobile := pushPolicy != "never" && (pushPolicy == "always" || away || (it.Critical && !it.Tainted))
+		if shouldMobile {
+			if mErr := channels.EnqueueOutboxInterrupts(vaultDir, deskCID, []outbox.OutboxItem{it}, now); mErr == nil {
+				surf.MobileQueued = true
+			}
+		}
+		return surf, nil
 	})
-	if len(delivered) > 0 {
-		_ = channels.EnqueueOutboxInterrupts(vaultDir, fd.ConversationID, delivered, now)
+
+	// Pass 2: Catch-up deferred Front Desk deliveries once leased and LS-reachable.
+	if hasFD && hasLS {
+		_, _ = outbox.DispatchDeferredFrontDesk(vaultDir, now, func(it outbox.OutboxItem, formattedCard string) error {
+			title := "[HQ Interrupt] " + it.Title
+			_, dErr := DeliverMessageToSession(vaultDir, deskCID, title, formattedCard, dryRun)
+			return dErr
+		})
 	}
 	if outbox.InQuietHoursForVault(vaultDir, outbox.LoadAttentionConfig(vaultDir), now) {
-		_ = channels.EnqueuePendingInterruptsForQuietExemptBridges(vaultDir, fd.ConversationID, now)
+		_ = channels.EnqueuePendingInterruptsForQuietExemptBridges(vaultDir, deskCID, now)
 	}
 	_, _ = channels.SyncAndFlush(context.Background(), vaultDir, now, dryRun)
 	return len(delivered), err

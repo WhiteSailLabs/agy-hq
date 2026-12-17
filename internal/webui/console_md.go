@@ -106,9 +106,9 @@ func syncMarkdownConsoleWithTrigger(vaultDir string, obsCacheMaxAge time.Duratio
 	fmt.Fprintf(&b, "# 🏛️ agy-hq Console & Live Status (%s)\n\n", time.Now().Format("2006-01-02 15:04:05"))
 	if state.hasFrontDesk && strings.TrimSpace(state.frontDesk.ArtifactDir) != "" {
 		livePath := filepath.ToSlash(filepath.Join(strings.TrimSpace(state.frontDesk.ArtifactDir), "hq_console_live.html"))
-		fmt.Fprintf(&b, "[📱 Interactive Mobile Console](file://%s) · [🎛️ Open Interactive Console (Side Pane)](sidecar://agy-hq-console/) · [🌐 Browser UI](http://127.0.0.1:4242)\n\n", livePath)
+		fmt.Fprintf(&b, "[📱 Interactive Mobile Console](file://%s) · [🎛️ Open Interactive Console (Side Pane)](sidecar://agy-hq/agy-hq-console/) · [🌐 Browser UI](http://127.0.0.1:4242)\n\n", livePath)
 	} else {
-		b.WriteString("[🎛️ Open Interactive Console (Side Pane)](sidecar://agy-hq-console/) · [🌐 Browser UI](http://127.0.0.1:4242)\n\n")
+		b.WriteString("[🎛️ Open Interactive Console (Side Pane)](sidecar://agy-hq/agy-hq-console/) · [🌐 Browser UI](http://127.0.0.1:4242)\n\n")
 	}
 
 	if len(state.Pending) > 0 {

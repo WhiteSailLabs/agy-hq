@@ -20,6 +20,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/ci"
 	"github.com/zjshen14/agy-hq/internal/delegates"
 	"github.com/zjshen14/agy-hq/internal/events"
+	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/githooks"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
@@ -89,6 +90,7 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 		defaultAddr = "127.0.0.1:" + p
 	}
 	addr := fs.String("addr", defaultAddr, "Listen address for HQ Console HTTP server (loopback only by default)")
+	consoleSockFlag := fs.String("console-socket", "", "Optional AF_UNIX console socket path (default: daemon.json or <pluginDataDir>/c.sock; <= 100 bytes)")
 	allowRemote := fs.Bool("allow-remote", false, "Explicitly permit binding HQ Console HTTP server to a non-loopback interface")
 	dryRun := fs.Bool("dry-run", false, "Simulate agentapi spawns in background watcher")
 	noHeartbeat := fs.Bool("no-heartbeat", false, "Disable background heartbeat, timers, gatekeepers, and event dispatch (offline UI rendering)")
@@ -110,10 +112,15 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 		debug.SetMemoryLimit(256 << 20)
 	}
 
+	consoleSock := ""
+	if !*readOnly && (strings.TrimSpace(*consoleSockFlag) != "" || !hostpaths.IsTempPath(vaultDir)) {
+		priorSock := kernel.ReadDaemonConsoleSocket(vaultDir)
+		consoleSock = webui.ResolveConsoleSocketPath(vaultDir, *consoleSockFlag, priorSock)
+	}
 	if !*readOnly {
 		stopDaemonMetrics := metrics.EnableDaemonMode(vaultDir, 2*time.Second)
 		defer stopDaemonMetrics()
-		if err := kernel.RecordDaemonStart(vaultDir, *addr); err != nil {
+		if err := kernel.RecordDaemonStartWithSocket(vaultDir, *addr, consoleSock); err != nil {
 			fmt.Fprintf(os.Stderr, "hq daemon error: %v\n", err)
 			os.Exit(1)
 		}
@@ -378,7 +385,22 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 			Handler:           handler,
 			ReadHeaderTimeout: 5 * time.Second,
 			WriteTimeout:      30 * time.Second,
-			IdleTimeout:       60 * time.Second,
+			IdleTimeout:       extension.SidecarIdleTimeout,
+		}
+	}
+	if consoleSock != "" {
+		if uln, uErr := webui.ListenConsoleSocket(consoleSock); uErr == nil {
+			defer func() {
+				_ = uln.Close()
+				_ = os.Remove(consoleSock)
+			}()
+			go func() {
+				if err := newBoundedHTTPServer("").Serve(uln); err != nil && err != http.ErrServerClosed {
+					fmt.Fprintf(os.Stderr, "hq daemon console socket (%s) error: %v\n", consoleSock, err)
+				}
+			}()
+		} else {
+			fmt.Fprintf(os.Stderr, "hq daemon console socket (%s) skipped: %v\n", consoleSock, uErr)
 		}
 	}
 	if !*noHeartbeat && !hostpaths.IsTempPath(vaultDir) && *addr != "127.0.0.1:4242" && !strings.HasSuffix(*addr, ":4242") {

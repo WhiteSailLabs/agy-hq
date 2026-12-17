@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/offer"
+	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/radar"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/watcher"
@@ -539,6 +541,7 @@ func runWatchCLI(vaultDir string, args []string) {
 		fs := flag.NewFlagSet("watch read", flag.ExitOnError)
 		connFlag := fs.String("connector", "", "Connector ID")
 		acctFlag := fs.String("account", "", "Optional account alias")
+		outboxIDFlag := fs.String("outbox-id", "", "Opaque outbox item ID to resolve (connector, account, thread_key) inside Ring-0 (PR-2b)")
 		fs.Var(&threadFlags, "thread", "Thread or item key(s) (repeatable or comma-separated)")
 		fs.Var(&itemFlags, "item", "Alias for --thread (repeatable or comma-separated)")
 		spawnTok := fs.String("spawn-token", "", "Optional single-use [hq-spawn:<token>]")
@@ -549,8 +552,26 @@ func runWatchCLI(vaultDir string, args []string) {
 		for _, raw := range append([]string(threadFlags), itemFlags...) {
 			keys = append(keys, splitCSV(raw)...)
 		}
+		if oid := strings.TrimSpace(*outboxIDFlag); oid != "" {
+			if strings.TrimSpace(*connFlag) != "" || len(keys) > 0 {
+				fmt.Fprintln(os.Stderr, "hq watch read: --outbox-id cannot be combined with --connector or --thread/--item")
+				os.Exit(1)
+			}
+			item, gErr := outbox.GetByID(vaultDir, oid)
+			if gErr != nil {
+				fmt.Fprintf(os.Stderr, "hq watch read: unknown outbox item %q: %v\n", oid, gErr)
+				os.Exit(1)
+			}
+			if strings.TrimSpace(item.Connector) == "" || strings.TrimSpace(item.ThreadKey) == "" {
+				fmt.Fprintf(os.Stderr, "hq watch read: outbox item %q has no connector/thread target\n", oid)
+				os.Exit(1)
+			}
+			*connFlag = strings.TrimSpace(item.Connector)
+			*acctFlag = strings.TrimSpace(item.Account)
+			keys = []string{strings.TrimSpace(item.ThreadKey)}
+		}
 		if strings.TrimSpace(*connFlag) == "" || len(keys) == 0 {
-			fmt.Fprintln(os.Stderr, "usage: hq watch read --connector=<id> [--account=<acct>] --thread=<t1>[,<t2>...] [--spawn-token=...]")
+			fmt.Fprintln(os.Stderr, "usage: hq watch read (--outbox-id=<id> | --connector=<id> [--account=<acct>] --thread=<t1>[,<t2>...]) [--spawn-token=...]")
 			os.Exit(1)
 		}
 		fenced, threads, err := watcher.ReadItems(context.Background(), vaultDir, *connFlag, *acctFlag, keys, *spawnTok, *convFlag)
@@ -936,25 +957,59 @@ func runBriefCLI(vaultDir string, args []string) {
 	}
 }
 
-func runSidecarCLI(vaultDir string, args []string) {
+// runSidecarFastPath executes `hq sidecar console` BEFORE any Vault/config/telemetry/LS I/O
+// so it runs cleanly under a zero-exception sidecar sandbox (RFC-0038 §4.7).
+func runSidecarFastPath(args []string) {
+	if hostpaths.HasAgentSessionEnv() {
+		fmt.Fprintln(os.Stderr, "hq sidecar console refused: cannot run inside an agent session environment")
+		os.Exit(1)
+	}
 	sub, rest := splitSubcommand(args, "console")
 	if sub != "console" {
 		fmt.Fprintf(os.Stderr, "unknown sidecar subcommand %q (expected console)\n", sub)
 		os.Exit(1)
 	}
-	denyIfCallerTainted(vaultDir, "sidecar console")
 	fs := flag.NewFlagSet("sidecar console", flag.ExitOnError)
 	listenAddr := fs.String("listen", "", "Optional listen address override (defaults to 127.0.0.1:$ANTIGRAVITY_SIDECAR_WEB_PORT)")
-	targetAddr := fs.String("target", "", "Optional daemon target address override (defaults to $HQ_DAEMON_ADDR or 127.0.0.1:4242)")
-	supervise := fs.Bool("supervise", true, "Automatically start and supervise local hq daemon")
+	targetAddr := fs.String("target", "", "Optional daemon target TCP address override (defaults to $HQ_DAEMON_ADDR or 127.0.0.1:4242)")
+	sockFlag := fs.String("socket", "", "Optional AF_UNIX console socket path (defaults to $HQ_CONSOLE_SOCKET or $PLUGIN_DATA/c.sock)")
+	allowedHostsRaw := fs.String("allowed-hosts", "", "Optional comma-separated exact Host/Origin allowlist (defaults to $HQ_CONSOLE_ALLOWED_HOSTS)")
+	supervise := fs.Bool("supervise", false, "Automatically start and supervise local hq daemon (disabled by default inside sandbox)")
 	_ = fs.Parse(rest)
+
+	sockPath := strings.TrimSpace(*sockFlag)
+	if sockPath == "" {
+		sockPath = strings.TrimSpace(os.Getenv("HQ_CONSOLE_SOCKET"))
+	}
+	if sockPath == "" && strings.TrimSpace(*targetAddr) == "" {
+		for _, base := range []string{os.Getenv("PLUGIN_DATA"), os.Getenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR")} {
+			if b := strings.TrimSpace(base); b != "" {
+				cand := filepath.Join(filepath.Clean(b), "c.sock")
+				if len(cand) <= hostpaths.MaxUnixSocketPathLen {
+					if _, err := os.Stat(cand); err == nil {
+						sockPath = cand
+						break
+					}
+				}
+			}
+		}
+	}
+	rawAllowed := strings.TrimSpace(*allowedHostsRaw)
+	if rawAllowed == "" {
+		rawAllowed = strings.TrimSpace(os.Getenv("HQ_CONSOLE_ALLOWED_HOSTS"))
+	}
+	var allowedHosts []string
+	if rawAllowed != "" {
+		allowedHosts = splitCSV(rawAllowed)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := extension.RunConsoleSidecar(ctx, extension.ConsoleSidecarOptions{
 		ListenAddr:      *listenAddr,
 		TargetAddr:      *targetAddr,
-		VaultDir:        vaultDir,
+		SocketPath:      sockPath,
+		AllowedHosts:    allowedHosts,
 		SuperviseDaemon: *supervise,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "hq sidecar console failed: %v\n", err)

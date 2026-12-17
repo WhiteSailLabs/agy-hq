@@ -26,6 +26,10 @@ func main() {
 		printUsage()
 		os.Exit(1)
 	}
+	if os.Args[1] == "sidecar" {
+		runSidecarFastPath(os.Args[2:])
+		return
+	}
 	cliStart := time.Now()
 
 	rootDir, err := vault.ResolveRoot()
@@ -449,9 +453,6 @@ func main() {
 
 	case "brief":
 		runBriefCLI(vaultDir, os.Args[2:])
-
-	case "sidecar":
-		runSidecarCLI(vaultDir, os.Args[2:])
 
 	case "delegate":
 		runDelegateCLI(vaultDir, os.Args[2:])

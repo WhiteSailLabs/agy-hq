@@ -233,6 +233,54 @@ func RecordDecisionOutcome(vaultDir, itemID, status, parkHorizon, snoozeUntil, r
 	})
 }
 
+// SnoozeWithPredicate transitions an item to StatusSnoozed with an optional typed WakePredicate.
+func SnoozeWithPredicate(vaultDir, itemID, snoozeUntil string, pred *WakePredicate, now time.Time) (OutboxItem, error) {
+	if pred != nil {
+		if err := ValidateWakePredicate(pred); err != nil {
+			return OutboxItem{}, err
+		}
+		if strings.TrimSpace(snoozeUntil) == "" {
+			snoozeUntil = strings.TrimSpace(pred.FallbackAt)
+		}
+	}
+	if strings.TrimSpace(snoozeUntil) == "" {
+		return OutboxItem{}, fmt.Errorf("snooze requires duration, snoozeUntil, or wakePredicate.fallbackAt")
+	}
+	return mutateItem(vaultDir, itemID, now, func(it *OutboxItem, nowStr string) {
+		it.Status = StatusSnoozed
+		it.SnoozeUntil = strings.TrimSpace(snoozeUntil)
+		it.WakePredicate = pred
+		it.FrontDeskDeferred = false
+		if it.Revision < 1 {
+			it.Revision = 1
+		}
+		it.Revision++
+		it.ActedAt = nowStr
+		it.UpdatedAt = nowStr
+	})
+}
+
+// UndoResolve restores a recently handled/dismissed item back to its prior open status.
+func UndoResolve(vaultDir, itemID, restoreStatus string, now time.Time) (OutboxItem, error) {
+	target := strings.TrimSpace(restoreStatus)
+	if target != StatusPending && target != StatusDelivered {
+		target = StatusDelivered
+	}
+	return mutateItem(vaultDir, itemID, now, func(it *OutboxItem, nowStr string) {
+		if it.Status != StatusActedHandled && it.Status != StatusDismissed {
+			return
+		}
+		it.Status = target
+		it.DismissReason = ""
+		it.ActedAt = ""
+		if it.Revision < 1 {
+			it.Revision = 1
+		}
+		it.Revision++
+		it.UpdatedAt = nowStr
+	})
+}
+
 // ParseParkDurationOrTime resolves a ParkHorizon string ("24h", "72h", "2026-12-02", RFC3339) into an RFC3339 snooze time.
 // Returns ("", true) when parkHorizon is a goal-relative "after:<slug>" horizon (handled by Goal/Pulse wakeup).
 func ParseParkDurationOrTime(horizon string, now time.Time) (snoozeUntil string, isGoalRelative bool) {

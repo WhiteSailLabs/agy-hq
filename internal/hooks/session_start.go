@@ -326,7 +326,7 @@ func HandleSessionStart(r io.Reader, w io.Writer, vaultDir string) error {
 					}
 				}
 				initLines = append(initLines, fmt.Sprintf(
-					"- **Step 4 (Concise Welcome & Sidebar Pin):** Present a short status summary with clickable links to `[hq_console.md](file://%s)`, `[hq_console_live.html](file://%s)`, `[🎛️ Interactive Console](sidecar://agy-hq-console/)`, and all active `[Task:<scope>]` conversations, and recommend the user pin this `[HQ] Front Desk` conversation to their Antigravity sidebar so it stays anchored at the top.",
+					"- **Step 4 (Concise Welcome & Sidebar Pin):** Present a short status summary with clickable links to `[hq_console.md](file://%s)`, `[hq_console_live.html](file://%s)`, `[🎛️ Interactive Console](sidecar://agy-hq/agy-hq-console/)`, and all active `[Task:<scope>]` conversations, and recommend the user pin this `[HQ] Front Desk` conversation to their Antigravity sidebar so it stays anchored at the top.",
 					artPath, liveArtPath,
 				))
 				zone2Sections = append(zone2Sections, strings.Join(initLines, "\n"))

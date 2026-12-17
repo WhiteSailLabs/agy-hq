@@ -623,14 +623,26 @@ func DetachProjectPlugin(projectDir string) (bool, error) {
 	return true, nil
 }
 
+// ensureConvenienceBinSymlink bundles a regular executable copy (0755, no outside-root symlink)
+// of `hq` at `<dir>/bin/hq` so sandboxed sidecars can execute it inside their own root (RFC-0038 §4.7).
 func ensureConvenienceBinSymlink(pluginDir, targetBin string) {
 	pluginBinDir := filepath.Join(pluginDir, "bin")
-	if err := os.MkdirAll(pluginBinDir, 0o755); err == nil {
-		linkPath := filepath.Join(pluginBinDir, "hq")
-		_ = os.Remove(linkPath)
-		if sErr := os.Symlink(targetBin, linkPath); sErr != nil {
-			_ = copyFileMode(targetBin, linkPath, 0o755)
-		}
+	if err := os.MkdirAll(pluginBinDir, 0o755); err != nil {
+		return
+	}
+	dstPath := filepath.Join(pluginBinDir, "hq")
+	if filepath.Clean(dstPath) == filepath.Clean(targetBin) {
+		return
+	}
+	tmpPath := dstPath + ".tmp"
+	_ = os.Remove(tmpPath)
+	if err := copyFileMode(targetBin, tmpPath, 0o755); err != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	_ = os.Remove(dstPath)
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
 	}
 }
 
@@ -817,6 +829,7 @@ func Install(opts InstallOptions) (*InstallReport, error) {
 			if sErr := syncPluginDirectory(srcSidecar, dst); sErr != nil {
 				return nil, fmt.Errorf("install console sidecar at %s: %w", dst, sErr)
 			}
+			ensureConvenienceBinSymlink(dst, targetBin)
 			consoleSidecarDir = dst
 		}
 	} else {

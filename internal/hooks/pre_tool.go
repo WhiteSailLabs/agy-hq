@@ -165,6 +165,11 @@ func (c *preToolSessionCtx) extraCredTargets() []string {
 		var out []string
 		if rts := c.roots(); rts.AppDataDir != "" {
 			out = append(out, canonicalizeHookPath(c.vaultDir, filepath.Join(rts.AppDataDir, "hq", "roots.json")))
+			out = append(out, canonicalizeHookPath(c.vaultDir, filepath.Join(rts.AppDataDir, "sidecar_data", "agy-hq", "agy-hq-console", "c.sock")))
+			out = append(out, canonicalizeHookPath(c.vaultDir, filepath.Join(rts.AppDataDir, "sidecar_data", "agy-hq-console", "c.sock")))
+		}
+		if pd := strings.TrimSpace(os.Getenv("PLUGIN_DATA")); pd != "" {
+			out = append(out, canonicalizeHookPath(c.vaultDir, filepath.Join(pd, "c.sock")))
 		}
 		if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
 			out = append(out, canonicalizeHookPath(c.vaultDir, filepath.Join(xdg, "agy-hq", "roots.json")))
@@ -711,6 +716,9 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 	}
 	if isBlockedEventsTokenShell(cmdLine) {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Daemon Auth policy: `hq events token` exposes or rotates the raw daemon bearer token and may never be invoked directly by an LLM session.")
+	}
+	if isBlockedSidecarShell(cmdLine) {
+		return true, writePreToolDeny(w, "Blocked by agy-hq Console Sidecar policy (RFC-0038): `hq sidecar` is host-managed and may never be invoked directly by an LLM session.")
 	}
 	if voiceReason := blockedVoiceCallShellReason(cmdLine); voiceReason != "" {
 		return true, writePreToolDeny(w, voiceReason)

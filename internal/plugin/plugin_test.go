@@ -292,10 +292,13 @@ func TestInstallWithConsoleSidecarInProjectMode(t *testing.T) {
 	if res.Scope != ScopeProject || res.ConsoleSidecarDir == "" {
 		t.Fatalf("expected project scope with ConsoleSidecarDir set, got %+v", res)
 	}
-	for _, rel := range []string{"sidecar.json", "launch.sh", "main.mjs"} {
-		info, sErr := os.Stat(filepath.Join(res.ConsoleSidecarDir, rel))
+	for _, rel := range []string{"sidecar.json", "launch.sh", "main.mjs", filepath.Join("bin", "hq")} {
+		info, sErr := os.Lstat(filepath.Join(res.ConsoleSidecarDir, rel))
 		if sErr != nil {
 			t.Fatalf("expected installed sidecar file %s: %v", rel, sErr)
+		}
+		if rel == filepath.Join("bin", "hq") && (info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || (info.Mode().Perm()&0o111) == 0) {
+			t.Fatalf("expected bundled bin/hq to be regular executable file, got %v", info.Mode())
 		}
 		if rel == "launch.sh" && (info.Mode().Perm()&0o111) == 0 {
 			t.Fatalf("expected launch.sh to preserve executable bit, got %v", info.Mode())

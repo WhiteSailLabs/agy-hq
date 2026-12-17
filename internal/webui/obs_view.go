@@ -22,7 +22,7 @@ const ConsoleLivingSpaceSlug = "hq-console"
 
 // ConsoleActionCount returns the total number of items awaiting user action in Needs Me.
 func ConsoleActionCount(state DashboardState) int {
-	return len(state.Pending) + len(state.ProactiveV3.ExpiredProposals) + len(state.ProactiveV3.DecisionCards)
+	return len(state.Pending) + len(state.ProactiveV3.ExpiredProposals) + len(state.ProactiveV3.PreparedItems) + len(state.ProactiveV3.DecisionCards)
 }
 
 // ConsoleDefaultTab selects "needs_me" when user action is required, else "work" when tasks are active.

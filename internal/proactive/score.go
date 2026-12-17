@@ -26,6 +26,8 @@ const (
 type Config struct {
 	WorkAheadEnabled               bool
 	EditorialGateEnabled           bool
+	ConsolePrimarySurface          bool
+	MobilePushPolicy               string
 	MaxDailyPrepSpawns             int
 	MaxActivePrepared              int
 	MaxDailyGateCalls              int
@@ -38,6 +40,8 @@ func DefaultConfig() Config {
 	return Config{
 		WorkAheadEnabled:               true,
 		EditorialGateEnabled:           false,
+		ConsolePrimarySurface:          true,
+		MobilePushPolicy:               "when_away",
 		MaxDailyPrepSpawns:             DefaultMaxDailyPrepSpawns,
 		MaxActivePrepared:              DefaultMaxActivePrepared,
 		MaxDailyGateCalls:              DefaultMaxDailyGateCalls,
@@ -79,6 +83,13 @@ func LoadConfig(vaultDir string) Config {
 			cfg.WorkAheadEnabled = !strings.EqualFold(v, "false")
 		case "editorial_gate_enabled":
 			cfg.EditorialGateEnabled = strings.EqualFold(v, "true")
+		case "console_primary_surface":
+			cfg.ConsolePrimarySurface = !strings.EqualFold(v, "false")
+		case "mobile_push_policy":
+			switch strings.ToLower(v) {
+			case "when_away", "always", "never":
+				cfg.MobilePushPolicy = strings.ToLower(v)
+			}
 		case "max_daily_prep_spawns":
 			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 				cfg.MaxDailyPrepSpawns = n
