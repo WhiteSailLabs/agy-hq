@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -301,6 +302,16 @@ func RandomHex(nBytes int) string {
 // WriteAtomic writes data to path atomically via same-directory temp file + fsync + rename + dir fsync.
 // If path already exists as a symlink, WriteAtomic refuses to overwrite it.
 func WriteAtomic(path string, data []byte, perm os.FileMode) error {
+	return WriteAtomicStream(path, perm, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// WriteAtomicStream streams bytes written by writeFn into a same-directory temp file and atomically
+// renames it over path after fsyncing, avoiding a contiguous in-memory buffer for large payloads.
+// If path already exists as a symlink, WriteAtomicStream refuses to overwrite it.
+func WriteAtomicStream(path string, perm os.FileMode, writeFn func(io.Writer) error) error {
 	clean := filepath.Clean(path)
 	if st, err := os.Lstat(clean); err == nil && st.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("store: refusing to overwrite symlink at %s", clean)
@@ -324,7 +335,7 @@ func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
+	if err := writeFn(f); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpName)
 		return err
@@ -347,6 +358,39 @@ func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 		_ = df.Close()
 	}
 	return nil
+}
+
+// CleanupStaleTempFiles removes orphaned `.tmp-*` regular files (never symlinks) in dir whose
+// modification time is older than maxAge, returning the removed count and reclaimed byte total.
+func CleanupStaleTempFiles(dir string, maxAge time.Duration) (int, int64) {
+	if maxAge <= 0 || strings.TrimSpace(dir) == "" {
+		return 0, 0
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, 0
+	}
+	cutoff := time.Now().Add(-maxAge)
+	var removed int
+	var reclaimed int64
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), ".tmp-") {
+			continue
+		}
+		if entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
+			continue
+		}
+		info, iErr := entry.Info()
+		if iErr != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		fullPath := filepath.Join(dir, entry.Name())
+		if os.Remove(fullPath) == nil {
+			removed++
+			reclaimed += info.Size()
+		}
+	}
+	return removed, reclaimed
 }
 
 // OpenCreateExclNoFollow creates a brand-new file with O_CREATE|O_EXCL|O_WRONLY|O_NOFOLLOW

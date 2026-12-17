@@ -17,7 +17,10 @@ import (
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
-const consoleSyncDebounceWindow = 250 * time.Millisecond
+const (
+	consoleSyncDebounceWindow     = 250 * time.Millisecond
+	consoleSyncObsHousekeepWindow = 60 * time.Second
+)
 
 var (
 	asyncConsoleSyncHTTPClient = &http.Client{
@@ -150,6 +153,7 @@ func SyncConsoleFast(vaultDir string) error {
 func registerConsoleSyncRoute(mux *http.ServeMux, vaultDir, csrfToken string) {
 	var inFlight atomic.Bool
 	var dirty atomic.Bool
+	var lastObsHousekeep atomic.Int64
 
 	mux.HandleFunc("/api/console-sync", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -179,8 +183,14 @@ func registerConsoleSyncRoute(mux *http.ServeMux, vaultDir, csrfToken string) {
 							time.Sleep(consoleSyncDebounceWindow)
 						}
 						for dirty.Swap(false) {
-							_, _ = obs.ReconcileSubagentAttribution(vaultDir)
-							_, _ = obs.SyncDailyBudgetCircuitBreaker(vaultDir, time.Now())
+							now := time.Now()
+							prev := lastObsHousekeep.Load()
+							if store.InGoTest() || prev == 0 || now.UnixNano()-prev >= consoleSyncObsHousekeepWindow.Nanoseconds() {
+								if lastObsHousekeep.CompareAndSwap(prev, now.UnixNano()) {
+									_, _ = obs.ReconcileSubagentAttribution(vaultDir)
+									_, _ = obs.SyncDailyBudgetCircuitBreaker(vaultDir, now)
+								}
+							}
 							_ = syncMarkdownConsoleWithTrigger(vaultDir, 60*time.Second, "daemon_async")
 						}
 					}()

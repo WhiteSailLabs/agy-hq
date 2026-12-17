@@ -3,10 +3,13 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestStoreConcurrentWritersAndTryWith(t *testing.T) {
@@ -223,5 +226,61 @@ func TestReadJSONOrDefaultAndJSONLHelpers(t *testing.T) {
 	}
 	if !hasPrompt {
 		t.Fatalf("expected extra env var preserved")
+	}
+}
+
+func TestWriteAtomicStreamAndCleanupStaleTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "stream.json")
+	if err := WriteAtomicStream(target, 0o600, func(w io.Writer) error {
+		_, err := io.WriteString(w, "{\"ok\":true}\n")
+		return err
+	}); err != nil {
+		t.Fatalf("WriteAtomicStream: %v", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != "{\"ok\":true}\n" {
+		t.Fatalf("unexpected target contents: %q err=%v", string(got), err)
+	}
+	// Failing writer must preserve existing target and leave zero .tmp-* files behind.
+	if err := WriteAtomicStream(target, 0o600, func(w io.Writer) error {
+		_, _ = io.WriteString(w, "partial")
+		return errors.New("boom")
+	}); err == nil {
+		t.Fatalf("expected error from failing WriteAtomicStream")
+	}
+	got2, _ := os.ReadFile(target)
+	if string(got2) != "{\"ok\":true}\n" {
+		t.Fatalf("target mutated after failed stream write: %q", string(got2))
+	}
+
+	stale := filepath.Join(dir, ".tmp-index.json-old")
+	fresh := filepath.Join(dir, ".tmp-index.json-new")
+	keep := filepath.Join(dir, "keep.json")
+	linkTarget := filepath.Join(dir, "real.json")
+	staleLink := filepath.Join(dir, ".tmp-index.json-link")
+	for _, p := range []string{stale, fresh, keep, linkTarget} {
+		if err := os.WriteFile(p, []byte("123456"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(linkTarget, staleLink); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(stale, oldTime, oldTime)
+	_ = os.Chtimes(keep, oldTime, oldTime)
+
+	removed, reclaimed := CleanupStaleTempFiles(dir, 10*time.Minute)
+	if removed != 1 || reclaimed != 6 {
+		t.Fatalf("expected removed=1 reclaimed=6, got removed=%d reclaimed=%d", removed, reclaimed)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("expected stale temp file removed")
+	}
+	for _, p := range []string{fresh, keep, staleLink, linkTarget} {
+		if _, err := os.Lstat(p); err != nil {
+			t.Fatalf("expected %s preserved: %v", p, err)
+		}
 	}
 }

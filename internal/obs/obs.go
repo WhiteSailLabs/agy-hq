@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -528,14 +529,72 @@ type obsMemCacheEntry struct {
 	metaStamps    obsMetaStamps
 	brainDir      string
 	lastCheckedAt time.Time
+	lastSavedAt   time.Time
+	dirtyOnDisk   bool
 	journalByDate map[string]journalDateCacheEntry
 	archiveByFile map[string]journalArchiveCacheEntry
 }
 
+// DefaultDaemonIndexSaveInterval bounds how often a long-lived daemon flushes obs/index.json
+// to disk while keeping the full updated index live in memory and summary_cache.json fresh.
+const DefaultDaemonIndexSaveInterval = 5 * time.Minute
+
 var (
-	obsCacheMu sync.Mutex
-	obsMemByV  = make(map[string]*obsMemCacheEntry)
+	obsCacheMu         sync.Mutex
+	obsMemByV          = make(map[string]*obsMemCacheEntry)
+	daemonIndexByVault = make(map[string]time.Duration)
 )
+
+// EnableDaemonIndexMode activates debounced disk persistence for obs/index.json on vaultDir.
+// The returned cleanup flushes any deferred dirty index and disables daemon mode for vaultDir.
+func EnableDaemonIndexMode(vaultDir string, saveInterval time.Duration) func() {
+	clean := filepath.Clean(strings.TrimSpace(vaultDir))
+	if clean == "" || clean == "." {
+		return func() {}
+	}
+	if saveInterval <= 0 {
+		saveInterval = DefaultDaemonIndexSaveInterval
+	}
+	obsCacheMu.Lock()
+	daemonIndexByVault[clean] = saveInterval
+	obsCacheMu.Unlock()
+	return func() {
+		_ = FlushDirtyIndexes(clean)
+		obsCacheMu.Lock()
+		delete(daemonIndexByVault, clean)
+		obsCacheMu.Unlock()
+	}
+}
+
+// FlushDirtyIndexes writes any in-memory obs/index.json updates deferred by daemon mode.
+// Pass vaultDir == "" to flush all cached vaults.
+func FlushDirtyIndexes(vaultDir string) error {
+	target := ""
+	if strings.TrimSpace(vaultDir) != "" {
+		target = filepath.Clean(vaultDir)
+	}
+	obsCacheMu.Lock()
+	defer obsCacheMu.Unlock()
+	var firstErr error
+	for cleanVault, mem := range obsMemByV {
+		if target != "" && cleanVault != target {
+			continue
+		}
+		if mem == nil || mem.idx == nil || !mem.dirtyOnDisk {
+			continue
+		}
+		if err := saveCachedIndex(cleanVault, mem.idx); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		mem.indexStamp = statFileStamp(obsIndexFilePath(cleanVault))
+		mem.lastSavedAt = time.Now()
+		mem.dirtyOnDisk = false
+	}
+	return firstErr
+}
 
 const currentObsIndexVersion = 10
 
@@ -563,12 +622,13 @@ func loadCachedIndex(vaultDir string) *ObsIndex {
 		Version:       currentObsIndexVersion,
 		Conversations: make(map[string]ConversationMetrics),
 	}
-	data, err := os.ReadFile(obsIndexFilePath(vaultDir))
+	f, err := os.Open(obsIndexFilePath(vaultDir))
 	if err != nil {
 		return idx
 	}
+	defer f.Close()
 	var parsed ObsIndex
-	if json.Unmarshal(data, &parsed) == nil && parsed.Version == currentObsIndexVersion && parsed.Conversations != nil {
+	if json.NewDecoder(bufio.NewReaderSize(f, 256*1024)).Decode(&parsed) == nil && parsed.Version == currentObsIndexVersion && parsed.Conversations != nil {
 		return &parsed
 	}
 	return idx
@@ -578,11 +638,13 @@ func saveCachedIndex(vaultDir string, idx *ObsIndex) error {
 	p := obsIndexFilePath(vaultDir)
 	idx.Version = currentObsIndexVersion
 	idx.UpdatedAt = time.Now().Format(time.RFC3339)
-	data, err := json.Marshal(idx)
-	if err != nil {
-		return err
-	}
-	return store.WriteAtomic(p, append(data, '\n'), 0o644)
+	return store.WriteAtomicStream(p, 0o644, func(w io.Writer) error {
+		bw := bufio.NewWriterSize(w, 256*1024)
+		if err := json.NewEncoder(bw).Encode(idx); err != nil {
+			return err
+		}
+		return bw.Flush()
+	})
 }
 
 type transcriptCandidate struct {
@@ -929,8 +991,10 @@ func LoadOrRefreshIndex(vaultDir string) (*ObsIndex, error) {
 	defer func() { span.End(nil) }()
 
 	cleanVault := filepath.Clean(vaultDir)
+	tLock := time.Now()
 	obsCacheMu.Lock()
 	defer obsCacheMu.Unlock()
+	span.MarkSince("lock_wait_ms", tLock)
 
 	now := time.Now()
 	idxPath := obsIndexFilePath(vaultDir)
@@ -940,9 +1004,6 @@ func LoadOrRefreshIndex(vaultDir string) (*ObsIndex, error) {
 
 	mem, hasMem := obsMemByV[cleanVault]
 	if !hasMem || mem.idx == nil || mem.brainDir != curBrainDir || mem.indexStamp != diskStamp {
-		tLoad := time.Now()
-		loaded := loadCachedIndex(vaultDir)
-		span.MarkSince("json_load_ms", tLoad)
 		var jCache map[string]journalDateCacheEntry
 		var aCache map[string]journalArchiveCacheEntry
 		if hasMem && mem.journalByDate != nil && mem.brainDir == curBrainDir {
@@ -951,15 +1012,27 @@ func LoadOrRefreshIndex(vaultDir string) (*ObsIndex, error) {
 		} else {
 			jCache, aCache = loadJournalHintsDiskCache(vaultDir)
 		}
+		if hasMem {
+			// Release the previous index before decoding so GC can reclaim it under tight memory limits.
+			mem.idx = nil
+		}
+		tLoad := time.Now()
+		loaded := loadCachedIndex(vaultDir)
+		span.MarkSince("json_load_ms", tLoad)
 		if jCache == nil {
 			jCache = make(map[string]journalDateCacheEntry)
 		}
 		if aCache == nil {
 			aCache = make(map[string]journalArchiveCacheEntry)
 		}
+		var savedAt time.Time
+		if diskStamp.size > 0 {
+			savedAt = now
+		}
 		mem = &obsMemCacheEntry{
 			idx:           loaded,
 			indexStamp:    diskStamp,
+			lastSavedAt:   savedAt,
 			brainDir:      curBrainDir,
 			journalByDate: jCache,
 			archiveByFile: aCache,
@@ -1043,12 +1116,34 @@ func LoadOrRefreshIndex(vaultDir string) (*ObsIndex, error) {
 
 	if dirty {
 		span.Attr("dirty", "true")
-		tSave := time.Now()
-		_ = saveCachedIndex(vaultDir, idx)
-		span.MarkSince("json_save_ms", tSave)
-		mem.indexStamp = statFileStamp(idxPath)
+		mem.dirtyOnDisk = true
 	} else {
 		span.Attr("dirty", "false")
+	}
+	saveInterval, isDaemonOwner := daemonIndexByVault[cleanVault]
+	shouldSave := false
+	if mem.dirtyOnDisk {
+		if isDaemonOwner {
+			if mem.indexStamp.size == 0 || mem.lastSavedAt.IsZero() || now.Sub(mem.lastSavedAt) >= saveInterval {
+				shouldSave = true
+			} else {
+				span.Attr("save", "deferred")
+			}
+		} else if !store.InGoTest() && diskStamp.size > 0 && kernel.IsDaemonActiveFast(vaultDir) {
+			// Avoid cross-process index.json rewrite races and orphaned temp files from short-lived CLI calls while the daemon owns persistence.
+			span.Attr("save", "skipped_daemon_active")
+		} else {
+			shouldSave = true
+		}
+	}
+	if shouldSave {
+		tSave := time.Now()
+		if sErr := saveCachedIndex(vaultDir, idx); sErr == nil {
+			mem.indexStamp = statFileStamp(idxPath)
+			mem.lastSavedAt = time.Now()
+			mem.dirtyOnDisk = false
+		}
+		span.MarkSince("json_save_ms", tSave)
 	}
 	if mem.indexStamp.size > 0 {
 		metrics.Gauge(vaultDir, "obs.index.bytes", float64(mem.indexStamp.size), "bytes")

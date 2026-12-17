@@ -1,7 +1,9 @@
 package obs
 
 import (
+	"bufio"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,12 +140,13 @@ func loadJournalHintsDiskCache(vaultDir string) (map[string]journalDateCacheEntr
 	if vaultDir == "" || !diskCachesEnabled() {
 		return dates, archives
 	}
-	data, err := os.ReadFile(journalHintsCacheFilePath(vaultDir))
+	f, err := os.Open(journalHintsCacheFilePath(vaultDir))
 	if err != nil {
 		return dates, archives
 	}
+	defer f.Close()
 	var disk journalHintsCacheFile
-	if json.Unmarshal(data, &disk) != nil || disk.Version != currentJournalHintsCacheVersion {
+	if json.NewDecoder(bufio.NewReaderSize(f, 64*1024)).Decode(&disk) != nil || disk.Version != currentJournalHintsCacheVersion {
 		return dates, archives
 	}
 	for k, v := range disk.Dates {
@@ -184,9 +187,11 @@ func saveJournalHintsDiskCache(vaultDir string, dates map[string]journalDateCach
 			Hints:   toDiskHints(v.hints),
 		}
 	}
-	raw, err := json.Marshal(disk)
-	if err != nil {
-		return
-	}
-	_ = store.WriteAtomic(journalHintsCacheFilePath(vaultDir), append(raw, '\n'), 0o600)
+	_ = store.WriteAtomicStream(journalHintsCacheFilePath(vaultDir), 0o600, func(w io.Writer) error {
+		bw := bufio.NewWriterSize(w, 64*1024)
+		if err := json.NewEncoder(bw).Encode(disk); err != nil {
+			return err
+		}
+		return bw.Flush()
+	})
 }

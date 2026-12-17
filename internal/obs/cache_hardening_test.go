@@ -117,3 +117,63 @@ func TestObsDiskCachesPermissionsInPlaceInvalidationAndBrainFallback(t *testing.
 		t.Fatalf("expected summary_cache.json mode 0600, got %04o", stSum.Mode().Perm())
 	}
 }
+
+func TestDaemonIndexModeDebouncesAndFlushes(t *testing.T) {
+	vaultDir := t.TempDir()
+	brainDir := filepath.Join(t.TempDir(), "brain")
+	t.Setenv("HQ_BRAIN_DIR", brainDir)
+
+	convID := "22222222-3333-4444-5555-666666666666"
+	trDir := filepath.Join(brainDir, convID, ".system_generated", "logs")
+	if err := os.MkdirAll(trDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	trFile := filepath.Join(trDir, "transcript.jsonl")
+	line1 := `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-12-05T10:00:00Z","content":"one"}` + "\n"
+	if err := os.WriteFile(trFile, []byte(line1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := EnableDaemonIndexMode(vaultDir, time.Hour)
+	defer stop()
+
+	// Initial index save runs immediately when index.json does not yet exist.
+	if _, err := LoadOrRefreshIndex(vaultDir); err != nil {
+		t.Fatalf("initial LoadOrRefreshIndex: %v", err)
+	}
+	idxPath := obsIndexFilePath(vaultDir)
+	st1, err := os.Stat(idxPath)
+	if err != nil {
+		t.Fatalf("stat index.json after initial load: %v", err)
+	}
+
+	// Second transcript append updates in-memory index but defers disk rewrite within saveInterval.
+	time.Sleep(15 * time.Millisecond)
+	line2 := `{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","created_at":"2026-12-05T10:00:02Z","input_tokens":1200,"output_tokens":300,"content":"two"}` + "\n"
+	if err := os.WriteFile(trFile, []byte(line1+line2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	idx2, err := LoadOrRefreshIndex(vaultDir)
+	if err != nil {
+		t.Fatalf("second LoadOrRefreshIndex: %v", err)
+	}
+	if got := idx2.Conversations[convID].Self.InputTokens; got != 1200 {
+		t.Fatalf("expected live in-memory inputTokens=1200, got %d", got)
+	}
+	st2, err := os.Stat(idxPath)
+	if err != nil {
+		t.Fatalf("stat index.json after deferred load: %v", err)
+	}
+	if st2.ModTime().UnixNano() != st1.ModTime().UnixNano() || st2.Size() != st1.Size() {
+		t.Fatalf("expected deferred index.json write within saveInterval (before=%d/%d after=%d/%d)", st1.Size(), st1.ModTime().UnixNano(), st2.Size(), st2.ModTime().UnixNano())
+	}
+
+	// Explicit flush persists the deferred update via streaming atomic write.
+	if err := FlushDirtyIndexes(vaultDir); err != nil {
+		t.Fatalf("FlushDirtyIndexes: %v", err)
+	}
+	diskIdx := loadCachedIndex(vaultDir)
+	if got := diskIdx.Conversations[convID].Self.InputTokens; got != 1200 {
+		t.Fatalf("expected flushed disk inputTokens=1200, got %d", got)
+	}
+}

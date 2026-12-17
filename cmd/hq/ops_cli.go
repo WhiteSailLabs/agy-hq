@@ -31,6 +31,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/plugin"
 	"github.com/zjshen14/agy-hq/internal/pulse"
 	"github.com/zjshen14/agy-hq/internal/radar"
+	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/timers"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/voice"
@@ -109,7 +110,7 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 		os.Exit(1)
 	}
 	if strings.TrimSpace(os.Getenv("GOMEMLIMIT")) == "" {
-		debug.SetMemoryLimit(256 << 20)
+		debug.SetMemoryLimit(512 << 20)
 	}
 
 	consoleSock := ""
@@ -120,6 +121,10 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 	if !*readOnly {
 		stopDaemonMetrics := metrics.EnableDaemonMode(vaultDir, 2*time.Second)
 		defer stopDaemonMetrics()
+		_, _ = store.CleanupStaleTempFiles(filepath.Join(vaultDir, "memory", "obs"), 10*time.Minute)
+		_, _ = store.CleanupStaleTempFiles(filepath.Join(vaultDir, "memory"), 10*time.Minute)
+		stopDaemonObs := obs.EnableDaemonIndexMode(vaultDir, obs.DefaultDaemonIndexSaveInterval)
+		defer stopDaemonObs()
 		if err := kernel.RecordDaemonStartWithSocket(vaultDir, *addr, consoleSock); err != nil {
 			fmt.Fprintf(os.Stderr, "hq daemon error: %v\n", err)
 			os.Exit(1)
@@ -132,6 +137,17 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-sigChan
+		if !*readOnly {
+			flushDone := make(chan struct{})
+			go func() {
+				defer close(flushDone)
+				_ = obs.FlushDirtyIndexes(vaultDir)
+			}()
+			select {
+			case <-flushDone:
+			case <-time.After(15 * time.Second):
+			}
+		}
 		metrics.Flush()
 		if consoleSock != "" {
 			if fi, err := os.Lstat(consoleSock); err == nil && fi.Mode()&os.ModeSocket != 0 {
@@ -355,6 +371,9 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 					_, _ = kernel.SweepAutoWorkerWrapUps(vaultDir, now, *dryRun, nil)
 					_, _ = kernel.SweepOrphanAutoCascades(vaultDir, kernel.DefaultOrphanAutoCascadeAge, now, *dryRun)
 					_ = metrics.PruneOldFiles(vaultDir, metrics.DefaultRetentionDays, now)
+					_, _ = store.CleanupStaleTempFiles(filepath.Join(vaultDir, "memory", "obs"), 10*time.Minute)
+					_, _ = store.CleanupStaleTempFiles(filepath.Join(vaultDir, "memory"), 10*time.Minute)
+					_ = obs.FlushDirtyIndexes(vaultDir)
 					_ = webui.SyncMarkdownConsole(vaultDir)
 					sp.End(nil)
 				}

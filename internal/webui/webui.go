@@ -755,7 +755,7 @@ func loadStateCached(vaultDir string) DashboardState {
 		slot.inflight = ch
 		stateCacheMu.Unlock()
 
-		computed := loadState(vaultDir, "")
+		computed := loadStateWithObsMaxAge(vaultDir, "", 15*time.Second)
 		computed.CSRFToken = ""
 		postFP := computeVaultStateFingerprint(vaultDir)
 
