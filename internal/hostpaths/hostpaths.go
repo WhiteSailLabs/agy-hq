@@ -41,9 +41,39 @@ func HasAgentSessionEnv() bool {
 // MaxUnixSocketPathLen is the portable POSIX sun_path byte cap for AF_UNIX sockets (RFC-0038 §4.7).
 const MaxUnixSocketPathLen = 100
 
-// ResolveConsolePluginDataDir returns the writable plugin data directory for `agy-hq/agy-hq-console`
-// (honoring PLUGIN_DATA, else ANTIGRAVITY_EXECUTABLE_DATA_DIR, else <AppDataDir>/sidecar_data/agy-hq/agy-hq-console).
-// When vaultDir is empty it avoids any Vault reads (safe inside the sidecar pre-Vault fast-path).
+// ConsoleSidecarMode reports the active host-discovered console sidecar installation layout:
+// "global" (plugin-bundled), "standalone" (<ConfigDir>/sidecars/agy-hq-console), or "".
+// In hermetic temp-vault runs, real-home installs are ignored unless ConfigDir/PluginsDir are also temp.
+func ConsoleSidecarMode(vaultDir string) string {
+	roots := Resolve(vaultDir)
+	if IsTempPath(vaultDir) && !IsTempPath(roots.ConfigDir) && !IsTempPath(roots.PluginsDir) {
+		return ""
+	}
+	if roots.PluginsDir != "" {
+		if _, err := os.Stat(filepath.Join(roots.PluginsDir, "agy-hq", "sidecars", "agy-hq-console", "sidecar.json")); err == nil {
+			return "global"
+		}
+	}
+	if roots.ConfigDir != "" {
+		if _, err := os.Stat(filepath.Join(roots.ConfigDir, "sidecars", "agy-hq-console", "sidecar.json")); err == nil {
+			return "standalone"
+		}
+	}
+	return ""
+}
+
+// ConsoleSidecarURL returns the host sidecar:// deep link matching the active installation layout.
+func ConsoleSidecarURL(vaultDir string) string {
+	if ConsoleSidecarMode(vaultDir) == "standalone" {
+		return "sidecar://agy-hq-console/"
+	}
+	return "sidecar://agy-hq/agy-hq-console/"
+}
+
+// ResolveConsolePluginDataDir returns the writable data directory for the console sidecar
+// (honoring PLUGIN_DATA, then ANTIGRAVITY_EXECUTABLE_DATA_DIR, else <AppDataDir>/sidecar_data/agy-hq-console/data
+// for standalone installs or <AppDataDir>/plugin_data/agy-hq for plugin-bundled/default installs).
+// When PLUGIN_DATA or ANTIGRAVITY_EXECUTABLE_DATA_DIR is set, or vaultDir is empty, it avoids Vault reads.
 func ResolveConsolePluginDataDir(vaultDir string) string {
 	if pd := strings.TrimSpace(os.Getenv("PLUGIN_DATA")); pd != "" {
 		return filepath.Clean(pd)
@@ -55,7 +85,10 @@ func ResolveConsolePluginDataDir(vaultDir string) string {
 	if strings.TrimSpace(roots.AppDataDir) == "" {
 		return ""
 	}
-	return filepath.Join(roots.AppDataDir, "sidecar_data", "agy-hq", "agy-hq-console")
+	if ConsoleSidecarMode(vaultDir) == "standalone" {
+		return filepath.Join(roots.AppDataDir, "sidecar_data", "agy-hq-console", "data")
+	}
+	return filepath.Join(roots.AppDataDir, "plugin_data", "agy-hq")
 }
 
 // DefaultConsoleSocketPath returns `<pluginDataDir>/c.sock` when non-empty and within MaxUnixSocketPathLen.
@@ -69,6 +102,37 @@ func DefaultConsoleSocketPath(vaultDir string) string {
 		return ""
 	}
 	return cand
+}
+
+// KnownDefaultConsoleSocketPaths returns all auto-derived (current and legacy) console socket paths
+// under the resolved AppDataDir for hook protection and stale-socket migration checks.
+func KnownDefaultConsoleSocketPaths(vaultDir string) []string {
+	roots := Resolve(vaultDir)
+	if strings.TrimSpace(roots.AppDataDir) == "" {
+		return nil
+	}
+	return []string{
+		filepath.Join(roots.AppDataDir, "plugin_data", "agy-hq", "c.sock"),
+		filepath.Join(roots.AppDataDir, "sidecar_data", "agy-hq", "agy-hq-console", "data", "c.sock"),
+		filepath.Join(roots.AppDataDir, "sidecar_data", "agy-hq-console", "data", "c.sock"),
+		filepath.Join(roots.AppDataDir, "sidecar_data", "agy-hq", "agy-hq-console", "c.sock"),
+		filepath.Join(roots.AppDataDir, "sidecar_data", "agy-hq-console", "c.sock"),
+	}
+}
+
+// IsKnownDefaultConsoleSocket reports whether sockPath matches an auto-derived console socket path
+// (as opposed to an explicit custom --console-socket path).
+func IsKnownDefaultConsoleSocket(vaultDir, sockPath string) bool {
+	clean := filepath.Clean(strings.TrimSpace(sockPath))
+	if clean == "" || clean == "." {
+		return false
+	}
+	for _, cand := range KnownDefaultConsoleSocketPaths(vaultDir) {
+		if filepath.Clean(cand) == clean {
+			return true
+		}
+	}
+	return false
 }
 
 // Roots holds canonical resolved Antigravity host directories across standard and enterprise layouts.

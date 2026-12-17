@@ -80,3 +80,74 @@ func TestIsTempPathCannotBeSpoofedByTMPDIR(t *testing.T) {
 		t.Fatal("expected t.TempDir() to be recognized as a temp path")
 	}
 }
+
+func TestConsoleSidecarLayoutResolution(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "h")
+	fakeVault := filepath.Join(tmp, "v")
+	fakeApp := filepath.Join(tmp, "app")
+	fakeCfg := filepath.Join(tmp, "cfg")
+	for _, d := range []string{fakeHome, fakeVault, fakeApp, fakeCfg} {
+		_ = os.MkdirAll(d, 0o700)
+	}
+	t.Setenv("HQ_HOME_DIR", fakeHome)
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", fakeApp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", fakeCfg)
+	t.Setenv("PLUGIN_DATA", "")
+	t.Setenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR", "")
+
+	// 1. Default (neither installed): plugin_data/agy-hq and namespaced sidecar:// URI.
+	if got := ConsoleSidecarMode(fakeVault); got != "" {
+		t.Fatalf("expected empty mode, got %q", got)
+	}
+	if got := ConsoleSidecarURL(fakeVault); got != "sidecar://agy-hq/agy-hq-console/" {
+		t.Fatalf("expected plugin sidecar URL, got %q", got)
+	}
+	if got := ResolveConsolePluginDataDir(fakeVault); got != filepath.Join(fakeApp, "plugin_data", "agy-hq") {
+		t.Fatalf("expected plugin_data/agy-hq, got %q", got)
+	}
+
+	// 2. Standalone sidecar installed: sidecar_data/agy-hq-console/data and un-namespaced sidecar:// URI.
+	standaloneManifest := filepath.Join(fakeCfg, "sidecars", "agy-hq-console", "sidecar.json")
+	_ = os.MkdirAll(filepath.Dir(standaloneManifest), 0o755)
+	_ = os.WriteFile(standaloneManifest, []byte(`{"sandbox":{}}`), 0o644)
+	if got := ConsoleSidecarMode(fakeVault); got != "standalone" {
+		t.Fatalf("expected standalone mode, got %q", got)
+	}
+	if got := ConsoleSidecarURL(fakeVault); got != "sidecar://agy-hq-console/" {
+		t.Fatalf("expected standalone sidecar URL, got %q", got)
+	}
+	if got := ResolveConsolePluginDataDir(fakeVault); got != filepath.Join(fakeApp, "sidecar_data", "agy-hq-console", "data") {
+		t.Fatalf("expected standalone sidecar_data/.../data, got %q", got)
+	}
+
+	// 3. Global plugin takes precedence over standalone sidecar.
+	globalManifest := filepath.Join(fakeCfg, "plugins", "agy-hq", "sidecars", "agy-hq-console", "sidecar.json")
+	_ = os.MkdirAll(filepath.Dir(globalManifest), 0o755)
+	_ = os.WriteFile(globalManifest, []byte(`{"sandbox":{}}`), 0o644)
+	if got := ConsoleSidecarMode(fakeVault); got != "global" {
+		t.Fatalf("expected global mode, got %q", got)
+	}
+	if got := ResolveConsolePluginDataDir(fakeVault); got != filepath.Join(fakeApp, "plugin_data", "agy-hq") {
+		t.Fatalf("expected plugin_data/agy-hq, got %q", got)
+	}
+
+	// 4. Env overrides take precedence (PLUGIN_DATA then ANTIGRAVITY_EXECUTABLE_DATA_DIR).
+	t.Setenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR", filepath.Join(tmp, "exec-data"))
+	if got := ResolveConsolePluginDataDir(fakeVault); got != filepath.Join(tmp, "exec-data") {
+		t.Fatalf("expected ANTIGRAVITY_EXECUTABLE_DATA_DIR override, got %q", got)
+	}
+	t.Setenv("PLUGIN_DATA", filepath.Join(tmp, "plug-data"))
+	if got := ResolveConsolePluginDataDir(fakeVault); got != filepath.Join(tmp, "plug-data") {
+		t.Fatalf("expected PLUGIN_DATA override, got %q", got)
+	}
+
+	// 5. Known default socket detection matches legacy and current paths, not custom paths.
+	legacy := filepath.Join(fakeApp, "sidecar_data", "agy-hq", "agy-hq-console", "c.sock")
+	if !IsKnownDefaultConsoleSocket(fakeVault, legacy) {
+		t.Fatalf("expected legacy socket %q recognized as known default", legacy)
+	}
+	if IsKnownDefaultConsoleSocket(fakeVault, "/tmp/custom-console.sock") {
+		t.Fatal("expected custom socket not recognized as known default")
+	}
+}

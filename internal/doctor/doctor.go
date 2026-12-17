@@ -827,16 +827,17 @@ func runSidecarSandboxCheck(vaultDir string) CheckResult {
 	standaloneBin := filepath.Join(roots.ConfigDir, "sidecars", "agy-hq-console", "bin", "hq")
 
 	manifestPath, binPath, installKind := "", "", "none"
-	if _, err := os.Stat(globalManifest); err == nil {
+	switch hostpaths.ConsoleSidecarMode(vaultDir) {
+	case "global":
 		manifestPath, binPath, installKind = globalManifest, globalBin, "global-plugin"
-	} else if _, err := os.Stat(standaloneManifest); err == nil {
+	case "standalone":
 		manifestPath, binPath, installKind = standaloneManifest, standaloneBin, "standalone-sidecar"
 	}
 	if manifestPath == "" {
 		return CheckResult{
 			Name:   "Console Sidecar Sandbox",
 			Status: "WARN",
-			Detail: "no global plugin or standalone sidecar installed (host sidecar discovery requires `hq plugin install --global` or `--install-console-sidecar`; only static hq_console_live.html is available)",
+			Detail: "no global plugin or standalone sidecar installed (host sidecar discovery requires `hq plugin install --global` or `--console-sidecar`; only static hq_console_live.html is available)",
 		}
 	}
 	raw, err := os.ReadFile(manifestPath)
@@ -873,6 +874,12 @@ func runSidecarSandboxCheck(vaultDir string) CheckResult {
 	sock := kernel.ReadDaemonConsoleSocket(vaultDir)
 	if sock != "" && len(sock) > hostpaths.MaxUnixSocketPathLen {
 		notes = append(notes, fmt.Sprintf("c.sock path %d > %d bytes", len(sock), hostpaths.MaxUnixSocketPathLen))
+	} else if sock != "" {
+		if expected := hostpaths.DefaultConsoleSocketPath(vaultDir); expected != "" &&
+			filepath.Clean(sock) != filepath.Clean(expected) &&
+			hostpaths.IsKnownDefaultConsoleSocket(vaultDir, sock) {
+			notes = append(notes, fmt.Sprintf("daemon socket %s does not match active %s layout (%s); restart daemon or re-run 'hq plugin install'", sock, installKind, expected))
+		}
 	}
 	if len(notes) > 0 {
 		return CheckResult{

@@ -225,4 +225,39 @@ func TestPhase2DConsoleSocketPrecedenceAndListen(t *testing.T) {
 	if _, err := ListenConsoleSocket(sym); err == nil {
 		t.Fatalf("expected symlinked socket rejected")
 	}
+
+	// Stale auto-derived default socket refreshes to the active standalone layout,
+	// while an explicit custom daemon.json socket path is preserved.
+	t.Setenv("PLUGIN_DATA", "")
+	t.Setenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR", "")
+	t.Setenv("HQ_HOME_DIR", dir)
+	appDir := filepath.Join(dir, "a")
+	cfgDir := filepath.Join(dir, "c")
+	vaultDir := filepath.Join(dir, "v")
+	manifest := filepath.Join(cfgDir, "sidecars", "agy-hq-console", "sidecar.json")
+	_ = os.MkdirAll(filepath.Dir(manifest), 0o755)
+	_ = os.MkdirAll(appDir, 0o700)
+	_ = os.MkdirAll(vaultDir, 0o700)
+	_ = os.WriteFile(manifest, []byte(`{"sandbox":{}}`), 0o644)
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", appDir)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+
+	stale := filepath.Join(appDir, "sidecar_data", "agy-hq", "agy-hq-console", "c.sock")
+	want := filepath.Join(appDir, "sidecar_data", "agy-hq-console", "data", "c.sock")
+	if got := ResolveConsoleSocketPath(vaultDir, "", stale); got != want {
+		t.Fatalf("expected stale default refreshed to %q, got %q", want, got)
+	}
+	if got := ResolveConsoleSocketPath(vaultDir, "", "/tmp/custom-hq.sock"); got != "/tmp/custom-hq.sock" {
+		t.Fatalf("expected custom recorded socket preserved, got %q", got)
+	}
+	if err := SyncMarkdownConsole(vaultDir); err != nil {
+		t.Fatalf("SyncMarkdownConsole: %v", err)
+	}
+	mdBytes, err := os.ReadFile(filepath.Join(vaultDir, "CONSOLE.md"))
+	if err != nil {
+		t.Fatalf("read CONSOLE.md: %v", err)
+	}
+	if !strings.Contains(string(mdBytes), "(sidecar://agy-hq-console/)") {
+		t.Fatalf("expected standalone sidecar URI in CONSOLE.md, got:\n%s", string(mdBytes))
+	}
 }

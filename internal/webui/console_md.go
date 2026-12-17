@@ -9,6 +9,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/events"
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/living"
 	"github.com/zjshen14/agy-hq/internal/obs"
@@ -104,11 +105,12 @@ func syncMarkdownConsoleWithTrigger(vaultDir string, obsCacheMaxAge time.Duratio
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "# 🏛️ agy-hq Console & Live Status (%s)\n\n", time.Now().Format("2006-01-02 15:04:05"))
+	sidecarURL := hostpaths.ConsoleSidecarURL(vaultDir)
 	if state.hasFrontDesk && strings.TrimSpace(state.frontDesk.ArtifactDir) != "" {
 		livePath := filepath.ToSlash(filepath.Join(strings.TrimSpace(state.frontDesk.ArtifactDir), "hq_console_live.html"))
-		fmt.Fprintf(&b, "[📱 Interactive Mobile Console](file://%s) · [🎛️ Open Interactive Console (Side Pane)](sidecar://agy-hq/agy-hq-console/) · [🌐 Browser UI](http://127.0.0.1:4242)\n\n", livePath)
+		fmt.Fprintf(&b, "[📱 Interactive Mobile Console](file://%s) · [🎛️ Open Interactive Console (Side Pane)](%s) · [🌐 Browser UI](http://127.0.0.1:4242)\n\n", livePath, sidecarURL)
 	} else {
-		b.WriteString("[🎛️ Open Interactive Console (Side Pane)](sidecar://agy-hq/agy-hq-console/) · [🌐 Browser UI](http://127.0.0.1:4242)\n\n")
+		fmt.Fprintf(&b, "[🎛️ Open Interactive Console (Side Pane)](%s) · [🌐 Browser UI](http://127.0.0.1:4242)\n\n", sidecarURL)
 	}
 
 	if len(state.Pending) > 0 {

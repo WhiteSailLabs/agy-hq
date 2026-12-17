@@ -133,6 +133,11 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 	go func() {
 		<-sigChan
 		metrics.Flush()
+		if consoleSock != "" {
+			if fi, err := os.Lstat(consoleSock); err == nil && fi.Mode()&os.ModeSocket != 0 {
+				_ = os.Remove(consoleSock)
+			}
+		}
 		if !*readOnly {
 			_ = kernel.RecordDaemonStop(vaultDir)
 		}

@@ -130,10 +130,13 @@ const preloadJS = resolvePreloadJS();
 function resolveSocketPath() {
   const explicit = (process.env.HQ_CONSOLE_SOCKET || '').trim();
   if (explicit) return explicit.length <= MAX_UNIX_SOCKET_LEN ? explicit : '';
-  const pluginData = (process.env.PLUGIN_DATA || process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || '').trim();
-  if (!pluginData) return '';
-  const cand = join(pluginData, 'c.sock');
-  return cand.length <= MAX_UNIX_SOCKET_LEN && existsSync(cand) ? cand : '';
+  for (const rawBase of [process.env.PLUGIN_DATA, process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR]) {
+    const base = (rawBase || '').trim();
+    if (!base) continue;
+    const cand = join(resolve(base), 'c.sock');
+    if (cand.length <= MAX_UNIX_SOCKET_LEN && existsSync(cand)) return cand;
+  }
+  return '';
 }
 
 const socketPath = resolveSocketPath();

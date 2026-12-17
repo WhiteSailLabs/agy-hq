@@ -11,12 +11,21 @@ import (
 )
 
 // ResolveConsoleSocketPath resolves the daemon's AF_UNIX console socket path in RFC-0038 §4.7
-// precedence order: explicit --console-socket flag -> consoleSocket in daemon.json -> <pluginDataDir>/c.sock.
+// precedence order: explicit --console-socket flag -> custom consoleSocket in daemon.json -> <pluginDataDir>/c.sock.
+// Previously auto-derived default paths in daemon.json are refreshed to the active layout's default so
+// switching between global/standalone sidecar installs never pins the daemon to a stale socket.
 // Returns "" if no candidate fits within hostpaths.MaxUnixSocketPathLen (100 bytes).
 func ResolveConsoleSocketPath(vaultDir, explicitFlag, daemonRecorded string) string {
-	for _, raw := range []string{explicitFlag, daemonRecorded} {
-		if p := strings.TrimSpace(raw); p != "" {
-			clean := filepath.Clean(p)
+	if p := strings.TrimSpace(explicitFlag); p != "" {
+		clean := filepath.Clean(p)
+		if len(clean) <= hostpaths.MaxUnixSocketPathLen {
+			return clean
+		}
+		return ""
+	}
+	if p := strings.TrimSpace(daemonRecorded); p != "" {
+		clean := filepath.Clean(p)
+		if strings.TrimSpace(vaultDir) == "" || !hostpaths.IsKnownDefaultConsoleSocket(vaultDir, clean) {
 			if len(clean) <= hostpaths.MaxUnixSocketPathLen {
 				return clean
 			}

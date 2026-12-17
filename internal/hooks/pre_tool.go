@@ -165,11 +165,14 @@ func (c *preToolSessionCtx) extraCredTargets() []string {
 		var out []string
 		if rts := c.roots(); rts.AppDataDir != "" {
 			out = append(out, canonicalizeHookPath(c.vaultDir, filepath.Join(rts.AppDataDir, "hq", "roots.json")))
-			out = append(out, canonicalizeHookPath(c.vaultDir, filepath.Join(rts.AppDataDir, "sidecar_data", "agy-hq", "agy-hq-console", "c.sock")))
-			out = append(out, canonicalizeHookPath(c.vaultDir, filepath.Join(rts.AppDataDir, "sidecar_data", "agy-hq-console", "c.sock")))
 		}
-		if pd := strings.TrimSpace(os.Getenv("PLUGIN_DATA")); pd != "" {
-			out = append(out, canonicalizeHookPath(c.vaultDir, filepath.Join(pd, "c.sock")))
+		for _, sockPath := range hostpaths.KnownDefaultConsoleSocketPaths(c.vaultDir) {
+			out = append(out, canonicalizeHookPath(c.vaultDir, sockPath))
+		}
+		for _, envKey := range []string{"PLUGIN_DATA", "ANTIGRAVITY_EXECUTABLE_DATA_DIR"} {
+			if dir := strings.TrimSpace(os.Getenv(envKey)); dir != "" {
+				out = append(out, canonicalizeHookPath(c.vaultDir, filepath.Join(dir, "c.sock")))
+			}
 		}
 		if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
 			out = append(out, canonicalizeHookPath(c.vaultDir, filepath.Join(xdg, "agy-hq", "roots.json")))

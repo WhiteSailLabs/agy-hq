@@ -893,8 +893,13 @@ func Install(opts InstallOptions) (*InstallReport, error) {
 		}
 	}
 
-	// 4. Restart running :4242 daemon if version/commit skewed or if migrating off global/legacy sidecar
-	forceDaemonRestart := removedGlobalPlugin != "" || removedLegacySidecar != ""
+	// 4. Restart running :4242 daemon if version/commit skewed, migrating scope, or auto-derived console socket changed
+	priorSock := kernel.ReadDaemonConsoleSocket(chosenVault)
+	expectedSock := hostpaths.DefaultConsoleSocketPath(chosenVault)
+	consoleSockChanged := expectedSock != "" && priorSock != "" &&
+		filepath.Clean(priorSock) != filepath.Clean(expectedSock) &&
+		hostpaths.IsKnownDefaultConsoleSocket(chosenVault, priorSock)
+	forceDaemonRestart := removedGlobalPlugin != "" || removedLegacySidecar != "" || consoleSockChanged
 	restarted := EnsureDaemonSynced(chosenVault, targetBin, saveRepo, forceDaemonRestart)
 
 	binSHA, _ := ComputeFileSHA256(targetBin)
