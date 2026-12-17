@@ -51,18 +51,28 @@ var (
 
 // AccountWatchState persists poll cursor, monotonic acked/poison sets, and health state per (connector, account).
 type AccountWatchState struct {
-	Connector               string   `json:"connector"`
-	Account                 string   `json:"account"`
-	PollCursor              string   `json:"poll_cursor,omitempty"`
-	AckedItemIDs            []string `json:"acked_item_ids,omitempty"`
-	PoisonedItems           []string `json:"poisoned_items,omitempty"`
-	ConsecutiveTransient    int      `json:"consecutive_transient,omitempty"`
-	ConsecutiveDesktopPause int      `json:"consecutive_desktop_pause,omitempty"`
-	AuthNoticeActive        bool     `json:"auth_notice_active,omitempty"`
-	PausedConfigHash        string   `json:"paused_config_hash,omitempty"`
-	LastStatus              string   `json:"last_status,omitempty"`
-	LastError               string   `json:"last_error,omitempty"`
-	LastPolledAt            string   `json:"last_polled_at,omitempty"`
+	Connector               string                   `json:"connector"`
+	Account                 string                   `json:"account"`
+	PollCursor              string                   `json:"poll_cursor,omitempty"`
+	AckedItemIDs            []string                 `json:"acked_item_ids,omitempty"`
+	PoisonedItems           []string                 `json:"poisoned_items,omitempty"`
+	ConsecutiveTransient    int                      `json:"consecutive_transient,omitempty"`
+	ConsecutiveRateLimit    int                      `json:"consecutive_rate_limit,omitempty"`
+	ConsecutiveAuthExpired  int                      `json:"consecutive_auth_expired,omitempty"`
+	ConsecutiveDesktopPause int                      `json:"consecutive_desktop_pause,omitempty"`
+	CooldownUntil           string                   `json:"cooldown_until,omitempty"`
+	CooldownCode            string                   `json:"cooldown_code,omitempty"`
+	ScopeCooldowns          map[string]ScopeCooldown `json:"scope_cooldowns,omitempty"`
+	ViewCursors             map[string]string        `json:"view_cursors,omitempty"`
+	DegradedScopes          map[string]string        `json:"degraded_scopes,omitempty"`
+	LastPollHash            string                   `json:"last_poll_hash,omitempty"`
+	Truncated               bool                     `json:"truncated,omitempty"`
+	TruncatedBanner         string                   `json:"truncated_banner,omitempty"`
+	AuthNoticeActive        bool                     `json:"auth_notice_active,omitempty"`
+	PausedConfigHash        string                   `json:"paused_config_hash,omitempty"`
+	LastStatus              string                   `json:"last_status,omitempty"`
+	LastError               string                   `json:"last_error,omitempty"`
+	LastPolledAt            string                   `json:"last_polled_at,omitempty"`
 }
 
 // State persists `<vault>/memory/watcher/state.json` under `store.RankWatcher`.
@@ -83,15 +93,23 @@ type PrecheckOptions struct {
 
 // AccountPrecheckResult summarizes a single `(connector, account)` poll outcome.
 type AccountPrecheckResult struct {
-	Connector        string   `json:"connector"`
-	Account          string   `json:"account"`
-	PolledItems      int      `json:"polled_items"`
-	EnqueuedItems    []string `json:"enqueued_items,omitempty"`
-	AutomatedRollups int      `json:"automated_rollups,omitempty"`
-	NextCursor       string   `json:"next_cursor,omitempty"`
-	Status           string   `json:"status"`
-	ErrorCode        string   `json:"error_code,omitempty"`
-	ErrorMessage     string   `json:"error_message,omitempty"`
+	Connector        string            `json:"connector"`
+	Account          string            `json:"account"`
+	PolledItems      int               `json:"polled_items"`
+	EnqueuedItems    []string          `json:"enqueued_items,omitempty"`
+	AutomatedRollups int               `json:"automated_rollups,omitempty"`
+	ExcludedItems    int               `json:"excluded_items,omitempty"`
+	LongThreadKeys   int               `json:"long_thread_keys,omitempty"`
+	NextCursor       string            `json:"next_cursor,omitempty"`
+	Status           string            `json:"status"`
+	ErrorCode        string            `json:"error_code,omitempty"`
+	ErrorMessage     string            `json:"error_message,omitempty"`
+	CooldownUntil    string            `json:"cooldown_until,omitempty"`
+	Truncated        bool              `json:"truncated,omitempty"`
+	HasMore          bool              `json:"has_more,omitempty"`
+	PartialFailure   bool              `json:"partial_failure,omitempty"`
+	TruncatedBanner  string            `json:"truncated_banner,omitempty"`
+	DegradedScopes   map[string]string `json:"degraded_scopes,omitempty"`
 }
 
 // PrecheckSummary aggregates all connector polls executed during `RunPrecheck`.
@@ -561,13 +579,21 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 	}
 
 	type rawPollOutcome struct {
-		target     pollTarget
-		cfgHash    string
-		skipped    bool
-		skipStatus string
-		items      []connector.NormalizedItem
-		nextCursor string
-		pollErr    error
+		target         pollTarget
+		cfgHash        string
+		skipped        bool
+		skipStatus     string
+		cooldownUntil  string
+		items          []connector.NormalizedItem
+		nextCursor     string
+		viewCursors    map[string]string
+		degradedScopes map[string]string
+		scopeCooldowns map[string]ScopeCooldown
+		clearedScopes  []string
+		truncated      bool
+		hasMore        bool
+		partialFailure bool
+		pollErr        error
 	}
 
 	tasks := make([]func(context.Context) rawPollOutcome, len(targets))
@@ -586,6 +612,19 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 					skipStatus: "paused (permanent error; awaiting config update)",
 				}
 			}
+			if untilT, cooling := IsCoolingDown(curAcctState.CooldownUntil, now); cooling {
+				codeLabel := curAcctState.CooldownCode
+				if codeLabel == "" {
+					codeLabel = "backoff"
+				}
+				return rawPollOutcome{
+					target:        tgt,
+					cfgHash:       cfgHash,
+					skipped:       true,
+					skipStatus:    fmt.Sprintf("cooldown (%s until %s)", codeLabel, untilT.UTC().Format(time.RFC3339)),
+					cooldownUntil: untilT.UTC().Format(time.RFC3339),
+				}
+			}
 			maxPages := tgt.rc.Manifest.Capabilities.Poll.MaxPages
 			if maxPages <= 0 {
 				maxPages = DefaultMaxPages
@@ -598,41 +637,185 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 				pageSize = DefaultPageSize
 			}
 
-			cursor := curAcctState.PollCursor
-			pageToken := ""
-			seenTokens := make(map[string]bool)
-			var allItems []connector.NormalizedItem
-			nextCursor := cursor
+			pollPages := func(initCursor string, extraParams map[string]string) ([]connector.NormalizedItem, string, bool, bool, map[string]string, error) {
+				cursor := initCursor
+				pageToken := ""
+				seenTokens := make(map[string]bool)
+				var pageItems []connector.NormalizedItem
+				nextCur := cursor
+				var degraded map[string]string
+				partial := false
+				hasMore := false
 
-			for page := 0; page < maxPages; page++ {
-				resp, pErr := connector.Poll(pCtx, vaultDir, tgt.rc.FQID, tgt.acct, cursor, pageToken, pageSize, allowDesktop)
-				if pErr != nil {
-					return rawPollOutcome{
-						target:  tgt,
-						cfgHash: cfgHash,
-						pollErr: pErr,
+				for page := 0; page < maxPages; page++ {
+					resp, pErr := connector.PollWithParams(pCtx, vaultDir, tgt.rc.FQID, tgt.acct, cursor, pageToken, pageSize, extraParams, allowDesktop)
+					if pErr != nil {
+						return pageItems, nextCur, partial, hasMore, degraded, pErr
+					}
+					pageItems = append(pageItems, resp.Items...)
+					if resp.PartialFailure {
+						partial = true
+					}
+					if len(resp.DegradedScopes) > 0 {
+						if degraded == nil {
+							degraded = make(map[string]string, len(resp.DegradedScopes))
+						}
+						for k, v := range resp.DegradedScopes {
+							degraded[k] = v
+						}
+					}
+					if resp.StderrWarning != "" {
+						if degraded == nil {
+							degraded = make(map[string]string)
+						}
+						degraded["stderr"] = resp.StderrWarning
+					}
+					if !resp.PartialFailure && strings.TrimSpace(resp.NextCursor) != "" {
+						nextCur = strings.TrimSpace(resp.NextCursor)
+					}
+					npt := strings.TrimSpace(resp.NextPageToken)
+					if npt == "" {
+						break
+					}
+					if seenTokens[npt] {
+						// Abort pagination immediately on repeated next_page_token
+						break
+					}
+					if page == maxPages-1 {
+						hasMore = true
+						break
+					}
+					seenTokens[npt] = true
+					pageToken = npt
+				}
+				return pageItems, nextCur, partial, hasMore, degraded, nil
+			}
+
+			views := tgt.rc.Manifest.Capabilities.Poll.Views
+			if len(views) > 0 {
+				var allItems []connector.NormalizedItem
+				newViewCursors := make(map[string]string, len(views))
+				var degraded map[string]string
+				var newScopeCD map[string]ScopeCooldown
+				var cleared []string
+				partial := false
+				hasMore := false
+				succeeded := 0
+				attempted := 0
+				var lastErr error
+
+				for _, rawView := range views {
+					viewName := strings.TrimSpace(rawView)
+					if viewName == "" {
+						continue
+					}
+					if curAcctState.ScopeCooldowns != nil {
+						if sc, ok := curAcctState.ScopeCooldowns[viewName]; ok {
+							if untilT, cooling := IsCoolingDown(sc.CooldownUntil, now); cooling {
+								if degraded == nil {
+									degraded = make(map[string]string)
+								}
+								degraded[viewName] = fmt.Sprintf("cooldown (%s until %s)", sc.ErrorCode, untilT.UTC().Format(time.RFC3339))
+								partial = true
+								continue
+							}
+						}
+					}
+					attempted++
+					initCur := ""
+					if curAcctState.ViewCursors != nil {
+						initCur = curAcctState.ViewCursors[viewName]
+					}
+					vItems, vNextCur, vPartial, vHasMore, vDeg, vErr := pollPages(initCur, map[string]string{"view": viewName})
+					if vErr != nil {
+						lastErr = vErr
+						code := "transient"
+						msg := connector.SanitizeStderr(vErr.Error())
+						if pe, ok := vErr.(*connector.ProtocolError); ok && pe.Code != "" {
+							code = pe.Code
+							msg = connector.SanitizeStderr(pe.Message)
+						}
+						if degraded == nil {
+							degraded = make(map[string]string)
+						}
+						degraded[viewName] = msg
+						if newScopeCD == nil {
+							newScopeCD = make(map[string]ScopeCooldown)
+						}
+						prevStreak := 0
+						if curAcctState.ScopeCooldowns != nil && curAcctState.ScopeCooldowns[viewName].ErrorCode == code {
+							prevStreak = curAcctState.ScopeCooldowns[viewName].Streak
+						}
+						streak := prevStreak + 1
+						newScopeCD[viewName] = ScopeCooldown{
+							ErrorCode:     code,
+							Streak:        streak,
+							CooldownUntil: now.Add(ComputeCooldown(code, streak)).UTC().Format(time.RFC3339),
+							LastError:     msg,
+						}
+						partial = true
+						continue
+					}
+					succeeded++
+					cleared = append(cleared, viewName)
+					for i := range vItems {
+						vItems[i].ViewName = viewName
+					}
+					allItems = append(allItems, vItems...)
+					if vPartial || vHasMore {
+						partial = partial || vPartial
+						hasMore = hasMore || vHasMore
+						if degraded == nil {
+							degraded = make(map[string]string)
+						}
+						for k, v := range vDeg {
+							degraded[viewName+":"+k] = v
+						}
+					} else if vNextCur != "" {
+						newViewCursors[viewName] = vNextCur
 					}
 				}
-				allItems = append(allItems, resp.Items...)
-				if strings.TrimSpace(resp.NextCursor) != "" {
-					nextCursor = strings.TrimSpace(resp.NextCursor)
+				if attempted > 0 && succeeded == 0 && lastErr != nil {
+					return rawPollOutcome{
+						target:         tgt,
+						cfgHash:        cfgHash,
+						degradedScopes: degraded,
+						scopeCooldowns: newScopeCD,
+						pollErr:        lastErr,
+					}
 				}
-				npt := strings.TrimSpace(resp.NextPageToken)
-				if npt == "" {
-					break
+				return rawPollOutcome{
+					target:         tgt,
+					cfgHash:        cfgHash,
+					items:          allItems,
+					nextCursor:     curAcctState.PollCursor,
+					viewCursors:    newViewCursors,
+					degradedScopes: degraded,
+					scopeCooldowns: newScopeCD,
+					clearedScopes:  cleared,
+					truncated:      hasMore,
+					hasMore:        hasMore,
+					partialFailure: partial,
 				}
-				if seenTokens[npt] {
-					// Abort pagination immediately on repeated next_page_token
-					break
+			}
+
+			allItems, nextCursor, partial, hasMore, degraded, pErr := pollPages(curAcctState.PollCursor, nil)
+			if pErr != nil {
+				return rawPollOutcome{
+					target:  tgt,
+					cfgHash: cfgHash,
+					pollErr: pErr,
 				}
-				seenTokens[npt] = true
-				pageToken = npt
 			}
 			return rawPollOutcome{
-				target:     tgt,
-				cfgHash:    cfgHash,
-				items:      allItems,
-				nextCursor: nextCursor,
+				target:         tgt,
+				cfgHash:        cfgHash,
+				items:          allItems,
+				nextCursor:     nextCursor,
+				degradedScopes: degraded,
+				truncated:      hasMore,
+				hasMore:        hasMore,
+				partialFailure: partial,
 			}
 		}
 	}
@@ -642,19 +825,31 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 	// 3. Load WaitingOn thread keys + active Goal tokens (RankGoals = 50) & priority patterns outside RankWatcher
 	waitingSet, goalTokens := loadWaitingAndGoalSignals(ctx, vaultDir)
 	priorityPatterns := loadPriorityPatterns(vaultDir)
+	excludePatterns := loadExcludePatterns(vaultDir)
 
 	var eventsBatch []events.Event
 	var pendingOutbox []outbox.OutboxItem
+	var auditBatch []PollAuditEntry
 	desktopLSOpen := isDesktopLSReachable(vaultDir)
 	type stateMutation struct {
 		key                string
 		connID             string
 		acct               string
 		newCursor          string
+		preserveCursor     bool
+		viewCursors        map[string]string
+		degradedScopes     map[string]string
+		scopeCooldowns     map[string]ScopeCooldown
+		clearedScopes      []string
+		pollHash           string
+		truncated          bool
+		truncatedBanner    string
+		partialFailure     bool
 		autoAcked          []string
 		resetErrors        bool
 		errCode            string
 		errMsg             string
+		cooldownUntil      string
 		cfgHash            string
 		desktopIdlePause   bool
 		desktopOpenStalled bool
@@ -674,9 +869,17 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 
 		if out.skipped {
 			summary.Results = append(summary.Results, AccountPrecheckResult{
-				Connector: connID,
-				Account:   acct,
-				Status:    out.skipStatus,
+				Connector:     connID,
+				Account:       acct,
+				Status:        out.skipStatus,
+				CooldownUntil: out.cooldownUntil,
+			})
+			auditBatch = append(auditBatch, PollAuditEntry{
+				Timestamp:     now.UTC().Format(time.RFC3339),
+				Connector:     connID,
+				Account:       acct,
+				Status:        out.skipStatus,
+				CooldownUntil: out.cooldownUntil,
 			})
 			continue
 		}
@@ -696,6 +899,9 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 				errCode:            code,
 				errMsg:             msg,
 				cfgHash:            out.cfgHash,
+				preserveCursor:     true,
+				degradedScopes:     out.degradedScopes,
+				scopeCooldowns:     out.scopeCooldowns,
 				desktopIdlePause:   desktopIdle,
 				desktopOpenStalled: desktopIdle && desktopLSOpen,
 			}
@@ -711,7 +917,12 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 				}
 			} else {
 				switch code {
+				case "rate_limited":
+					streak := prevAcct.ConsecutiveRateLimit + 1
+					mut.cooldownUntil = now.Add(ComputeCooldown(code, streak)).UTC().Format(time.RFC3339)
 				case "auth_expired":
+					streak := prevAcct.ConsecutiveAuthExpired + 1
+					mut.cooldownUntil = now.Add(ComputeCooldown(code, streak)).UTC().Format(time.RFC3339)
 					if !prevAcct.AuthNoticeActive {
 						mut.emitAuthNotice = true
 					}
@@ -720,18 +931,33 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 						mut.emitPermNotice = true
 					}
 				default:
-					if prevAcct.ConsecutiveTransient+1 == 3 {
+					streak := prevAcct.ConsecutiveTransient + 1
+					mut.cooldownUntil = now.Add(ComputeCooldown(code, streak)).UTC().Format(time.RFC3339)
+					if streak == 3 {
 						mut.emitTransNotice = true
 					}
 				}
 			}
 			mutations = append(mutations, mut)
 			summary.Results = append(summary.Results, AccountPrecheckResult{
-				Connector:    connID,
-				Account:      acct,
-				Status:       statusLabel,
-				ErrorCode:    code,
-				ErrorMessage: msg,
+				Connector:      connID,
+				Account:        acct,
+				Status:         statusLabel,
+				ErrorCode:      code,
+				ErrorMessage:   msg,
+				CooldownUntil:  mut.cooldownUntil,
+				DegradedScopes: out.degradedScopes,
+			})
+			auditBatch = append(auditBatch, PollAuditEntry{
+				Timestamp:       now.UTC().Format(time.RFC3339),
+				Connector:       connID,
+				Account:         acct,
+				Status:          statusLabel,
+				ErrorCode:       code,
+				ErrorMessage:    msg,
+				CursorPreserved: true,
+				CooldownUntil:   mut.cooldownUntil,
+				DegradedScopes:  out.degradedScopes,
 			})
 			continue
 		}
@@ -743,6 +969,14 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		var enqIDs []string
 		var autoAcked []string
 		rollups := 0
+		excluded := 0
+		longThreadKeys := 0
+
+		degraded := make(map[string]string, len(out.degradedScopes))
+		for k, v := range out.degradedScopes {
+			degraded[k] = v
+		}
+		truncated := out.truncated
 
 		for _, item := range out.items {
 			itemID := strings.TrimSpace(item.ItemID)
@@ -750,7 +984,16 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 			if threadKey == "" {
 				threadKey = itemID
 			}
+			if len(threadKey) > 128 {
+				longThreadKeys++
+				truncated = true
+				continue
+			}
 			if !ValidateItemIdentifier(itemID) || !ValidateItemIdentifier(threadKey) {
+				continue
+			}
+			if matchesExcludePatterns(item, excludePatterns) {
+				excluded++
 				continue
 			}
 			if seenInPoll[itemID] || ackedSet[itemID] || poisonSet[itemID] {
@@ -844,6 +1087,28 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 				ExplicitTier: itemTier,
 			}).ModelID
 
+			evMeta := map[string]string{
+				"requires_ack":           "1",
+				"connector":              connID,
+				"account":                acct,
+				"item_id":                itemID,
+				"item_key":               itemID,
+				"thread_key":             threadKey,
+				"tier":                   itemTier,
+				"trigger":                fmt.Sprintf("watch:%s:%s", connID, acct),
+				"action_label":           fmt.Sprintf("%s:%s/%s -> /inbox-triage", connID, acct, itemID),
+				"expired_prior_proposal": expiredPropID,
+			}
+			if vn := strings.TrimSpace(item.ViewName); vn != "" {
+				evMeta["view"] = vn
+			}
+			for mk, mv := range item.Meta {
+				mk = strings.TrimSpace(mk)
+				mv = strings.TrimSpace(mv)
+				if reSafeMetaKey.MatchString(mk) && mv != "" && len(mv) <= 128 {
+					evMeta["meta_"+mk] = mv
+				}
+			}
 			eventsBatch = append(eventsBatch, events.Event{
 				Source:               "connector:" + connID,
 				DedupKey:             dedupKey,
@@ -854,29 +1119,59 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 				Title:                title,
 				Prompt:               prompt,
 				TaintOnSpawn:         true,
-				Metadata: map[string]string{
-					"requires_ack":           "1",
-					"connector":              connID,
-					"account":                acct,
-					"item_id":                itemID,
-					"item_key":               itemID,
-					"thread_key":             threadKey,
-					"tier":                   itemTier,
-					"trigger":                fmt.Sprintf("watch:%s:%s", connID, acct),
-					"action_label":           fmt.Sprintf("%s:%s/%s -> /inbox-triage", connID, acct, itemID),
-					"expired_prior_proposal": expiredPropID,
-				},
+				Metadata:             evMeta,
 			})
 			enqIDs = append(enqIDs, itemID)
 		}
 
+		if longThreadKeys > 0 {
+			degraded["long_thread_key"] = fmt.Sprintf("%d item(s) skipped: thread_key exceeds 128 chars", longThreadKeys)
+		}
+		partialFailure := out.partialFailure || len(degraded) > 0
+		var reasons []string
+		if out.hasMore {
+			reasons = append(reasons, "max_pages reached")
+		}
+		if longThreadKeys > 0 {
+			reasons = append(reasons, fmt.Sprintf("%d thread_key > 128 chars skipped", longThreadKeys))
+		}
+		if out.partialFailure {
+			reasons = append(reasons, "partial failure")
+		}
+		truncBanner := ""
+		if truncated {
+			truncBanner = FormatTruncationBanner(len(out.items)-longThreadKeys, len(out.items), aKey, strings.Join(reasons, "; "))
+		}
+		snapPath := ""
+		if !opts.DryRun && (truncated || partialFailure) {
+			if sp, sErr := PersistPollSnapshot(vaultDir, connID, acct, out.items, now); sErr == nil {
+				snapPath = sp
+			}
+		}
+		preserveCursor := partialFailure || truncated
+		if len(degraded) == 0 {
+			degraded = nil
+		}
+		statusLabel := "ok"
+		if partialFailure || truncated {
+			statusLabel = "degraded"
+		}
 		mutations = append(mutations, stateMutation{
-			key:         aKey,
-			connID:      connID,
-			acct:        acct,
-			newCursor:   out.nextCursor,
-			autoAcked:   autoAcked,
-			resetErrors: true,
+			key:             aKey,
+			connID:          connID,
+			acct:            acct,
+			newCursor:       out.nextCursor,
+			preserveCursor:  preserveCursor,
+			viewCursors:     out.viewCursors,
+			degradedScopes:  degraded,
+			scopeCooldowns:  out.scopeCooldowns,
+			clearedScopes:   out.clearedScopes,
+			pollHash:        hashPollItems(out.items),
+			truncated:       truncated,
+			truncatedBanner: truncBanner,
+			partialFailure:  partialFailure,
+			autoAcked:       autoAcked,
+			resetErrors:     true,
 		})
 		summary.EnqueuedTotal += len(enqIDs)
 		summary.RollupTotal += rollups
@@ -886,8 +1181,31 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 			PolledItems:      len(out.items),
 			EnqueuedItems:    enqIDs,
 			AutomatedRollups: rollups,
+			ExcludedItems:    excluded,
+			LongThreadKeys:   longThreadKeys,
 			NextCursor:       out.nextCursor,
-			Status:           "ok",
+			Status:           statusLabel,
+			Truncated:        truncated,
+			HasMore:          out.hasMore,
+			PartialFailure:   partialFailure,
+			TruncatedBanner:  truncBanner,
+			DegradedScopes:   degraded,
+		})
+		auditBatch = append(auditBatch, PollAuditEntry{
+			Timestamp:       now.UTC().Format(time.RFC3339),
+			Connector:       connID,
+			Account:         acct,
+			Status:          statusLabel,
+			PolledItems:     len(out.items),
+			EnqueuedItems:   len(enqIDs),
+			RollupItems:     rollups,
+			ExcludedItems:   excluded,
+			LongThreadKeys:  longThreadKeys,
+			Truncated:       truncated,
+			PartialFailure:  partialFailure,
+			CursorPreserved: preserveCursor,
+			DegradedScopes:  degraded,
+			SnapshotPath:    snapPath,
 		})
 	}
 
@@ -955,15 +1273,55 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 			cur.Account = mut.acct
 			cur.LastPolledAt = nowStr
 			if mut.resetErrors {
-				if mut.newCursor != "" {
-					cur.PollCursor = mut.newCursor
+				if !mut.preserveCursor {
+					if mut.newCursor != "" {
+						cur.PollCursor = mut.newCursor
+					}
+					if mut.pollHash != "" {
+						cur.LastPollHash = mut.pollHash
+					}
 				}
+				if len(mut.viewCursors) > 0 {
+					if cur.ViewCursors == nil {
+						cur.ViewCursors = make(map[string]string, len(mut.viewCursors))
+					}
+					for k, v := range mut.viewCursors {
+						cur.ViewCursors[k] = v
+					}
+				}
+				if len(mut.clearedScopes) > 0 && cur.ScopeCooldowns != nil {
+					for _, sc := range mut.clearedScopes {
+						delete(cur.ScopeCooldowns, sc)
+					}
+					if len(cur.ScopeCooldowns) == 0 {
+						cur.ScopeCooldowns = nil
+					}
+				}
+				if len(mut.scopeCooldowns) > 0 {
+					if cur.ScopeCooldowns == nil {
+						cur.ScopeCooldowns = make(map[string]ScopeCooldown, len(mut.scopeCooldowns))
+					}
+					for k, v := range mut.scopeCooldowns {
+						cur.ScopeCooldowns[k] = v
+					}
+				}
+				cur.DegradedScopes = mut.degradedScopes
+				cur.Truncated = mut.truncated
+				cur.TruncatedBanner = mut.truncatedBanner
 				cur.AckedItemIDs = appendBoundedUnique(cur.AckedItemIDs, mut.autoAcked, MaxAckedHistory)
 				cur.ConsecutiveTransient = 0
+				cur.ConsecutiveRateLimit = 0
+				cur.ConsecutiveAuthExpired = 0
 				cur.ConsecutiveDesktopPause = 0
+				cur.CooldownUntil = ""
+				cur.CooldownCode = ""
 				cur.AuthNoticeActive = false
 				cur.PausedConfigHash = ""
-				cur.LastStatus = "ok"
+				if mut.partialFailure || mut.truncated {
+					cur.LastStatus = "degraded"
+				} else {
+					cur.LastStatus = "ok"
+				}
 				cur.LastError = ""
 			} else if mut.desktopIdlePause {
 				if mut.desktopOpenStalled {
@@ -977,18 +1335,44 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 			} else {
 				cur.LastError = mut.errMsg
 				cur.LastStatus = "error:" + mut.errCode
+				if len(mut.degradedScopes) > 0 {
+					cur.DegradedScopes = mut.degradedScopes
+				}
+				if len(mut.scopeCooldowns) > 0 {
+					if cur.ScopeCooldowns == nil {
+						cur.ScopeCooldowns = make(map[string]ScopeCooldown, len(mut.scopeCooldowns))
+					}
+					for k, v := range mut.scopeCooldowns {
+						cur.ScopeCooldowns[k] = v
+					}
+				}
 				switch mut.errCode {
+				case "rate_limited":
+					cur.ConsecutiveRateLimit++
+					cur.CooldownUntil = mut.cooldownUntil
+					cur.CooldownCode = "rate_limited"
 				case "auth_expired":
+					cur.ConsecutiveAuthExpired++
+					cur.CooldownUntil = mut.cooldownUntil
+					cur.CooldownCode = "auth_expired"
 					cur.AuthNoticeActive = true
 				case "permanent":
 					cur.PausedConfigHash = mut.cfgHash
+					cur.CooldownUntil = ""
+					cur.CooldownCode = ""
 				default:
 					cur.ConsecutiveTransient++
+					cur.CooldownUntil = mut.cooldownUntil
+					cur.CooldownCode = "transient"
 				}
 			}
 			st.Accounts[mut.key] = cur
 		}
-		return saveStateUnlocked(vaultDir, st)
+		if sErr := saveStateUnlocked(vaultDir, st); sErr != nil {
+			return sErr
+		}
+		_ = appendPollAuditUnlocked(vaultDir, auditBatch, now)
+		return nil
 	})
 	if err == nil && allowDesktop && !opts.DryRun {
 		// 7. Post-commit best-effort thread pre-staging for requires_desktop_session accounts (RFC-0036 P1-4).
@@ -1658,19 +2042,23 @@ func ResetPoisoned(ctx context.Context, vaultDir, connFilter, acctFilter string)
 
 // AccountStatusSummary reports live watcher cursor, ack/poison counts, and health diagnostics per connector account.
 type AccountStatusSummary struct {
-	Connector               string `json:"connector"`
-	Account                 string `json:"account"`
-	RequiresDesktop         bool   `json:"requires_desktop,omitempty"`
-	PollCursor              string `json:"poll_cursor,omitempty"`
-	LastStatus              string `json:"last_status"`
-	LastError               string `json:"last_error,omitempty"`
-	LastPolledAt            string `json:"last_polled_at,omitempty"`
-	AckedCount              int    `json:"acked_count"`
-	PoisonedCount           int    `json:"poisoned_count"`
-	ConsecutiveTransient    int    `json:"consecutive_transient,omitempty"`
-	ConsecutiveDesktopPause int    `json:"consecutive_desktop_pause,omitempty"`
-	Healthy                 bool   `json:"healthy"`
-	Warning                 string `json:"warning,omitempty"`
+	Connector               string            `json:"connector"`
+	Account                 string            `json:"account"`
+	RequiresDesktop         bool              `json:"requires_desktop,omitempty"`
+	PollCursor              string            `json:"poll_cursor,omitempty"`
+	LastStatus              string            `json:"last_status"`
+	LastError               string            `json:"last_error,omitempty"`
+	LastPolledAt            string            `json:"last_polled_at,omitempty"`
+	AckedCount              int               `json:"acked_count"`
+	PoisonedCount           int               `json:"poisoned_count"`
+	ConsecutiveTransient    int               `json:"consecutive_transient,omitempty"`
+	ConsecutiveDesktopPause int               `json:"consecutive_desktop_pause,omitempty"`
+	CooldownUntil           string            `json:"cooldown_until,omitempty"`
+	Truncated               bool              `json:"truncated,omitempty"`
+	TruncatedBanner         string            `json:"truncated_banner,omitempty"`
+	DegradedScopes          map[string]string `json:"degraded_scopes,omitempty"`
+	Healthy                 bool              `json:"healthy"`
+	Warning                 string            `json:"warning,omitempty"`
 }
 
 // StatusReport summarizes overall channel watcher health for `hq watch status`, `hq doctor`, and Console UI.
@@ -1769,6 +2157,11 @@ func InspectStatus(ctx context.Context, vaultDir, connFilter, acctFilter string,
 				warns = append(warns, fmt.Sprintf("paused while Antigravity Desktop LS is reachable (%s)", status))
 			}
 		}
+		if strings.TrimSpace(cur.TruncatedBanner) != "" {
+			warns = append(warns, cur.TruncatedBanner)
+		} else if len(cur.DegradedScopes) > 0 {
+			warns = append(warns, fmt.Sprintf("%d degraded scope(s)", len(cur.DegradedScopes)))
+		}
 		warningStr := strings.Join(warns, "; ")
 		if warningStr != "" {
 			rep.HasWarnings = true
@@ -1785,6 +2178,10 @@ func InspectStatus(ctx context.Context, vaultDir, connFilter, acctFilter string,
 			PoisonedCount:           len(cur.PoisonedItems),
 			ConsecutiveTransient:    cur.ConsecutiveTransient,
 			ConsecutiveDesktopPause: cur.ConsecutiveDesktopPause,
+			CooldownUntil:           cur.CooldownUntil,
+			Truncated:               cur.Truncated,
+			TruncatedBanner:         cur.TruncatedBanner,
+			DegradedScopes:          cur.DegradedScopes,
 			Healthy:                 warningStr == "",
 			Warning:                 warningStr,
 		})

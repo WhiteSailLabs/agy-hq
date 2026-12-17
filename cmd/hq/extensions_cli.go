@@ -734,8 +734,32 @@ func runWatchCLI(vaultDir string, args []string) {
 		}
 		fmt.Printf("Cleared %d poisoned watcher item(s) and %d dropped archive event(s).\n", clearedItems, clearedEvents)
 
+	case "audit":
+		denyIfCallerTainted(vaultDir, "watch audit")
+		fs := flag.NewFlagSet("watch audit", flag.ExitOnError)
+		limitFlag := fs.Int("limit", 50, "Maximum number of recent poll audit entries to return")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(rest)
+		entries, err := watcher.ReadPollAudit(context.Background(), vaultDir, *limitFlag, time.Now())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq watch audit failed: %v\n", err)
+			os.Exit(1)
+		}
+		if *asJSON {
+			printJSON(entries)
+			return
+		}
+		if len(entries) == 0 {
+			fmt.Println("No watcher poll audit entries in the last 7 days.")
+			return
+		}
+		for _, e := range entries {
+			fmt.Printf("%s  %s:%s  status=%s  polled=%d  enqueued=%d  rollups=%d  excluded=%d  truncated=%v  partial=%v\n",
+				e.Timestamp, e.Connector, e.Account, e.Status, e.PolledItems, e.EnqueuedItems, e.RollupItems, e.ExcludedItems, e.Truncated, e.PartialFailure)
+		}
+
 	default:
-		fmt.Fprintf(os.Stderr, "unknown watch subcommand %q (expected status, precheck, stage, read, query, ack, prune-backlog, reset-poisoned)\n", sub)
+		fmt.Fprintf(os.Stderr, "unknown watch subcommand %q (expected status, precheck, stage, read, query, ack, audit, prune-backlog, reset-poisoned)\n", sub)
 		os.Exit(1)
 	}
 }

@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "id": "gchat",
+  "channel_kind": "chat",
   "description": "Reference Google Chat connector unifying CLI, OAuth, webhook, and bridge transports.",
   "participant_lock": true,
   "allow_tainted_create": false,

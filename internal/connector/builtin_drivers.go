@@ -153,6 +153,11 @@ func classifyErrCode(err error) string {
 		return pe.Code
 	}
 	lower := strings.ToLower(err.Error())
+	for _, kw := range []string{"429", "too many requests", "resource_exhausted", "rate limit", "rate_limit", "secondary rate"} {
+		if strings.Contains(lower, kw) {
+			return "rate_limited"
+		}
+	}
 	for _, kw := range []string{"401", "403", "unauthorized", "invalid_grant", "token expired", "sign in", "re-authenticate", "no active desktop conversation", "credential_scope"} {
 		if strings.Contains(lower, kw) {
 			return "auth_expired"
@@ -466,21 +471,95 @@ func (rc ResolvedConnector) EffectiveRequiresDesktopSession(vaultDir, account st
 }
 
 func execResolvedCLIVerb(ctx context.Context, vaultDir string, rc ResolvedConnector, account, verb string, scalarParams map[string]string, listParams map[string][]string, payloadBytes []byte, allowDesktopScope bool) ([]byte, error) {
+	stdout, _, err := execResolvedCLIVerbFull(ctx, vaultDir, rc, account, verb, scalarParams, nil, listParams, payloadBytes, allowDesktopScope)
+	return stdout, err
+}
+
+func resolveCLIVerbAndParams(cli *CLITransportSpec, opKey, defaultVerb string, inParams map[string]string) (string, map[string]string, map[string]bool, error) {
+	verb := defaultVerb
+	params := make(map[string]string, len(inParams)+2)
+	for k, v := range inParams {
+		params[k] = v
+	}
+	if cli == nil {
+		return verb, params, nil, nil
+	}
+	for _, rt := range cli.VerbRoutes[opKey] {
+		pKey := strings.TrimSpace(rt.Param)
+		if pKey == "" {
+			pKey = "thread_key"
+		}
+		val := strings.TrimSpace(params[pKey])
+		if val == "" {
+			continue
+		}
+		if rt.Prefix != "" && !strings.HasPrefix(val, rt.Prefix) {
+			continue
+		}
+		if rt.Contains != "" && !strings.Contains(val, rt.Contains) {
+			continue
+		}
+		verb = strings.TrimSpace(rt.Verb)
+		break
+	}
+	var prefixedKeys map[string]bool
+	if len(cli.ParamPrefixes) > 0 {
+		prefixedKeys = make(map[string]bool, len(cli.ParamPrefixes))
+		for targetKey, ps := range cli.ParamPrefixes {
+			raw := strings.TrimSpace(params[strings.TrimSpace(ps.From)])
+			if raw == "" {
+				delete(params, targetKey)
+				continue
+			}
+			if !reStrictScalarVal.MatchString(raw) || strings.Contains(raw, "..") {
+				return "", nil, nil, &ProtocolError{
+					Code:    "permanent",
+					Message: fmt.Sprintf("parameter %q value %q failed strict identifier validation for prefix derivation", ps.From, raw),
+				}
+			}
+			derived := ps.Prefix + raw
+			if len(derived) > 256 || !reStrictPrefixedURLVal.MatchString(derived) {
+				return "", nil, nil, &ProtocolError{
+					Code:    "permanent",
+					Message: fmt.Sprintf("derived parameter %q failed strict prefixed URL validation (len=%d)", targetKey, len(derived)),
+				}
+			}
+			params[targetKey] = derived
+			prefixedKeys[targetKey] = true
+		}
+	}
+	return verb, params, prefixedKeys, nil
+}
+
+func hasStderrWarning(stderr string) bool {
+	low := strings.ToLower(strings.TrimSpace(stderr))
+	if low == "" {
+		return false
+	}
+	for _, kw := range []string{"warn", "error", "fail", "partial", "truncat", "rate limit", "rate_limit", "429", "403", "timeout", "timed out", "skipped", "incomplete", "denied"} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func execResolvedCLIVerbFull(ctx context.Context, vaultDir string, rc ResolvedConnector, account, verb string, scalarParams map[string]string, prefixedKeys map[string]bool, listParams map[string][]string, payloadBytes []byte, allowDesktopScope bool) ([]byte, string, error) {
 	if rc.EffectiveRequiresDesktopSession(vaultDir, account) && !allowDesktopScope {
-		return nil, &ProtocolError{
+		return nil, "", &ProtocolError{
 			Code:    "auth_expired",
 			Message: "paused (no active desktop conversation)",
 		}
 	}
 	if rc.Manifest.Transport.CLI == nil {
-		return nil, &ProtocolError{
+		return nil, "", &ProtocolError{
 			Code:    "permanent",
 			Message: fmt.Sprintf("connector %q does not configure transport.cli", rc.ID),
 		}
 	}
 	tmpl, ok := rc.Manifest.Transport.CLI.Verbs[verb]
 	if !ok || len(tmpl) == 0 {
-		return nil, &ProtocolError{
+		return nil, "", &ProtocolError{
 			Code:    "permanent",
 			Message: fmt.Sprintf("connector %q does not declare CLI verb %q", rc.ID, verb),
 		}
@@ -495,15 +574,15 @@ func execResolvedCLIVerb(ctx context.Context, vaultDir string, rc ResolvedConnec
 		}
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	payloadArg := ""
 	if payloadBytes != nil {
 		payloadArg = "/dev/fd/3"
 	}
-	argv, err := ExpandVerbArgv(tmpl, scalarParams, listParams, payloadArg)
+	argv, err := ExpandVerbArgvWithPrefixed(tmpl, scalarParams, listParams, payloadArg, prefixedKeys)
 	if err != nil {
-		return nil, &ProtocolError{Code: "permanent", Message: err.Error()}
+		return nil, "", &ProtocolError{Code: "permanent", Message: err.Error()}
 	}
 	_, accCfg, _ := resolveAccountInstance(rc, account)
 	extraEnv := make(map[string]string)
@@ -520,7 +599,7 @@ func execResolvedCLIVerb(ctx context.Context, vaultDir string, rc ResolvedConnec
 	if strings.TrimSpace(accCfg.AgyAccount) != "" {
 		extraEnv["AGY_ACCOUNT"] = strings.TrimSpace(accCfg.AgyAccount)
 	}
-	stdout, _, runErr := RunSubprocess(ctx, SubprocessSpec{
+	stdout, stderr, runErr := RunSubprocess(ctx, SubprocessSpec{
 		Binary:            binPath,
 		Args:              argv,
 		EnvAllow:          rc.Manifest.EnvAllow,
@@ -530,9 +609,9 @@ func execResolvedCLIVerb(ctx context.Context, vaultDir string, rc ResolvedConnec
 		Timeout:           DefaultSubprocessTimeout,
 	})
 	if runErr != nil {
-		return nil, &ProtocolError{Code: classifyErrCode(runErr), Message: runErr.Error()}
+		return nil, stderr, &ProtocolError{Code: classifyErrCode(runErr), Message: runErr.Error()}
 	}
-	return stdout, nil
+	return stdout, stderr, nil
 }
 
 // Execute dispatches a `ProtocolRequest` to either an external `hq-connector-protocol/v1` command
@@ -626,14 +705,36 @@ func execExternalProtocolDriver(ctx context.Context, vaultDir string, rc Resolve
 
 func evalJSONMapConnector(ctx context.Context, vaultDir string, rc ResolvedConnector, req ProtocolRequest, allowDesktopScope bool) (ProtocolResponse, error) {
 	verb := req.Op
+	if req.Op == "poll" && req.Params != nil && strings.TrimSpace(req.Params["view"]) != "" {
+		verb = strings.TrimSpace(req.Params["view"])
+	}
 	if req.Op == "query" && req.Params != nil && req.Params["query_name"] != "" {
 		if qSpec, ok := rc.Manifest.Queries[req.Params["query_name"]]; ok && qSpec.Verb != "" {
 			verb = qSpec.Verb
 		}
 	}
+	rawParams := make(map[string]string)
+	for k, v := range req.Params {
+		rawParams[k] = v
+	}
+	if req.Cursor != "" {
+		rawParams["cursor"] = req.Cursor
+	}
+	if req.PageToken != "" {
+		rawParams["page_token"] = req.PageToken
+	}
+	if req.MaxItems > 0 {
+		rawParams["max"] = strconv.Itoa(req.MaxItems)
+	}
+	routedVerb, params, prefixedKeys, routeErr := resolveCLIVerbAndParams(rc.Manifest.Transport.CLI, req.Op, verb, rawParams)
+	if routeErr != nil {
+		return ProtocolResponse{}, routeErr
+	}
+	verb = routedVerb
 	if rc.Manifest.Transport.CLI != nil {
 		if _, hasVerb := rc.Manifest.Transport.CLI.Verbs[verb]; !hasVerb {
-			if req.Op == "poll" {
+			explicitView := req.Op == "poll" && req.Params != nil && strings.TrimSpace(req.Params["view"]) != ""
+			if req.Op == "poll" && !explicitView {
 				for _, fallback := range []string{"poll", "list", "search", "list_messages"} {
 					if _, ok := rc.Manifest.Transport.CLI.Verbs[fallback]; ok {
 						verb = fallback
@@ -658,21 +759,7 @@ func evalJSONMapConnector(ctx context.Context, vaultDir string, rc ResolvedConne
 		}
 	}
 
-	params := make(map[string]string)
-	for k, v := range req.Params {
-		params[k] = v
-	}
-	if req.Cursor != "" {
-		params["cursor"] = req.Cursor
-	}
-	if req.PageToken != "" {
-		params["page_token"] = req.PageToken
-	}
-	if req.MaxItems > 0 {
-		params["max"] = strconv.Itoa(req.MaxItems)
-	}
-
-	stdout, err := execResolvedCLIVerb(ctx, vaultDir, rc, req.Account, verb, params, nil, nil, allowDesktopScope)
+	stdout, stderr, err := execResolvedCLIVerbFull(ctx, vaultDir, rc, req.Account, verb, params, prefixedKeys, nil, nil, allowDesktopScope)
 	if err != nil {
 		return ProtocolResponse{}, err
 	}
@@ -711,15 +798,46 @@ func evalJSONMapConnector(ctx context.Context, vaultDir string, rc ResolvedConne
 		NextPageToken:   nextPage,
 		Items:           items,
 	}
+	if hasStderrWarning(stderr) {
+		resp.PartialFailure = true
+		resp.StderrWarning = stderr
+	}
+	collectParticipants := func(tKey string) []string {
+		seen := make(map[string]bool)
+		var out []string
+		add := func(s string) {
+			s = strings.TrimSpace(s)
+			if s != "" && !seen[strings.ToLower(s)] {
+				seen[strings.ToLower(s)] = true
+				out = append(out, s)
+			}
+		}
+		for _, it := range items {
+			for _, ap := range it.AuthenticatedParticipants {
+				add(ap)
+			}
+		}
+		if len(out) == 0 && rc.Manifest.ChannelKind != "email" {
+			for _, it := range items {
+				add(it.Sender)
+			}
+			if len(out) == 0 && tKey != "" {
+				add(tKey)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
 	if req.Op == "read_quarantined" {
 		tKey := params["thread_key"]
 		if tKey == "" && len(items) > 0 {
 			tKey = items[0].ThreadKey
 		}
 		qt := &QuarantinedThread{
-			Connector: rc.ID,
-			Account:   req.Account,
-			ThreadKey: tKey,
+			Connector:                 rc.ID,
+			Account:                   req.Account,
+			ThreadKey:                 tKey,
+			AuthenticatedParticipants: collectParticipants(tKey),
 		}
 		for _, it := range items {
 			qt.HeadItemID = it.ItemID
@@ -764,11 +882,12 @@ func evalJSONMapConnector(ctx context.Context, vaultDir string, rc ResolvedConne
 			}
 		}
 		resp.Inspection = &ThreadInspection{
-			ThreadKey:                params["thread_key"],
-			HeadItemID:               head,
-			NewerItems:               newer,
-			CounterpartyReplied:      cpReplied,
-			LatestCounterpartySender: latestCP,
+			ThreadKey:                 params["thread_key"],
+			HeadItemID:                head,
+			NewerItems:                newer,
+			AuthenticatedParticipants: collectParticipants(params["thread_key"]),
+			CounterpartyReplied:       cpReplied,
+			LatestCounterpartySender:  latestCP,
 		}
 	}
 	return resp, nil
@@ -1464,15 +1583,31 @@ func evalBuiltinGChat(ctx context.Context, vaultDir string, rc ResolvedConnector
 			}
 			var allItems []NormalizedItem
 			nextCur := req.Cursor
+			var degraded map[string]string
+			var lastErr error
+			succeeded := 0
 			for _, sp := range spaces {
 				subReq := req
-				if subReq.Params == nil {
-					subReq.Params = map[string]string{}
+				subReq.Params = make(map[string]string, len(req.Params)+1)
+				for k, v := range req.Params {
+					subReq.Params[k] = v
 				}
 				subReq.Params["space"] = sp
 				subResp, sErr := evalJSONMapConnector(ctx, vaultDir, rc, subReq, allowDesktopScope)
 				if sErr != nil {
-					return ProtocolResponse{}, sErr
+					if degraded == nil {
+						degraded = make(map[string]string)
+					}
+					degraded[sp] = SanitizeStderr(sErr.Error())
+					lastErr = sErr
+					continue
+				}
+				succeeded++
+				if subResp.PartialFailure {
+					if degraded == nil {
+						degraded = make(map[string]string)
+					}
+					degraded[sp] = subResp.StderrWarning
 				}
 				for i := range subResp.Items {
 					subResp.Items[i].AuthenticatedParticipants = []string{sp}
@@ -1483,11 +1618,19 @@ func evalBuiltinGChat(ctx context.Context, vaultDir string, rc ResolvedConnector
 				}
 				allItems = append(allItems, subResp.Items...)
 			}
+			if succeeded == 0 && lastErr != nil {
+				return ProtocolResponse{}, lastErr
+			}
+			if len(degraded) > 0 {
+				nextCur = req.Cursor
+			}
 			return ProtocolResponse{
 				ProtocolVersion: ProtocolVersionV1,
 				OK:              true,
 				NextCursor:      nextCur,
 				Items:           allItems,
+				PartialFailure:  len(degraded) > 0,
+				DegradedScopes:  degraded,
 			}, nil
 		}
 		// read_quarantined / inspect_thread via CLI get_thread
@@ -1792,6 +1935,12 @@ func normalizeGCalFreeBusyQueryData(raw map[string]interface{}, params map[strin
 
 // Poll executes a single page poll against connector `connID` (`account`).
 func Poll(ctx context.Context, vaultDir, connID, account, cursor, pageToken string, maxItems int, allowDesktopScope bool) (ProtocolResponse, error) {
+	return PollWithParams(ctx, vaultDir, connID, account, cursor, pageToken, maxItems, nil, allowDesktopScope)
+}
+
+// PollWithParams executes a single page poll against connector `connID` (`account`) with optional
+// extra protocol parameters (such as `view` for multi-view polling or `space` for chat rooms).
+func PollWithParams(ctx context.Context, vaultDir, connID, account, cursor, pageToken string, maxItems int, params map[string]string, allowDesktopScope bool) (ProtocolResponse, error) {
 	return Execute(ctx, vaultDir, ProtocolRequest{
 		ProtocolVersion: ProtocolVersionV1,
 		Op:              "poll",
@@ -1799,6 +1948,32 @@ func Poll(ctx context.Context, vaultDir, connID, account, cursor, pageToken stri
 		Account:         account,
 		Cursor:          cursor,
 		PageToken:       pageToken,
+		MaxItems:        maxItems,
+		Params:          params,
+	}, allowDesktopScope)
+}
+
+// ListOutbound invokes a connector's optional `list_outbound` verb to fetch owner-authored activity signals.
+func ListOutbound(ctx context.Context, vaultDir, connID, account string, maxItems int, allowDesktopScope bool) (ProtocolResponse, error) {
+	rc, err := Resolve(vaultDir, connID)
+	if err != nil {
+		return ProtocolResponse{}, err
+	}
+	verb := "list_outbound"
+	if rc.Manifest.Capabilities.OutboundSignals != nil && strings.TrimSpace(rc.Manifest.Capabilities.OutboundSignals.Verb) != "" {
+		verb = strings.TrimSpace(rc.Manifest.Capabilities.OutboundSignals.Verb)
+	}
+	if rc.Manifest.Transport.CLI == nil {
+		return ProtocolResponse{ProtocolVersion: ProtocolVersionV1, OK: true}, nil
+	}
+	if _, ok := rc.Manifest.Transport.CLI.Verbs[verb]; !ok {
+		return ProtocolResponse{ProtocolVersion: ProtocolVersionV1, OK: true}, nil
+	}
+	return evalJSONMapConnector(ctx, vaultDir, rc, ProtocolRequest{
+		ProtocolVersion: ProtocolVersionV1,
+		Op:              verb,
+		Connector:       connID,
+		Account:         account,
 		MaxItems:        maxItems,
 	}, allowDesktopScope)
 }
@@ -1946,13 +2121,17 @@ func ApplyOfferPayload(ctx context.Context, vaultDir string, rawEnvelope []byte,
 	if env.ThreadKey != "" && params["thread_key"] == "" {
 		params["thread_key"] = env.ThreadKey
 	}
-	stdout, err := execResolvedCLIVerb(ctx, vaultDir, rc, env.Account, verb, params, nil, []byte(env.Body), allowDesktopScope)
+	routedVerb, resolvedParams, prefixedKeys, routeErr := resolveCLIVerbAndParams(rc.Manifest.Transport.CLI, "offer:"+env.Action, verb, params)
+	if routeErr != nil {
+		return "", routeErr
+	}
+	stdout, _, err := execResolvedCLIVerbFull(ctx, vaultDir, rc, env.Account, routedVerb, resolvedParams, prefixedKeys, nil, []byte(env.Body), allowDesktopScope)
 	if err != nil {
 		return "", err
 	}
 	out := strings.TrimSpace(string(stdout))
 	if out == "" {
-		out = fmt.Sprintf("Applied %s:%s %s", rc.ID, env.Account, verb)
+		out = fmt.Sprintf("Applied %s:%s %s", rc.ID, env.Account, routedVerb)
 	}
 	return out, nil
 }

@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,7 +30,7 @@ type ProtocolRequest struct {
 
 // ProtocolError classifies connector failures into actionable lifecycle transitions.
 type ProtocolError struct {
-	Code    string `json:"code"` // "auth_expired" | "transient" | "permanent"
+	Code    string `json:"code"` // "rate_limited" | "auth_expired" | "transient" | "permanent"
 	Message string `json:"message"`
 }
 
@@ -41,20 +43,22 @@ func (e *ProtocolError) Error() string {
 
 // NormalizedItem represents a single normalized message, ticket, review, or event from any connector.
 type NormalizedItem struct {
-	ItemID                    string   `json:"item_id"`
-	ThreadKey                 string   `json:"thread_key"`
-	Timestamp                 string   `json:"timestamp,omitempty"`
-	Sender                    string   `json:"sender,omitempty"`
-	AuthenticatedParticipants []string `json:"authenticated_participants,omitempty"`
-	Mentions                  []string `json:"mentions,omitempty"`
-	IsMention                 bool     `json:"is_mention,omitempty"`
-	SubjectOrRoom             string   `json:"subject_or_room,omitempty"`
-	Permalink                 string   `json:"permalink,omitempty"`
-	Body                      string   `json:"body,omitempty"`
-	IsDirect                  bool     `json:"is_direct,omitempty"`
-	IsAutomated               bool     `json:"is_automated,omitempty"`
-	HasSecurityOverride       bool     `json:"has_security_override,omitempty"`
-	HasSchedule               bool     `json:"has_schedule,omitempty"`
+	ItemID                    string            `json:"item_id"`
+	ThreadKey                 string            `json:"thread_key"`
+	Timestamp                 string            `json:"timestamp,omitempty"`
+	Sender                    string            `json:"sender,omitempty"`
+	AuthenticatedParticipants []string          `json:"authenticated_participants,omitempty"`
+	Mentions                  []string          `json:"mentions,omitempty"`
+	IsMention                 bool              `json:"is_mention,omitempty"`
+	SubjectOrRoom             string            `json:"subject_or_room,omitempty"`
+	Permalink                 string            `json:"permalink,omitempty"`
+	Body                      string            `json:"body,omitempty"`
+	IsDirect                  bool              `json:"is_direct,omitempty"`
+	IsAutomated               bool              `json:"is_automated,omitempty"`
+	HasSecurityOverride       bool              `json:"has_security_override,omitempty"`
+	HasSchedule               bool              `json:"has_schedule,omitempty"`
+	ViewName                  string            `json:"view_name,omitempty"`
+	Meta                      map[string]string `json:"meta,omitempty"`
 }
 
 // ThreadInspection summarizes current thread head state for `WaitingOn` auto-resolution and `hq offer` preconditions.
@@ -99,16 +103,23 @@ type ProtocolResponse struct {
 	Inspection      *ThreadInspection      `json:"inspection,omitempty"`
 	Thread          *QuarantinedThread     `json:"thread,omitempty"`
 	QueryData       map[string]interface{} `json:"query_data,omitempty"`
+	PartialFailure  bool                   `json:"partial_failure,omitempty"`
+	StderrWarning   string                 `json:"stderr_warning,omitempty"`
+	DegradedScopes  map[string]string      `json:"degraded_scopes,omitempty"`
 	Error           *ProtocolError         `json:"error,omitempty"`
 }
 
-// EvalJSONPointer evaluates an RFC 6901 JSON-Pointer (`""`, `"/a/b/0"`, unescaping `~1` -> `/` and `~0` -> `~`).
+// EvalJSONPointer evaluates an RFC 6901 JSON-Pointer (`""`, `"/a/b/0"`, unescaping `~1` -> `/` and `~0` -> `~`),
+// plus `const:<literal>` and `template:...{/opt}...{!/req}...` (returning `"", false` if any required `{!/ptr}` is empty).
 func EvalJSONPointer(doc interface{}, ptr string) (interface{}, bool) {
 	if ptr == "" {
 		return doc, doc != nil
 	}
 	if strings.HasPrefix(ptr, "const:") {
 		return strings.TrimPrefix(ptr, "const:"), true
+	}
+	if strings.HasPrefix(ptr, "template:") {
+		return evalPointerTemplate(doc, strings.TrimPrefix(ptr, "template:"))
 	}
 	if !strings.HasPrefix(ptr, "/") {
 		return nil, false
@@ -136,6 +147,39 @@ func EvalJSONPointer(doc interface{}, ptr string) (interface{}, bool) {
 		}
 	}
 	return cur, cur != nil
+}
+
+func evalPointerTemplate(doc interface{}, tmpl string) (string, bool) {
+	var b strings.Builder
+	for i := 0; i < len(tmpl); {
+		if tmpl[i] == '{' {
+			end := strings.IndexByte(tmpl[i+1:], '}')
+			if end >= 0 {
+				inner := tmpl[i+1 : i+1+end]
+				required := false
+				if strings.HasPrefix(inner, "!") {
+					required = true
+					inner = inner[1:]
+				}
+				if strings.HasPrefix(inner, "/") {
+					val, ok := EvalJSONPointer(doc, inner)
+					s := ""
+					if ok {
+						s = strings.TrimSpace(StringifyJSONValue(val))
+					}
+					if required && s == "" {
+						return "", false
+					}
+					b.WriteString(s)
+					i += end + 2
+					continue
+				}
+			}
+		}
+		b.WriteByte(tmpl[i])
+		i++
+	}
+	return b.String(), true
 }
 
 func StringifyJSONValue(v interface{}) string {
@@ -248,9 +292,61 @@ func applyTransforms(val string, transforms []string) string {
 			if cur != "" {
 				cur = strings.TrimPrefix(t, "prefix:") + cur
 			}
+		case strings.HasPrefix(t, "trim_prefix:"):
+			cur = strings.TrimPrefix(cur, strings.TrimPrefix(t, "trim_prefix:"))
+		case strings.HasPrefix(t, "trim_suffix:"):
+			cur = strings.TrimSuffix(cur, strings.TrimPrefix(t, "trim_suffix:"))
+		case strings.HasPrefix(t, "bounded_id:"):
+			maxLen, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(t, "bounded_id:")))
+			if err != nil || maxLen <= 0 || maxLen > 128 {
+				maxLen = 128
+			}
+			cur = BoundIdentifier(cur, maxLen)
 		}
 	}
 	return cur
+}
+
+// BoundIdentifier strips characters outside `[A-Za-z0-9._:@/-]`, ensures a leading ASCII
+// alphanumeric character, and hash-truncates values longer than maxLen (default/cap 128)
+// to `<prefix>:<sha256[:16]>`.
+func BoundIdentifier(raw string, maxLen int) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if maxLen <= 0 || maxLen > 128 {
+		maxLen = 128
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if isAlnum || c == '.' || c == '_' || c == ':' || c == '@' || c == '/' || c == '-' {
+			b.WriteByte(c)
+		}
+	}
+	cleaned := b.String()
+	if cleaned == "" {
+		return ""
+	}
+	c0 := cleaned[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || (c0 >= '0' && c0 <= '9')) {
+		cleaned = "id:" + cleaned
+	}
+	if len(cleaned) <= maxLen {
+		return cleaned
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	h := hex.EncodeToString(sum[:8]) // 16 hex chars
+	if maxLen <= 17 {
+		if maxLen <= len(h) {
+			return "i" + h[:maxLen-1]
+		}
+		return h[:maxLen]
+	}
+	return cleaned[:maxLen-17] + ":" + h
 }
 
 func matchesPredicates(itemObj interface{}, preds []PredicateSpec) bool {
@@ -381,6 +477,9 @@ func MapCLIOutput(raw []byte, spec JSONMapSpec) ([]NormalizedItem, string, strin
 			continue
 		}
 		itemID := readStr(elem, "item_id", spec.ItemID)
+		if itemID == "" && spec.ChildItems != nil && spec.ChildItems.FallbackItemID != "" {
+			itemID = readStr(elem, "item_id", spec.ChildItems.FallbackItemID)
+		}
 		if itemID == "" {
 			continue
 		}
@@ -423,7 +522,70 @@ func MapCLIOutput(raw []byte, spec JSONMapSpec) ([]NormalizedItem, string, strin
 				item.HasSchedule = boolFromJSONVal(v)
 			}
 		}
+		if len(spec.MetaPointers) > 0 {
+			for mk, mPtr := range spec.MetaPointers {
+				mk = strings.TrimSpace(mk)
+				if mk == "" {
+					continue
+				}
+				if v, ok := EvalJSONPointer(elem, mPtr); ok {
+					ms := strings.TrimSpace(StringifyJSONValue(v))
+					if tfs := spec.Transforms["meta."+mk]; len(tfs) > 0 {
+						ms = applyTransforms(ms, tfs)
+					}
+					if ms != "" {
+						if item.Meta == nil {
+							item.Meta = make(map[string]string, len(spec.MetaPointers))
+						}
+						item.Meta[mk] = ms
+					}
+				}
+			}
+		}
 		out = append(out, item)
+		if spec.ChildItems != nil && spec.ChildItems.Pointer != "" {
+			if cv, ok := EvalJSONPointer(elem, spec.ChildItems.Pointer); ok {
+				if arr, isArr := cv.([]interface{}); isArr {
+					cidPtr := spec.ChildItems.ItemID
+					if cidPtr == "" {
+						cidPtr = "/id"
+					}
+					for _, ch := range arr {
+						cidRaw := ""
+						if v, ok := EvalJSONPointer(ch, cidPtr); ok {
+							cidRaw = strings.TrimSpace(StringifyJSONValue(v))
+						}
+						cid := BoundIdentifier(cidRaw, 128)
+						if cid == "" {
+							continue
+						}
+						child := NormalizedItem{
+							ItemID:                    cid,
+							ThreadKey:                 item.ThreadKey,
+							SubjectOrRoom:             item.SubjectOrRoom,
+							Permalink:                 item.Permalink,
+							AuthenticatedParticipants: append([]string(nil), item.AuthenticatedParticipants...),
+						}
+						if spec.ChildItems.Timestamp != "" {
+							if v, ok := EvalJSONPointer(ch, spec.ChildItems.Timestamp); ok {
+								child.Timestamp = applyTransforms(strings.TrimSpace(StringifyJSONValue(v)), spec.Transforms["timestamp"])
+							}
+						}
+						if spec.ChildItems.Sender != "" {
+							if v, ok := EvalJSONPointer(ch, spec.ChildItems.Sender); ok {
+								child.Sender = strings.TrimSpace(StringifyJSONValue(v))
+							}
+						}
+						if spec.ChildItems.Body != "" {
+							if v, ok := EvalJSONPointer(ch, spec.ChildItems.Body); ok {
+								child.Body = strings.TrimSpace(StringifyJSONValue(v))
+							}
+						}
+						out = append(out, child)
+					}
+				}
+			}
+		}
 	}
 	return out, nextCursor, nextPage, nil
 }

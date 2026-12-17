@@ -1,0 +1,207 @@
+{
+  "schema_version": 1,
+  "id": "github",
+  "channel_kind": "code_review",
+  "description": "Declarative GitHub starter connector (review requests, authored PR CI/review state via GraphQL, assigned issues, and approval-bound comments) backed by the standard gh CLI.",
+  "participant_lock": true,
+  "allow_tainted_create": false,
+  "requires_desktop_session": false,
+  "env_allow": ["GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"],
+  "driver": {
+    "builtin": "jsonmap"
+  },
+  "transport": {
+    "kind": "cli",
+    "cli": {
+      "path": "gh",
+      "auto_install_plugin": false,
+      "verbs": {
+        "poll_reviews": [
+          "search", "prs",
+          "--review-requested=@me",
+          "--state=open",
+          "--limit={{?max}}",
+          "--json=url,title,updatedAt,author,repository,number"
+        ],
+        "poll_authored_prs": [
+          "api", "graphql",
+          "-f", "query=query($q:String!){search(query:$q,type:ISSUE,first:30){nodes{... on PullRequest{url title updatedAt reviewDecision author{login} statusCheckRollup{state} } } } }",
+          "-f", "q=is:pr is:open author:@me"
+        ],
+        "poll_assigned_issues": [
+          "search", "issues",
+          "--assignee=@me",
+          "--state=open",
+          "--limit={{?max}}",
+          "--json=url,title,updatedAt,author,repository,number"
+        ],
+        "read_pr": [
+          "pr", "view",
+          "--json=url,title,body,updatedAt,author,comments",
+          "--", "{{thread_url}}"
+        ],
+        "read_issue": [
+          "issue", "view",
+          "--json=url,title,body,updatedAt,author,comments",
+          "--", "{{thread_url}}"
+        ],
+        "comment_pr": [
+          "pr", "comment",
+          "--body-file={{payload_file}}",
+          "--", "{{thread_url}}"
+        ],
+        "comment_issue": [
+          "issue", "comment",
+          "--body-file={{payload_file}}",
+          "--", "{{thread_url}}"
+        ]
+      },
+      "verb_routes": {
+        "read_quarantined": [
+          { "contains": "/pull/", "verb": "read_pr" },
+          { "contains": "/issues/", "verb": "read_issue" }
+        ],
+        "inspect_thread": [
+          { "contains": "/pull/", "verb": "read_pr" },
+          { "contains": "/issues/", "verb": "read_issue" }
+        ],
+        "offer:comment": [
+          { "contains": "/pull/", "verb": "comment_pr" },
+          { "contains": "/issues/", "verb": "comment_issue" }
+        ]
+      },
+      "param_prefixes": {
+        "thread_url": {
+          "from": "thread_key",
+          "prefix": "https://github.com/"
+        }
+      },
+      "output": {
+        "poll_reviews": {
+          "jsonmap": {
+            "item_id": "template:{!/url}@rev:{/updatedAt}",
+            "thread_key": "/url",
+            "subject_or_room": "/title",
+            "timestamp": "/updatedAt",
+            "sender": "/author/login",
+            "permalink": "/url",
+            "transforms": {
+              "item_id": ["trim_prefix:https://github.com/", "bounded_id:128"],
+              "thread_key": ["trim_prefix:https://github.com/"]
+            },
+            "predicates": [
+              { "pointer": "/url", "op": "nonempty" }
+            ]
+          }
+        },
+        "poll_authored_prs": {
+          "jsonmap": {
+            "items_pointer": "/data/search/nodes",
+            "item_id": "template:{!/url}@ci:{/statusCheckRollup/state}:rd:{/reviewDecision}:at:{/updatedAt}",
+            "thread_key": "/url",
+            "subject_or_room": "/title",
+            "timestamp": "/updatedAt",
+            "sender": "/author/login",
+            "permalink": "/url",
+            "meta_pointers": {
+              "ci_state": "/statusCheckRollup/state",
+              "review_decision": "/reviewDecision"
+            },
+            "transforms": {
+              "item_id": ["trim_prefix:https://github.com/", "bounded_id:128"],
+              "thread_key": ["trim_prefix:https://github.com/"]
+            },
+            "predicates": [
+              { "pointer": "/url", "op": "nonempty" }
+            ]
+          }
+        },
+        "poll_assigned_issues": {
+          "jsonmap": {
+            "item_id": "template:{!/url}@rev:{/updatedAt}",
+            "thread_key": "/url",
+            "subject_or_room": "/title",
+            "timestamp": "/updatedAt",
+            "sender": "/author/login",
+            "permalink": "/url",
+            "transforms": {
+              "item_id": ["trim_prefix:https://github.com/", "bounded_id:128"],
+              "thread_key": ["trim_prefix:https://github.com/"]
+            },
+            "predicates": [
+              { "pointer": "/url", "op": "nonempty" }
+            ]
+          }
+        },
+        "read_pr": {
+          "jsonmap": {
+            "item_id": "template:{!/url}@root:{/updatedAt}",
+            "thread_key": "/url",
+            "subject_or_room": "/title",
+            "timestamp": "/updatedAt",
+            "sender": "/author/login",
+            "permalink": "/url",
+            "body": "/body",
+            "participants": "/author/login",
+            "transforms": {
+              "item_id": ["trim_prefix:https://github.com/", "bounded_id:128"],
+              "thread_key": ["trim_prefix:https://github.com/"]
+            },
+            "child_items": {
+              "pointer": "/comments",
+              "item_id": "/id",
+              "timestamp": "/createdAt",
+              "sender": "/author/login",
+              "body": "/body"
+            }
+          }
+        },
+        "read_issue": {
+          "jsonmap": {
+            "item_id": "template:{!/url}@root:{/updatedAt}",
+            "thread_key": "/url",
+            "subject_or_room": "/title",
+            "timestamp": "/updatedAt",
+            "sender": "/author/login",
+            "permalink": "/url",
+            "body": "/body",
+            "participants": "/author/login",
+            "transforms": {
+              "item_id": ["trim_prefix:https://github.com/", "bounded_id:128"],
+              "thread_key": ["trim_prefix:https://github.com/"]
+            },
+            "child_items": {
+              "pointer": "/comments",
+              "item_id": "/id",
+              "timestamp": "/createdAt",
+              "sender": "/author/login",
+              "body": "/body"
+            }
+          }
+        }
+      }
+    }
+  },
+  "capabilities": {
+    "poll": {
+      "enabled": true,
+      "max_pages": 1,
+      "page_size": 30,
+      "views": ["poll_reviews", "poll_authored_prs", "poll_assigned_issues"]
+    },
+    "inspect_thread": {
+      "enabled": true
+    },
+    "read_quarantined": {
+      "enabled": true
+    },
+    "offers": {
+      "comment": {
+        "verb": "comment_pr",
+        "delivery_mode": "direct_send",
+        "supports_wait_on": true,
+        "requires_reply_thread": true
+      }
+    }
+  }
+}

@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "id": "gcalendar",
+  "channel_kind": "calendar",
   "description": "Reference Google Calendar connector providing low-sensitivity freebusy queries and Morning Brief schedule summaries.",
   "participant_lock": true,
   "allow_tainted_create": false,

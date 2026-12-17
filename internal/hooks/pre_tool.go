@@ -398,7 +398,7 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 		}
 	}
 
-	// RFC-0037 S-10: positive read-only tool allowlist for `[Auto]` `work-ahead-prep` workers.
+	// RFC-0038 S-10: positive read-only tool allowlist for `[Auto]` `work-ahead-prep` workers.
 	if kernel.IsWorkAheadPrepAutoAttempt(vaultDir, payload.ConversationID) {
 		switch payload.ToolCall.Name {
 		case "read_file", "grep_search", "find_by_name", "run_command", "update_focus", "update_steps":
@@ -488,7 +488,7 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 		}
 	}
 
-	// RFC-0037 S-10: unattended [Auto] workers (and descendants) may not invoke MCP or browser tools directly.
+	// RFC-0038 S-10: unattended [Auto] workers (and descendants) may not invoke MCP or browser tools directly.
 	if ctx.isUnattendedOrDescendant() && isMCPOrBrowserTool(payload.ToolCall.Name) {
 		return writePreToolDeny(w, fmt.Sprintf("Blocked by agy-hq Unattended [Auto] policy: MCP and browser tool %q is not permitted in background [Auto] sessions.", payload.ToolCall.Name))
 	}

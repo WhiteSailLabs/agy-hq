@@ -51,6 +51,10 @@ living_spaces:
 # monitors:
 #   allowed_hosts: [] # Additional hostnames permitted for unattended_auto monitor registration
 
+# Optional channel watcher filters (RFC-0038):
+# watcher:
+#   exclude_patterns: [] # Case-insensitive substrings dropped before enqueuing (matched against sender, subject, thread_key, permalink)
+
 spaces:
   - id: morning-ops
     title: "Morning Command & Triage"

@@ -22,11 +22,13 @@ import (
 const ConnectorSchemaVersion = 1
 
 var (
-	reValidConnID        = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}$`)
-	reFlagTemplate       = regexp.MustCompile(`^--[a-zA-Z0-9][a-zA-Z0-9_-]*=\{\{(\?|\*)?([a-zA-Z0-9_]+)\}\}$`)
-	rePositionalTemplate = regexp.MustCompile(`^\{\{(\??)([a-z][a-z0-9_]{0,31})\}\}$`)
-	reStrictScalarVal    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@/+=-]{0,127}$`)
-	reRelaxedQueryText   = regexp.MustCompile(`^[A-Za-z0-9\[\](][A-Za-z0-9._:@/+=, ()'"?!#&\[\]-]{0,255}$`)
+	reValidConnID          = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}$`)
+	reFlagTemplate         = regexp.MustCompile(`^--[a-zA-Z0-9][a-zA-Z0-9_-]*=\{\{(\?|\*)?([a-zA-Z0-9_]+)\}\}$`)
+	rePositionalTemplate   = regexp.MustCompile(`^\{\{(\??)([a-z][a-z0-9_]{0,31})\}\}$`)
+	reStrictScalarVal      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@/+=-]{0,127}$`)
+	reStrictPrefixedURLVal = regexp.MustCompile(`^https://[A-Za-z0-9][A-Za-z0-9._:@/+=-]{0,247}$`)
+	reValidParamKey        = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+	reRelaxedQueryText     = regexp.MustCompile(`^[A-Za-z0-9\[\](][A-Za-z0-9._:@/+=, ()'"?!#&\[\]-]{0,255}$`)
 )
 
 var forbiddenShellBasenames = map[string]bool{
@@ -60,6 +62,17 @@ type PredicateSpec struct {
 	Value   string `json:"value,omitempty"`
 }
 
+// ChildItemsSpec expands an array nested inside a mapped single-object response (e.g. PR/issue comments)
+// into additional NormalizedItems inheriting parent thread metadata so HeadItemID tracks the latest child.
+type ChildItemsSpec struct {
+	Pointer        string `json:"pointer"`
+	ItemID         string `json:"item_id,omitempty"`
+	FallbackItemID string `json:"fallback_item_id,omitempty"`
+	Timestamp      string `json:"timestamp,omitempty"`
+	Sender         string `json:"sender,omitempty"`
+	Body           string `json:"body,omitempty"`
+}
+
 // JSONMapSpec defines RFC 6901 JSON-Pointer mappings for read-only CLI JSON/NDJSON outputs.
 type JSONMapSpec struct {
 	Format            string              `json:"format,omitempty"` // "json" | "ndjson"
@@ -78,6 +91,8 @@ type JSONMapSpec struct {
 	IsDirect          string              `json:"is_direct,omitempty"`
 	IsAutomated       string              `json:"is_automated,omitempty"`
 	HasSchedule       string              `json:"has_schedule,omitempty"`
+	MetaPointers      map[string]string   `json:"meta_pointers,omitempty"`
+	ChildItems        *ChildItemsSpec     `json:"child_items,omitempty"`
 	Transforms        map[string][]string `json:"transforms,omitempty"`
 	Predicates        []PredicateSpec     `json:"predicates,omitempty"`
 }
@@ -88,12 +103,28 @@ type VerbOutputSpec struct {
 	JSONMap *JSONMapSpec `json:"jsonmap,omitempty"`
 }
 
-// CLITransportSpec defines the CLI binary, auto-install policy, verbs, and output mappers.
+// VerbRouteSpec selects a specific CLI verb for an operation key when a parameter matches Contains/Prefix.
+type VerbRouteSpec struct {
+	Param    string `json:"param,omitempty"` // defaults to "thread_key"
+	Contains string `json:"contains,omitempty"`
+	Prefix   string `json:"prefix,omitempty"`
+	Verb     string `json:"verb"`
+}
+
+// ParamPrefixSpec derives a validated HTTPS URL parameter from a strict-identifier source parameter.
+type ParamPrefixSpec struct {
+	From   string `json:"from"`
+	Prefix string `json:"prefix"`
+}
+
+// CLITransportSpec defines the CLI binary, auto-install policy, verbs, routing, and output mappers.
 type CLITransportSpec struct {
-	Path              string                    `json:"path,omitempty"`
-	AutoInstallPlugin bool                      `json:"auto_install_plugin,omitempty"`
-	Verbs             map[string][]string       `json:"verbs,omitempty"`
-	Output            map[string]VerbOutputSpec `json:"output,omitempty"`
+	Path              string                     `json:"path,omitempty"`
+	AutoInstallPlugin bool                       `json:"auto_install_plugin,omitempty"`
+	Verbs             map[string][]string        `json:"verbs,omitempty"`
+	VerbRoutes        map[string][]VerbRouteSpec `json:"verb_routes,omitempty"`
+	ParamPrefixes     map[string]ParamPrefixSpec `json:"param_prefixes,omitempty"`
+	Output            map[string]VerbOutputSpec  `json:"output,omitempty"`
 }
 
 // TransportSpec selects how a connector talks to its backing service.
@@ -113,9 +144,17 @@ type QuerySpec struct {
 
 // PollCapSpec configures 0-token background polling limits.
 type PollCapSpec struct {
-	Enabled  bool `json:"enabled"`
-	MaxPages int  `json:"max_pages,omitempty"`
-	PageSize int  `json:"page_size,omitempty"`
+	Enabled  bool     `json:"enabled"`
+	MaxPages int      `json:"max_pages,omitempty"`
+	PageSize int      `json:"page_size,omitempty"`
+	Views    []string `json:"views,omitempty"`
+}
+
+// VerbCapSpec enables an optional named CLI verb capability (e.g. list_outbound, list_rooms).
+type VerbCapSpec struct {
+	Enabled    bool   `json:"enabled"`
+	Verb       string `json:"verb,omitempty"`
+	TTLSeconds int    `json:"ttl_seconds,omitempty"`
 }
 
 // ToggleCapSpec enables or disables a boolean capability.
@@ -146,6 +185,8 @@ type CapabilitiesSpec struct {
 	InspectThread   *ToggleCapSpec             `json:"inspect_thread,omitempty"`
 	ReadQuarantined *ToggleCapSpec             `json:"read_quarantined,omitempty"`
 	Brief           *BriefCapSpec              `json:"brief,omitempty"`
+	OutboundSignals *VerbCapSpec               `json:"outbound_signals,omitempty"`
+	RoomPriority    *VerbCapSpec               `json:"room_priority,omitempty"`
 	Offers          map[string]OfferActionSpec `json:"offers,omitempty"`
 }
 
@@ -153,6 +194,7 @@ type CapabilitiesSpec struct {
 type ConnectorManifest struct {
 	SchemaVersion          int                  `json:"schema_version"`
 	ID                     string               `json:"id"`
+	ChannelKind            string               `json:"channel_kind,omitempty"` // "email" | "chat" | "code_review" | "issue_tracker" | "docs" | "calendar"
 	Description            string               `json:"description,omitempty"`
 	ParticipantLock        *bool                `json:"participant_lock,omitempty"`     // fail-closed default: true
 	AllowTaintedCreate     *bool                `json:"allow_tainted_create,omitempty"` // fail-closed default: false
@@ -287,6 +329,14 @@ func ParseManifestStrict(raw []byte) (ConnectorManifest, error) {
 	if !reValidConnID.MatchString(m.ID) {
 		return ConnectorManifest{}, fmt.Errorf("invalid connector id %q", m.ID)
 	}
+	if ck := strings.ToLower(strings.TrimSpace(m.ChannelKind)); ck != "" {
+		switch ck {
+		case "email", "chat", "code_review", "issue_tracker", "docs", "calendar":
+			m.ChannelKind = ck
+		default:
+			return ConnectorManifest{}, fmt.Errorf("connector %q has invalid channel_kind %q", m.ID, m.ChannelKind)
+		}
+	}
 	if strings.TrimSpace(m.Driver.Builtin) == "" && len(m.Driver.Command) == 0 {
 		return ConnectorManifest{}, fmt.Errorf("connector %q must specify either driver.builtin or driver.command", m.ID)
 	}
@@ -339,6 +389,34 @@ func LintManifest(raw []byte, sourceID string) (ConnectorManifest, error) {
 		}
 		if hasPlaceholders && strings.TrimSpace(m.Transport.CLI.Path) != "" && isForbiddenShellBinary(m.Transport.CLI.Path) {
 			return ConnectorManifest{}, fmt.Errorf("connector %q cli.path %q uses forbidden shell/interpreter basename with {{param}} templates", m.ID, m.Transport.CLI.Path)
+		}
+		for opKey, routes := range m.Transport.CLI.VerbRoutes {
+			for i, rt := range routes {
+				rv := strings.TrimSpace(rt.Verb)
+				if rv == "" {
+					return ConnectorManifest{}, fmt.Errorf("connector %q verb_routes[%q][%d] requires verb", m.ID, opKey, i)
+				}
+				if _, ok := m.Transport.CLI.Verbs[rv]; !ok {
+					return ConnectorManifest{}, fmt.Errorf("connector %q verb_routes[%q][%d] references unknown verb %q", m.ID, opKey, i, rv)
+				}
+				if strings.TrimSpace(rt.Contains) == "" && strings.TrimSpace(rt.Prefix) == "" {
+					return ConnectorManifest{}, fmt.Errorf("connector %q verb_routes[%q][%d] requires contains or prefix", m.ID, opKey, i)
+				}
+				if p := strings.TrimSpace(rt.Param); p != "" && !reValidParamKey.MatchString(p) {
+					return ConnectorManifest{}, fmt.Errorf("connector %q verb_routes[%q][%d] has invalid param %q", m.ID, opKey, i, p)
+				}
+			}
+		}
+		for targetKey, ps := range m.Transport.CLI.ParamPrefixes {
+			if !reValidParamKey.MatchString(targetKey) {
+				return ConnectorManifest{}, fmt.Errorf("connector %q param_prefixes key %q is invalid", m.ID, targetKey)
+			}
+			if !reValidParamKey.MatchString(strings.TrimSpace(ps.From)) {
+				return ConnectorManifest{}, fmt.Errorf("connector %q param_prefixes[%q].from %q is invalid", m.ID, targetKey, ps.From)
+			}
+			if !strings.HasPrefix(ps.Prefix, "https://") || strings.ContainsAny(ps.Prefix, " \t\r\n?#") {
+				return ConnectorManifest{}, fmt.Errorf("connector %q param_prefixes[%q].prefix %q must be a clean https:// prefix", m.ID, targetKey, ps.Prefix)
+			}
 		}
 	}
 	if len(m.Driver.Command) > 0 && isForbiddenShellBinary(m.Driver.Command[0]) {
@@ -446,6 +524,10 @@ func SaveInstance(ctx context.Context, vaultDir string, ic InstanceConfig) error
 }
 
 func validateParamValue(paramName, val string) error {
+	return validateParamValueWithPrefixed(paramName, val, false)
+}
+
+func validateParamValueWithPrefixed(paramName, val string, allowPrefixedURL bool) error {
 	if val == "" {
 		return fmt.Errorf("empty value for required parameter %q", paramName)
 	}
@@ -454,6 +536,12 @@ func validateParamValue(paramName, val string) error {
 	}
 	if strings.ContainsAny(val, "\n\r\x00") {
 		return fmt.Errorf("parameter %q contains forbidden control characters", paramName)
+	}
+	if allowPrefixedURL {
+		if len(val) > 256 || !reStrictPrefixedURLVal.MatchString(val) {
+			return fmt.Errorf("parameter %q value %q failed strict prefixed URL validation", paramName, val)
+		}
+		return nil
 	}
 	if paramName == "query" || paramName == "subject" {
 		if !reRelaxedQueryText.MatchString(val) {
@@ -477,6 +565,12 @@ func validateParamValue(paramName, val string) error {
 // ExpandVerbArgv expands a validated verb template (`--flag={{param}}`, `--flag={{?opt}}`, `--flag={{*list}}`,
 // `--flag={{payload_file}}`, or post-`--` positional `{{param}}` / `{{?opt}}`) into a concrete literal argv slice without invoking any shell.
 func ExpandVerbArgv(tmpl []string, scalarParams map[string]string, listParams map[string][]string, payloadFile string) ([]string, error) {
+	return ExpandVerbArgvWithPrefixed(tmpl, scalarParams, listParams, payloadFile, nil)
+}
+
+// ExpandVerbArgvWithPrefixed expands a validated verb template while permitting Ring-0-derived
+// `param_prefixes` keys in `prefixedKeys` to satisfy `reStrictPrefixedURLVal` (<= 256 chars).
+func ExpandVerbArgvWithPrefixed(tmpl []string, scalarParams map[string]string, listParams map[string][]string, payloadFile string, prefixedKeys map[string]bool) ([]string, error) {
 	var out []string
 	afterEndOfOptions := false
 	pendingEndOfOptions := false
@@ -506,7 +600,7 @@ func ExpandVerbArgv(tmpl []string, scalarParams map[string]string, listParams ma
 			if pm[1] == "?" && val == "" {
 				continue
 			}
-			if err := validateParamValue(pm[2], val); err != nil {
+			if err := validateParamValueWithPrefixed(pm[2], val, prefixedKeys[pm[2]]); err != nil {
 				return nil, err
 			}
 			emit(val)
@@ -535,7 +629,7 @@ func ExpandVerbArgv(tmpl []string, scalarParams map[string]string, listParams ma
 			if val == "" {
 				continue // drop optional empty flag cleanly
 			}
-			if err := validateParamValue(key, val); err != nil {
+			if err := validateParamValueWithPrefixed(key, val, prefixedKeys[key]); err != nil {
 				return nil, err
 			}
 			emit(flagPrefix + val)
@@ -553,7 +647,7 @@ func ExpandVerbArgv(tmpl []string, scalarParams map[string]string, listParams ma
 			}
 		default:
 			val := strings.TrimSpace(scalarParams[key])
-			if err := validateParamValue(key, val); err != nil {
+			if err := validateParamValueWithPrefixed(key, val, prefixedKeys[key]); err != nil {
 				return nil, err
 			}
 			emit(flagPrefix + val)
@@ -682,10 +776,16 @@ func Resolve(vaultDir, rawID string) (ResolvedConnector, error) {
 
 // ListConnectors enumerates all resolvable connectors across Vault, enabled trusted packs, and embedded builtins.
 func ListConnectors(vaultDir string) ([]ResolvedConnector, error) {
-	ids := map[string]bool{
-		"gmail":     true,
-		"gchat":     true,
-		"gcalendar": true,
+	ids := map[string]bool{}
+	if entries, err := fs.ReadDir(templates.FS, "connectors"); err == nil {
+		for _, e := range entries {
+			if e.IsDir() && reValidConnID.MatchString(e.Name()) {
+				embPath := filepath.ToSlash(filepath.Join("connectors", e.Name(), "connector.json"))
+				if _, sErr := fs.Stat(templates.FS, embPath); sErr == nil {
+					ids[e.Name()] = true
+				}
+			}
+		}
 	}
 	if strings.TrimSpace(vaultDir) != "" {
 		if entries, err := os.ReadDir(filepath.Join(vaultDir, "connectors")); err == nil {

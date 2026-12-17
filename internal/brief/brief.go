@@ -543,6 +543,7 @@ func Collect(parentCtx context.Context, vaultDir string, opts CollectOptions) (P
 				coveredRefs[accSt.Connector+":"+ackID] = true
 			}
 		}
+		pkt.Warnings = append(pkt.Warnings, watcher.TruncationBannersFromState(wState)...)
 	}
 
 	// 2. Core OS state: Proposals (with <4h TTL alerts & overnight expiries), Goals/SLAs, Worktrees, Stat-Cached Tokens

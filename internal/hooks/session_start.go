@@ -21,6 +21,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/taint"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/version"
+	"github.com/zjshen14/agy-hq/internal/watcher"
 	"github.com/zjshen14/agy-hq/internal/workspace"
 	"github.com/zjshen14/agy-hq/internal/worktree"
 )
@@ -534,6 +535,16 @@ func HandleSessionStart(r io.Reader, w io.Writer, vaultDir string) error {
 			repCap = 600
 		}
 		zone2Sections = append(zone2Sections, "## Recently Reported to User\n"+trimBytesPreservingLines(reportedDigest, repCap))
+	}
+
+	if !leanAuto && !isTaintedStart {
+		if banners := watcher.CollectTruncationBanners(vaultDir); len(banners) > 0 {
+			var lines []string
+			for _, b := range banners {
+				lines = append(lines, "- "+b)
+			}
+			zone2Sections = append(zone2Sections, "## Watcher Truncation Warnings\n"+strings.Join(lines, "\n"))
+		}
 	}
 
 	if !leanAuto {
