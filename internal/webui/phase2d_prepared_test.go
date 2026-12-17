@@ -360,18 +360,29 @@ func TestConsoleThemeTokensAvoidHostSurfaceCollisions(t *testing.T) {
 	}
 	html := string(raw)
 	for _, want := range []string{
+		"color-scheme: dark;",
 		"--hq-bg: var(--background, #0b0f19);",
 		"--hq-card: var(--card, #111625);",
 		"--hq-muted: var(--muted-foreground, #94a3b8);",
+		"--hq-muted: color-mix(in srgb, var(--muted-foreground, #94a3b8) 85%, var(--foreground, #f1f5f9));",
+		"--hq-accent: color-mix(in srgb, var(--accent, var(--primary, #38bdf8)) 72%, var(--foreground, #f1f5f9));",
 		"--hq-text: var(--foreground, #f1f5f9);",
 		"--hq-text-secondary: var(--secondary-foreground, #cbd5e1);",
+		":root[data-hq-theme=\"light\"] {",
+		"background: var(--hq-bg) !important;",
+		"color: var(--hq-text) !important;",
 		".hq-shell {",
+		".hq-popover select option {",
+		"fill=\"var(--hq-muted)\"",
+		"hq_sidecar_theme_v1",
+		"event.source !== window.parent",
 	} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("console.html missing expected theme mapping %q", want)
 		}
 	}
-	// Host theme bridges inject --muted as a surface background token; never use it as a text color or redefine colliding names in :root.
+	// Host theme bridges inject --muted as a surface background token; never use it as a text color,
+	// redefine colliding names in :root, or leave dark-only text hex literals on status labels.
 	for _, banned := range []string{
 		"color: var(--muted)",
 		"color:var(--muted)",
@@ -379,9 +390,22 @@ func TestConsoleThemeTokensAvoidHostSurfaceCollisions(t *testing.T) {
 		"    --card:",
 		"    --border:",
 		"    --accent:",
+		"color:#fcd34d",
+		"color:#fca5a5",
+		"color: #fcd34d",
+		"color: #fca5a5",
+		"fill=\"#94a3b8\"",
 	} {
 		if strings.Contains(html, banned) {
-			t.Fatalf("console.html must not contain host-colliding token %q", banned)
+			t.Fatalf("console.html must not contain host-colliding or dark-only literal %q", banned)
 		}
+	}
+	// Static snapshots must omit the live host theme-sync listener along with /preload.js.
+	var staticBuf strings.Builder
+	if err := pageTmpl.Execute(&staticBuf, DashboardState{StaticMode: true}); err != nil {
+		t.Fatalf("render static console.html: %v", err)
+	}
+	if strings.Contains(staticBuf.String(), "initHostThemeSync") {
+		t.Fatalf("static console snapshot must not emit initHostThemeSync")
 	}
 }

@@ -9,6 +9,7 @@
 {{if not .StaticMode}}<script src="/preload.js"></script>
 {{end}}<style>
   :root {
+    color-scheme: dark;
     --hq-bg: var(--background, #0b0f19);
     --hq-card: var(--card, #111625);
     --hq-card-alt: var(--secondary, #0c111d);
@@ -17,9 +18,17 @@
     --hq-text: var(--foreground, #f1f5f9);
     --hq-text-secondary: var(--secondary-foreground, #cbd5e1);
     --hq-muted: var(--muted-foreground, #94a3b8);
+    --hq-muted: color-mix(in srgb, var(--muted-foreground, #94a3b8) 85%, var(--foreground, #f1f5f9));
     --hq-accent: var(--accent, var(--primary, #38bdf8));
+    --hq-accent: color-mix(in srgb, var(--accent, var(--primary, #38bdf8)) 72%, var(--foreground, #f1f5f9));
     --hq-primary: var(--primary, #38bdf8);
     --hq-primary-fg: var(--primary-foreground, #06131f);
+    --hq-ok-fg: #4ade80;
+    --hq-warn-fg: #fbbf24;
+    --hq-danger-fg: #f87171;
+    --hq-info-fg: #38bdf8;
+    --hq-violet-fg: #c4b5fd;
+    --hq-track: rgba(148, 163, 184, 0.22);
     --accent-glow: rgba(56, 189, 248, 0.15);
     --ok: #22c55e;
     --ok-glow: rgba(34, 197, 94, 0.18);
@@ -31,12 +40,22 @@
     --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
+  :root[data-hq-theme="light"] {
+    color-scheme: light;
+    --hq-ok-fg: #166534;
+    --hq-warn-fg: #92400e;
+    --hq-danger-fg: #b91c1c;
+    --hq-info-fg: #0369a1;
+    --hq-violet-fg: #6d28d9;
+    --hq-track: rgba(100, 116, 139, 0.24);
+  }
   * { box-sizing: border-box; }
+  /* Override inline host-preload light fallbacks when host CSS variables are unset. */
   body {
     margin: 0;
     padding: 0;
-    background: var(--hq-bg);
-    color: var(--hq-text);
+    background: var(--hq-bg) !important;
+    color: var(--hq-text) !important;
     font-family: var(--font);
     font-size: 13px;
     line-height: 1.45;
@@ -64,7 +83,7 @@
   .live-pill {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
-    background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.35); color: #4ade80;
+    background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.35); color: var(--hq-ok-fg);
   }
   .live-dot {
     width: 7px; height: 7px; border-radius: 50%; background: #22c55e;
@@ -125,7 +144,7 @@
     background: rgba(148, 163, 184, 0.18);
     color: var(--hq-text);
   }
-  .tab-count.warn { background: var(--warn-glow); color: #fbbf24; }
+  .tab-count.warn { background: var(--warn-glow); color: var(--hq-warn-fg); }
   .tab-panel { display: none; }
   .tab-panel.active { display: block; }
 
@@ -146,7 +165,7 @@
     background: linear-gradient(180deg, rgba(245, 158, 11, 0.05) 0%, var(--hq-card) 100%);
   }
   .flash-banner {
-    background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.4); color: #86efac;
+    background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.4); color: var(--hq-ok-fg);
     border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 12px;
     display: flex; align-items: center; justify-content: space-between;
   }
@@ -154,11 +173,11 @@
     display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 4px;
     font-size: 11px; font-weight: 600; letter-spacing: 0.02em;
   }
-  .badge-warn { background: var(--warn-glow); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); }
-  .badge-pass { background: var(--ok-glow); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.3); }
-  .badge-info { background: var(--accent-glow); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3); }
-  .badge-danger { background: var(--danger-glow); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); }
-  .badge-violet { background: rgba(167, 139, 250, 0.16); color: #c4b5fd; border: 1px solid rgba(167, 139, 250, 0.35); }
+  .badge-warn { background: var(--warn-glow); color: var(--hq-warn-fg); border: 1px solid rgba(245, 158, 11, 0.3); }
+  .badge-pass { background: var(--ok-glow); color: var(--hq-ok-fg); border: 1px solid rgba(34, 197, 94, 0.3); }
+  .badge-info { background: var(--accent-glow); color: var(--hq-info-fg); border: 1px solid rgba(56, 189, 248, 0.3); }
+  .badge-danger { background: var(--danger-glow); color: var(--hq-danger-fg); border: 1px solid rgba(239, 68, 68, 0.3); }
+  .badge-violet { background: rgba(167, 139, 250, 0.16); color: var(--hq-violet-fg); border: 1px solid rgba(167, 139, 250, 0.35); }
   .badge-muted { background: rgba(148, 163, 184, 0.14); color: var(--hq-text-secondary); border: 1px solid var(--hq-border); }
   .btn-sm { font-size: 11px; padding: 4px 8px; }
   .h2-sub { text-transform: none; font-weight: normal; font-size: 11px; }
@@ -177,14 +196,14 @@
   }
   .mem-filter-btn:hover { color: var(--hq-text); border-color: rgba(56, 189, 248, 0.4); }
   .mem-filter-btn.active { background: rgba(56, 189, 248, 0.16); border-color: var(--hq-accent); color: var(--hq-text); }
-  .mem-priority-line { padding: 3px 0; border-bottom: 1px dashed rgba(30, 41, 59, 0.7); font-size: 12px; color: var(--hq-text-secondary); }
+  .mem-priority-line { padding: 3px 0; border-bottom: 1px dashed var(--hq-border); font-size: 12px; color: var(--hq-text-secondary); }
   .mem-priority-line:last-child { border-bottom: none; }
   .mem-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 
   .preview-box { margin: 8px 0; }
   .preview-title {
     font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;
-    color: #38bdf8; margin-bottom: 4px; display: flex; align-items: center; gap: 4px;
+    color: var(--hq-info-fg); margin-bottom: 4px; display: flex; align-items: center; gap: 4px;
   }
   .preview-quote {
     background: #06080e; border-left: 3px solid #38bdf8; color: #f1f5f9; margin: 0;
@@ -204,15 +223,15 @@
   button:active, .btn:active { transform: scale(0.97); }
   .btn-approve { background: #16a34a; color: #ffffff; }
   .btn-approve:hover { background: #22c55e; }
-  .btn-reject { background: transparent; border: 1px solid rgba(239, 68, 68, 0.5); color: #f87171; }
+  .btn-reject { background: transparent; border: 1px solid rgba(239, 68, 68, 0.5); color: var(--hq-danger-fg); }
   .btn-reject:hover { background: rgba(239, 68, 68, 0.15); border-color: #ef4444; }
   .btn-secondary { background: var(--hq-card-alt); border: 1px solid var(--hq-border); color: var(--hq-text-secondary); }
-  .btn-secondary:hover { background: var(--hq-card-hover); color: var(--hq-text); }
+  .btn-secondary:hover { background: var(--hq-card-hover); background: color-mix(in srgb, var(--hq-text) 14%, transparent); color: var(--hq-text); }
   .muted { color: var(--hq-muted); font-size: 12px; overflow-wrap: anywhere; word-break: break-word; }
   .meta-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; flex-wrap: wrap; min-width: 0; }
 
   .progress-bar {
-    position: relative; width: 100%; height: 8px; background: #1e293b; border-radius: 999px;
+    position: relative; width: 100%; height: 8px; background: var(--hq-track); border-radius: 999px;
     margin: 8px 0 4px; overflow: visible;
   }
   .progress-fill {
@@ -240,7 +259,7 @@
   table.tok-table th { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--hq-muted); }
   table.tok-table td.num, table.tok-table th.num { text-align: right; font-family: var(--mono); }
 
-  .family-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: #1e293b; margin: 8px 0; }
+  .family-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--hq-track); margin: 8px 0; }
   .family-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 11px; color: var(--hq-muted); margin-bottom: 8px; }
   .legend-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
 
@@ -258,19 +277,91 @@
   a:hover { text-decoration: underline; }
   .prepared-card { border-color: rgba(56, 189, 248, 0.35); background: linear-gradient(180deg, rgba(56, 189, 248, 0.05), transparent 60px), var(--hq-card); }
   .prepared-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 6px; font-size: 11px; color: var(--hq-muted); }
-  .deadline-chip { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: var(--warn-glow); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.35); }
-  .ready-chip { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: var(--ok-glow); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.35); font-weight: 600; }
+  .deadline-chip { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: var(--warn-glow); color: var(--hq-warn-fg); border: 1px solid rgba(245, 158, 11, 0.35); }
+  .ready-chip { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: var(--ok-glow); color: var(--hq-ok-fg); border: 1px solid rgba(34, 197, 94, 0.35); font-weight: 600; }
   .brief-frame { width: 100%; min-height: 180px; max-height: 420px; border: 1px solid var(--hq-border); border-radius: 6px; background: #fff; margin-top: 8px; }
   .evidence-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .evidence-link { font-size: 11px; color: var(--hq-accent); background: var(--accent-glow); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 4px; padding: 2px 6px; cursor: pointer; }
   .updates-box { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: var(--hq-card-alt); border: 1px solid var(--hq-border); font-size: 11px; }
   .hq-popover { margin-top: 8px; padding: 10px; border-radius: 8px; background: var(--hq-card); border: 1px solid rgba(56, 189, 248, 0.45); color: var(--hq-text); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-size: 12px; }
   .hq-popover input[type="text"], .hq-popover input[type="datetime-local"], .hq-popover select { width: 100%; margin-top: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--hq-border); background: var(--hq-card-alt); color: var(--hq-text); font-size: 12px; }
+  .hq-popover select option { background: var(--hq-card); color: var(--hq-text); }
+  .mem-search::placeholder, .hq-popover input::placeholder { color: var(--hq-muted); opacity: 0.85; }
   .hq-popover .pop-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 8px; flex-wrap: wrap; }
   .hq-popover-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
-  .undo-toast { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: 8px; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.4); color: #bbf7d0; font-size: 12px; }
+  .undo-toast { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: 8px; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.4); color: var(--hq-ok-fg); font-size: 12px; }
 </style>
-</head>
+{{if not .StaticMode}}<script>
+// Sync host light/dark themeType (for color-scheme and semantic badge contrast) and cache
+// the latest theme payload in sessionStorage so in-place frame reloads keep host tokens
+// even when the parent frame does not re-post theme-change on subsequent load events.
+(function initHostThemeSync() {
+  var KEY = 'hq_sidecar_theme_v1';
+  var root = document.documentElement;
+  var inFrame = false;
+  try { inFrame = Boolean(window.parent && window.parent !== window); } catch (e) { inFrame = true; }
+  function isSafeKey(k) { return typeof k === 'string' && /^--[A-Za-z0-9_-]{1,64}$/.test(k); }
+  function isSafeVal(v) { return typeof v === 'string' && v.length <= 256 && !/[;{}<>]/.test(v); }
+  function inferLight(themeType, vars) {
+    if (themeType === 'light' || themeType === 'hcLight') return true;
+    if (themeType === 'dark' || themeType === 'hcDark') return false;
+    var bg = vars && typeof vars['--background'] === 'string' ? vars['--background'].trim() : '';
+    var hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(bg);
+    var rgb = hex ? null : /^rgba?\(\s*(\d{1,3})[\s,]+(\d{1,3})[\s,]+(\d{1,3})\b/.exec(bg);
+    var r, g, b;
+    if (hex) {
+      var h = hex[1].length === 3 ? hex[1].replace(/(.)/g, '$1$1') : hex[1];
+      r = parseInt(h.slice(0, 2), 16); g = parseInt(h.slice(2, 4), 16); b = parseInt(h.slice(4, 6), 16);
+    } else if (rgb) {
+      r = Number(rgb[1]); g = Number(rgb[2]); b = Number(rgb[3]);
+    } else {
+      return false;
+    }
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 140;
+  }
+  function applyTheme(vars, themeType, persist) {
+    var clean = {};
+    var count = 0;
+    if (vars && typeof vars === 'object') {
+      var keys = Object.keys(vars);
+      for (var i = 0; i < keys.length && count < 128; i++) {
+        var k = keys[i], v = vars[k];
+        if (isSafeKey(k) && isSafeVal(v)) {
+          root.style.setProperty(k, v);
+          clean[k] = v;
+          count++;
+        }
+      }
+    }
+    if (!count && !themeType) return;
+    var mode = inferLight(themeType, clean) ? 'light' : 'dark';
+    root.dataset.hqTheme = mode;
+    root.style.colorScheme = mode;
+    if (persist && inFrame) {
+      try { sessionStorage.setItem(KEY, JSON.stringify({ themeType: themeType || '', cssVariables: clean })); } catch (e) {}
+    }
+  }
+  if (inFrame) {
+    try {
+      var raw = sessionStorage.getItem(KEY);
+      if (raw) {
+        var saved = JSON.parse(raw);
+        if (saved && typeof saved === 'object') {
+          applyTheme(saved.cssVariables, typeof saved.themeType === 'string' ? saved.themeType : '', false);
+        }
+      }
+    } catch (e) {}
+  }
+  window.addEventListener('message', function(event) {
+    if (!event || event.source !== window.parent) return;
+    if (!event.data || event.data.type !== 'theme-change') return;
+    var payload = event.data.payload;
+    if (!payload || typeof payload !== 'object') return;
+    applyTheme(payload.cssVariables, typeof payload.themeType === 'string' ? payload.themeType : '', true);
+  });
+})();
+</script>
+{{end}}</head>
 <body{{if .StaticMode}} data-static-mode="1"{{end}}>
 <div class="hq-shell">
 <header>
@@ -297,7 +388,7 @@
   </div>
   <div class="header-actions">
     {{if .StaticMode}}
-    <span class="live-pill" style="background:rgba(56,189,248,0.12);border-color:rgba(56,189,248,0.35);color:#38bdf8">SNAPSHOT</span>
+    <span class="live-pill" style="background:rgba(56,189,248,0.12);border-color:rgba(56,189,248,0.35);color:var(--hq-info-fg)">SNAPSHOT</span>
     <span class="muted" id="last-updated">Synced {{.UpdatedAt}} · Tap action buttons to copy CLI command</span>
     {{else}}
     <span class="live-pill"><span class="live-dot"></span>LIVE</span>
@@ -567,7 +658,7 @@
         <span class="badge {{if eq .State "clean"}}badge-pass{{else if eq .State "dirty"}}badge-warn{{else}}badge-danger{{end}}">{{.State}}</span>
       </div>
       <div class="muted" style="margin:4px 0">
-        {{.Ownership}}{{if .WriterTask}} · Writer: <code>{{.WriterTask}}</code>{{if .LeaseEnforced}} 🔒{{end}}{{end}}{{if .BoundTasks}} · Bound: {{range $i, $t := .BoundTasks}}{{if $i}}, {{end}}<code>{{$t}}</code>{{end}}{{end}}{{if .RefreshedAt}} · Refreshed: <code>{{.RefreshedAt}}</code>{{end}}{{if .RefreshError}} · <span style="color:#fca5a5">last refresh failed</span>{{end}}
+        {{.Ownership}}{{if .WriterTask}} · Writer: <code>{{.WriterTask}}</code>{{if .LeaseEnforced}} 🔒{{end}}{{end}}{{if .BoundTasks}} · Bound: {{range $i, $t := .BoundTasks}}{{if $i}}, {{end}}<code>{{$t}}</code>{{end}}{{end}}{{if .RefreshedAt}} · Refreshed: <code>{{.RefreshedAt}}</code>{{end}}{{if .RefreshError}} · <span style="color:var(--hq-danger-fg)">last refresh failed</span>{{end}}
       </div>
       <div class="muted" style="font-size:11px">Root: <code>{{.Root}}</code>{{if and .WorkDir (ne .WorkDir .Root)}} · Work dir: <code>{{.WorkDir}}</code>{{end}}</div>
       {{if .Orphaned}}<div style="margin-top:4px"><span class="badge badge-danger">⚠️ Orphaned with open changes</span></div>{{end}}
@@ -982,11 +1073,11 @@
       {{if .Summary}}<div class="muted" style="margin:4px 0;color:var(--hq-text-secondary)">{{.Summary}}</div>{{end}}
       {{if or .LastCheckedAt .LastTriggeredAt .SkipsCount}}
       <div class="muted" style="font-size:11px">
-        {{if .LastCheckedAt}}Last checked: <code>{{.LastCheckedAt}}</code>{{end}}{{if .LastTriggeredAt}} · Last fired: <code>{{.LastTriggeredAt}}</code>{{end}}{{if .SkipsCount}} · 0-token skips: <code>{{.SkipsCount}}</code>{{end}}{{if and .LastStatus (ne .LastStatus "ok")}} · Status: <code style="color:#fcd34d">{{.LastStatus}}</code>{{end}}
+        {{if .LastCheckedAt}}Last checked: <code>{{.LastCheckedAt}}</code>{{end}}{{if .LastTriggeredAt}} · Last fired: <code>{{.LastTriggeredAt}}</code>{{end}}{{if .SkipsCount}} · 0-token skips: <code>{{.SkipsCount}}</code>{{end}}{{if and .LastStatus (ne .LastStatus "ok")}} · Status: <code style="color:var(--hq-warn-fg)">{{.LastStatus}}</code>{{end}}
       </div>
       {{end}}
-      {{if and .Stale .StaleReason}}<div class="muted" style="font-size:11px;color:#fcd34d">⚠️ {{.StaleReason}}</div>{{end}}
-      {{if .LastError}}<div class="muted" style="font-size:11px;color:#fca5a5">Last error: {{.LastError}}</div>{{end}}
+      {{if and .Stale .StaleReason}}<div class="muted" style="font-size:11px;color:var(--hq-warn-fg)">⚠️ {{.StaleReason}}</div>{{end}}
+      {{if .LastError}}<div class="muted" style="font-size:11px;color:var(--hq-danger-fg)">Last error: {{.LastError}}</div>{{end}}
       {{if eq .Kind "daemon"}}
       <div class="actions">
         {{if .Enabled}}
@@ -1293,7 +1384,7 @@ function showFlash(message, isError) {
   if (isError) {
     banner.style.borderColor = 'rgba(239, 68, 68, 0.4)';
     banner.style.background = 'rgba(239, 68, 68, 0.12)';
-    banner.style.color = '#fca5a5';
+    banner.style.color = 'var(--hq-danger-fg)';
   }
   banner.innerHTML = '<span>' + escapeHTML(message) + '</span><button type="button" class="btn" onclick="this.parentElement.remove()" style="background:none;color:inherit;padding:0 4px">✕</button>';
   container.innerHTML = '';
@@ -1751,14 +1842,14 @@ function renderSVGBarChart(points, labelFn, valFn, tipFn, barColor) {
     const bh = v > 0 ? Math.max(3, (v / maxVal) * plotH) : 1;
     const x = i * slotW + (slotW - barW) / 2;
     const y = padTop + (plotH - bh);
-    const fill = v > 0 ? barColor : '#1e293b';
+    const fill = v > 0 ? barColor : 'var(--hq-track)';
     rects += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="2" fill="' + fill + '"><title>' + escapeHTML(tipFn(p)) + '</title></rect>';
     if (i % labelStride === 0 || i === n - 1) {
       const isFirst = i === 0 && n > 12;
       const isLast = i === n - 1 && n > 12;
       const lx = isFirst ? 2 : (isLast ? (W - 2) : (i * slotW + slotW / 2));
       const anchor = isFirst ? 'start' : (isLast ? 'end' : 'middle');
-      labels += '<text x="' + lx.toFixed(1) + '" y="' + (H - 6) + '" fill="#94a3b8" font-size="9" text-anchor="' + anchor + '">' + escapeHTML(labelFn(p)) + '</text>';
+      labels += '<text x="' + lx.toFixed(1) + '" y="' + (H - 6) + '" fill="var(--hq-muted)" font-size="9" text-anchor="' + anchor + '">' + escapeHTML(labelFn(p)) + '</text>';
     }
   }
   return '<svg class="svg-chart" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' + rects + labels + '</svg>';
@@ -2424,7 +2515,7 @@ function renderAllFromState(state) {
           telemetry = '<div class="muted" style="font-size:11px">' + parts.join(' · ') + '</div>';
         }
         const staleHtml = (s.stale && s.staleReason)
-          ? '<div class="muted" style="font-size:11px;color:#fcd34d">⚠️ ' + escapeHTML(s.staleReason) + '</div>'
+          ? '<div class="muted" style="font-size:11px;color:var(--hq-warn-fg)">⚠️ ' + escapeHTML(s.staleReason) + '</div>'
           : '';
         let actions = '';
         if (s.kind === 'daemon') {
@@ -2445,7 +2536,7 @@ function renderAllFromState(state) {
           (s.summary ? '<div class="muted" style="margin:4px 0;color:var(--hq-text-secondary)">' + escapeHTML(s.summary) + '</div>' : '') +
           telemetry +
           staleHtml +
-          (s.lastError ? '<div class="muted" style="font-size:11px;color:#fca5a5">Last error: ' + escapeHTML(s.lastError) + '</div>' : '') +
+          (s.lastError ? '<div class="muted" style="font-size:11px;color:var(--hq-danger-fg)">Last error: ' + escapeHTML(s.lastError) + '</div>' : '') +
           actions + '</div>';
       }
       schedList.innerHTML = shtml;
