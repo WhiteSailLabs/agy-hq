@@ -334,7 +334,7 @@ func TestConsoleAllowedHostsManifestSyncAndDigest(t *testing.T) {
 	dstDir := t.TempDir()
 	for _, d := range []string{srcDir, dstDir} {
 		_ = os.MkdirAll(filepath.Join(d, "sidecars", "agy-hq-console"), 0o755)
-		_ = os.WriteFile(filepath.Join(d, "sidecars", "agy-hq-console", "sidecar.json"), []byte("{\n  \"command\": \"sh\",\n  \"has_web_ui\": true\n}\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(d, "sidecars", "agy-hq-console", "sidecar.json"), []byte("{\n  \"command\": \"sh\",\n  \"has_web_ui\": true,\n  \"watch_files\": [\"bin/hq\", \"launch.sh\", \"main.mjs\"]\n}\n"), 0o644)
 	}
 	dstManifest := filepath.Join(dstDir, "sidecars", "agy-hq-console", "sidecar.json")
 	if err := applyConsoleAllowedHostsManifest(dstManifest, hosts); err != nil {
@@ -346,6 +346,9 @@ func TestConsoleAllowedHostsManifestSyncAndDigest(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"HQ_CONSOLE_ALLOWED_HOSTS": "console.example.com,*.proxy.example.net"`) {
 		t.Fatalf("expected HQ_CONSOLE_ALLOWED_HOSTS in manifest, got:\n%s", string(raw))
+	}
+	if !strings.Contains(string(raw), `"watch_files"`) || !strings.Contains(string(raw), `"bin/hq"`) {
+		t.Fatalf("expected watch_files preserved in manifest, got:\n%s", string(raw))
 	}
 	d1, _, err1 := ComputeBundleDigest(srcDir)
 	d2, _, err2 := ComputeBundleDigest(dstDir)

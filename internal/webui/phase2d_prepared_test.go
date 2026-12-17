@@ -408,4 +408,13 @@ func TestConsoleThemeTokensAvoidHostSurfaceCollisions(t *testing.T) {
 	if strings.Contains(staticBuf.String(), "initHostThemeSync") {
 		t.Fatalf("static console snapshot must not emit initHostThemeSync")
 	}
+	var liveBuf strings.Builder
+	if err := pageTmpl.Execute(&liveBuf, DashboardState{BuildCommit: "abc1234"}); err != nil {
+		t.Fatalf("render live console.html: %v", err)
+	}
+	for _, want := range []string{`id="build-commit"`, `data-build-commit="abc1234"`, ` (reload for `, `var(--hq-warn-fg)`} {
+		if !strings.Contains(liveBuf.String(), want) {
+			t.Fatalf("live console.html missing build-commit contract %q", want)
+		}
+	}
 }

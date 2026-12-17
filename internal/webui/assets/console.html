@@ -385,6 +385,7 @@
       <circle cx="468" cy="398" r="142" fill="url(#hq-oo)"/>
     </svg>
     <h1>agy-hq Console</h1>
+    {{if .BuildCommit}}<span class="muted mono" id="build-commit" data-build-commit="{{.BuildCommit}}" style="font-size:11px" title="Console build commit">{{.BuildCommit}}</span>{{end}}
   </div>
   <div class="header-actions">
     {{if .StaticMode}}
@@ -2312,6 +2313,17 @@ function renderAllFromState(state) {
 
   const upd = document.getElementById('last-updated');
   if (upd && state.updatedAt) upd.textContent = 'Updated ' + state.updatedAt;
+  const bc = document.getElementById('build-commit');
+  if (bc && state.buildCommit) {
+    const bootCommit = bc.getAttribute('data-build-commit') || '';
+    if (bootCommit && state.buildCommit !== bootCommit) {
+      bc.textContent = bootCommit + ' (reload for ' + state.buildCommit + ')';
+      bc.style.color = 'var(--hq-warn-fg)';
+    } else {
+      bc.textContent = state.buildCommit;
+      bc.style.color = '';
+    }
+  }
 
   // Global KPI Strip & Tab Badges
   const gkActTile = document.getElementById('gkpi-actions-tile');

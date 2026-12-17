@@ -2,6 +2,7 @@
   "command": "sh",
   "args": ["launch.sh"],
   "restart_policy": "always",
+  "watch_files": ["bin/hq", "launch.sh", "main.mjs"],
   "display_name": "agy-hq Console",
   "description": "Live interactive control console, pending approvals, task board, and health monitor for agy-hq.",
   "has_web_ui": true,

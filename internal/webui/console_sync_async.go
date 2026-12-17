@@ -15,6 +15,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/store"
+	"github.com/zjshen14/agy-hq/internal/version"
 )
 
 const (
@@ -233,4 +234,19 @@ func observeHTTPHandler(vaultDir, route string, fn http.HandlerFunc) http.Handle
 		fn(sw, r)
 		metrics.Observe(vaultDir, "webui.http", float64(time.Since(t0).Microseconds())/1000.0, sw.status < 500, metrics.Attr("route", route))
 	}
+}
+
+func shortBuildCommit() string {
+	raw := strings.TrimSpace(version.EffectiveCommit())
+	if raw == "" {
+		return ""
+	}
+	base, dirty := strings.CutSuffix(raw, "-dirty")
+	if len(base) > 7 {
+		base = base[:7]
+	}
+	if dirty {
+		return base + "-dirty"
+	}
+	return base
 }

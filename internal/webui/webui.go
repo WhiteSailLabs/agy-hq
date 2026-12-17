@@ -63,6 +63,7 @@ type ScheduleSummaryRow struct {
 type DashboardState struct {
 	VaultDir       string                         `json:"vaultDir"`
 	UpdatedAt      string                         `json:"updatedAt"`
+	BuildCommit    string                         `json:"buildCommit,omitempty"`
 	Quota          kernel.QuotaState              `json:"quota"`
 	Observability  obs.DashboardSummary           `json:"observability"`
 	Memory         MemoryDashboardSummary         `json:"memory,omitempty"`
@@ -850,6 +851,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 	st := DashboardState{
 		VaultDir:       vaultDir,
 		UpdatedAt:      now.Format("15:04:05"),
+		BuildCommit:    shortBuildCommit(),
 		Quota:          quota,
 		Observability:  obsSum,
 		Memory:         BuildMemoryDashboard(vaultDir, now),
