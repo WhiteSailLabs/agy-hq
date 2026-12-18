@@ -12,6 +12,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/gchat"
+	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/rsi"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/webui"
@@ -206,6 +207,9 @@ func runApproveCLI(vaultDir string, args []string) {
 		os.Exit(1)
 	}
 	out, err := approvals.ApproveFromCLI(vaultDir, id, *shaPrefix, *capTok)
+	if err == nil {
+		_, _ = outbox.ReconcileSettledProposals(vaultDir, time.Now())
+	}
 	syncConsoleIfAllowed(vaultDir)
 	if out != "" {
 		fmt.Print(out)
@@ -241,22 +245,18 @@ func runRejectCLI(vaultDir string, args []string) {
 		}
 	}
 	if id == "" {
-		fmt.Fprintln(os.Stderr, "usage: hq reject <proposal-id> [--reason=\"...\"] [--dismiss|--no-resume]")
+		fmt.Fprintln(os.Stderr, "usage: hq reject <proposal-id> [--reason=\"...\"] [--dismiss|--no-resume] [--tombstone]")
 		os.Exit(1)
 	}
 	fs := flag.NewFlagSet("reject", flag.ExitOnError)
 	reason := fs.String("reason", "Rejected by user", "Reason for rejection")
 	dismiss := fs.Bool("dismiss", false, "Suppress LLM resumption event even when a custom --reason is provided")
 	noResume := fs.Bool("no-resume", false, "Alias for --dismiss: suppress LLM resumption event")
+	tombstone := fs.Bool("tombstone", false, "Record an RSI tombstone even when --dismiss/--no-resume is set")
 	_ = fs.Parse(rejectFlagArgs)
 	var rejectedRSIID string
-	if pending, lErr := approvals.List(vaultDir); lErr == nil {
-		for _, p := range pending {
-			if p.ID == id && p.Metadata != nil {
-				rejectedRSIID = strings.TrimSpace(p.Metadata["rsiId"])
-				break
-			}
-		}
+	if p, ok := approvals.LoadPendingByID(vaultDir, id); ok && p.Metadata != nil {
+		rejectedRSIID = strings.TrimSpace(p.Metadata["rsiId"])
 	}
 	if err := approvals.RejectProposalWithOptions(vaultDir, id, approvals.RejectOptions{
 		Reason:         *reason,
@@ -265,9 +265,10 @@ func runRejectCLI(vaultDir string, args []string) {
 		fmt.Fprintf(os.Stderr, "hq reject error: %v\n", err)
 		os.Exit(1)
 	}
-	if rejectedRSIID != "" && !*dismiss && !*noResume {
+	if rejectedRSIID != "" && ((!*dismiss && !*noResume) || *tombstone) {
 		_ = rsi.RecordTombstone(vaultDir, rejectedRSIID, *reason)
 	}
+	_, _ = outbox.ReconcileSettledProposals(vaultDir, time.Now())
 	_ = webui.SyncMarkdownConsole(vaultDir)
 	fmt.Printf("Rejected proposal %s\n", id)
 }

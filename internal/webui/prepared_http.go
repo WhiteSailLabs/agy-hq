@@ -199,6 +199,19 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 			return
 		}
 		now := time.Now()
+		if hasLive, pErr := outbox.HasLivePendingProposal(vaultDir, prev, now); pErr == nil && hasLive {
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"error":    "has_pending_proposals",
+				"message":  "This item has a live pending approval — approve or reject it first.",
+			})
+			return
+		}
+		prevStatus := prev.Status
+		if outbox.IsDueWake(prev, nil, now) {
+			prevStatus = outbox.StatusPending
+		}
 		updated, err := outbox.RecordDecisionOutcome(vaultDir, id, outbox.StatusActedHandled, "", "", "", "Resolved via HQ Console", now)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
@@ -208,7 +221,7 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"ok":             true,
 			"id":             id,
-			"previousStatus": prev.Status,
+			"previousStatus": prevStatus,
 			"item":           updated,
 		})
 	})
@@ -217,6 +230,7 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 		var req struct {
 			ID             string `json:"id"`
 			PreviousStatus string `json:"previousStatus"`
+			RemoveRule     string `json:"removeRule,omitempty"`
 		}
 		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
 			return
@@ -228,8 +242,14 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
 		}
+		ruleRemoved := false
+		if rr := strings.TrimSpace(req.RemoveRule); rr != "" {
+			if rem, rErr := proactive.RemoveExactExplicitRule(vaultDir, "avoid", rr); rErr == nil {
+				ruleRemoved = rem
+			}
+		}
 		finishPreparedMutation(vaultDir, now)
-		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "item": updated})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "item": updated, "ruleRemoved": ruleRemoved})
 	})
 
 	mux.HandleFunc("/api/prepared/snooze", func(w http.ResponseWriter, r *http.Request) {
@@ -268,24 +288,41 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 		w.Header().Set("Cache-Control", "no-store")
 		id := strings.TrimSpace(req.ID)
 		note := strings.TrimSpace(req.UserNote)
+		now := time.Now()
+		prevStatus := outbox.StatusDelivered
+		if prev, gErr := outbox.GetByID(vaultDir, id); gErr == nil {
+			if outbox.IsDueWake(prev, nil, now) {
+				prevStatus = outbox.StatusPending
+			} else {
+				prevStatus = prev.Status
+			}
+		}
+		ruleAdded := false
 		if note != "" {
-			if err := proactive.AddExplicitRule(vaultDir, "avoid", note); err != nil {
+			added, err := proactive.AddExplicitRule(vaultDir, "avoid", note)
+			if err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
 				return
 			}
+			ruleAdded = added
 		}
 		reason := "not_useful"
 		if note != "" {
 			reason = note
 		}
-		now := time.Now()
 		updated, err := outbox.RecordDecisionOutcome(vaultDir, id, outbox.StatusDismissed, "", "", reason, "Dismissed as not useful", now)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
 		}
 		finishPreparedMutation(vaultDir, now)
-		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "ruleAdded": note != "", "item": updated})
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":             true,
+			"ruleAdded":      ruleAdded,
+			"ruleText":       note,
+			"previousStatus": prevStatus,
+			"item":           updated,
+		})
 	})
 
 	// POST /api/prepared/open-thread: PR-2b clean tainted Open Thread (opaque itemID only for tainted items).
@@ -548,5 +585,10 @@ func handleOutboxActWithConflict(w http.ResponseWriter, r *http.Request, vaultDi
 		return
 	}
 	_ = SyncMarkdownConsole(vaultDir)
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": res.Summary, "result": res})
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":             true,
+		"message":        res.Summary,
+		"previousStatus": res.PreviousStatus,
+		"result":         res,
+	})
 }

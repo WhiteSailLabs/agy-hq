@@ -627,27 +627,33 @@ func TestConsoleHTMLHeadingsWrapMixedFlexContent(t *testing.T) {
 	// Any <h2> containing both direct non-whitespace text AND inline child elements (<span>, <code>, etc.)
 	// will have those text nodes and child elements stretched apart across the full width.
 	reH2 := regexp.MustCompile(`(?s)<h2>(.*?)</h2>`)
-	matches := reH2.FindAllStringSubmatch(consoleHTML, -1)
-	if len(matches) == 0 {
-		t.Fatalf("expected at least one <h2> in consoleHTML")
-	}
-	for _, m := range matches {
-		inner := strings.TrimSpace(m[1])
-		if inner == "" {
-			continue
-		}
-		// If inner contains an HTML tag, it must start with an element (e.g. <span>...</span>) rather than raw text.
-		if strings.Contains(inner, "<") && !strings.HasPrefix(inner, "<") {
-			t.Errorf("<h2> mixes raw text and inline child element under flex space-between (wrap in <span>): <h2>%s</h2>", inner)
+	for _, src := range []string{consoleHTML, needsMePartialHTML} {
+		matches := reH2.FindAllStringSubmatch(src, -1)
+		for _, m := range matches {
+			inner := strings.TrimSpace(m[1])
+			if inner == "" {
+				continue
+			}
+			// If inner contains an HTML tag, it must start with an element (e.g. <span>...</span>) rather than raw text.
+			if strings.Contains(inner, "<") && !strings.HasPrefix(inner, "<") {
+				t.Errorf("<h2> mixes raw text and inline child element under flex space-between (wrap in <span>): <h2>%s</h2>", inner)
+			}
 		}
 	}
 	for _, want := range []string{
 		`<h2><span>Today's Turn Journal (<span id="journal-count">{{len .TodayTurns}}</span>)</span></h2>`,
-		`<h2><span>Proactive Ideas Feed (<span id="ideas-count">{{len .Ideas}}</span>)</span></h2>`,
 		`<h2><span>Active Priorities (<code>MEMORY.md</code>)</span></h2>`,
 	} {
 		if !strings.Contains(consoleHTML, want) {
 			t.Errorf("expected wrapped heading %q in consoleHTML", want)
+		}
+	}
+	for _, want := range []string{
+		`<span>SIGN (<span id="sign-count">{{$c.S}}</span>)</span>`,
+		`<span>DECIDE (<span id="decide-count">{{$c.A}}</span>)</span>`,
+	} {
+		if !strings.Contains(needsMePartialHTML, want) {
+			t.Errorf("expected wrapped heading %q in needsMePartialHTML", want)
 		}
 	}
 }

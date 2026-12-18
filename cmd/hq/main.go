@@ -497,10 +497,10 @@ Commands:
   goals <list|add|milestone|check-off|wait-on|mark-replied|due|complete|watch|update-leg>  Stateful multi-day goals, counterparty SLAs & live watches
   tz <status|set|clear>               Inspect or override active travel/location timezone (RFC-0031)
   monitor <list|status|add|check|pause|resume|remove>  Deterministic 0-token live-state monitors & corroboration (RFC-0031)
-  outbox <add|list|act|eval>          4-tier attention outbox, quiet-hours DND & signal-to-noise eval
-  pulse [run|status|reconcile]        Deterministic 0-token proactive pulse loop & decision execution
+  outbox <add|list|act|resolve|dismiss|snooze|reopen|sweep|eval>  4-tier attention outbox, Needs Me verbs & eval
+  pulse [run|status|reconcile|mutes]  Deterministic 0-token proactive pulse loop, mutes & decision execution
   cancel <id-or-scope>                Reverse or undo a recent proactive action (RFC-0027)
-  approvals <list|expired|restage|dismiss-expired>  Inspect and restage pending or expired approval proposals
+  approvals <list|expired|restage|dismiss>  Inspect and restage pending or expired approval proposals
   events <enqueue|list|inspect|retry|drop|dispatch|token>  Durable crash-safe Event Inbox & webhook token
   timers <set|list|cancel>            Durable one-shot Follow-Up & recurring Schedule timers
   triggers <list|pause|resume|fire|remove>   Inspect, pause, resume, fire, or remove schedules/chat crons

@@ -92,13 +92,28 @@ func TestPhase2CDeterministicGateAndPromptParser(t *testing.T) {
 
 func TestPhase2CSplitRulesAuthorityAndGrammar(t *testing.T) {
 	vaultDir := t.TempDir()
-	if err := AddExplicitRule(vaultDir, "focus", "billing outage follow-ups"); err != nil {
+	if added, err := AddExplicitRule(vaultDir, "focus", "billing outage follow-ups"); err != nil || !added {
+		t.Fatalf("expected added=true, err=nil; got added=%v err=%v", added, err)
+	}
+	if added, err := AddExplicitRule(vaultDir, "focus", "billing outage follow-ups"); err != nil || added {
+		t.Fatalf("expected duplicate added=false, got added=%v err=%v", added, err)
+	}
+	if added, err := AddExplicitRule(vaultDir, "avoid", "cold recruiter pitches"); err != nil || !added {
+		t.Fatalf("expected added=true, got added=%v err=%v", added, err)
+	}
+	if _, err := AddExplicitRule(vaultDir, "avoid", "sync"); err != nil {
 		t.Fatal(err)
 	}
-	if err := AddExplicitRule(vaultDir, "avoid", "cold recruiter pitches"); err != nil {
+	if _, err := AddExplicitRule(vaultDir, "avoid", "sync-with-billing"); err != nil {
 		t.Fatal(err)
 	}
-	if err := AddExplicitRule(vaultDir, "bogus", "nope"); err == nil {
+	if removed, err := RemoveExactExplicitRule(vaultDir, "avoid", "sync"); err != nil || !removed {
+		t.Fatalf("expected exact rule removed, got %v err=%v", removed, err)
+	}
+	if !strings.Contains(LoadExplicitRules(vaultDir), "Avoid: sync-with-billing") {
+		t.Fatalf("RemoveExactExplicitRule must not delete prefix-matching rule")
+	}
+	if _, err := AddExplicitRule(vaultDir, "bogus", "nope"); err == nil {
 		t.Fatalf("expected unknown explicit rule kind rejected")
 	}
 	exp := LoadExplicitRules(vaultDir)

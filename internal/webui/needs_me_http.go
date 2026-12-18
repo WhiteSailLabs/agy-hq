@@ -1,6 +1,9 @@
 package webui
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,8 +13,11 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
+	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/needsme"
+	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/pulse"
+	"github.com/zjshen14/agy-hq/internal/rsi"
 )
 
 // NeedsMeClientPayload is the compact JSON payload served on GET /api/state alongside needsMeHTML/needsMeHash.
@@ -32,6 +38,30 @@ func buildNeedsMePayload(v needsme.View) *NeedsMeClientPayload {
 		ActiveMutes:    v.ActiveMutes,
 		Hidden:         v.Hidden,
 		WouldAutoClose: v.WouldAutoClose,
+	}
+}
+
+func shortHTMLHash(rendered []byte) string {
+	sum := sha256.Sum256(rendered)
+	return hex.EncodeToString(sum[:8])
+}
+
+func renderNeedsMeState(st *DashboardState) {
+	if st == nil {
+		return
+	}
+	liveCopy := *st
+	liveCopy.StaticMode = false
+	var liveBuf bytes.Buffer
+	if err := pageTmpl.ExecuteTemplate(&liveBuf, "needs_me", liveCopy); err == nil {
+		st.NeedsMeHTML = liveBuf.String()
+		st.NeedsMeHash = shortHTMLHash(liveBuf.Bytes())
+	}
+	staticCopy := *st
+	staticCopy.StaticMode = true
+	var staticBuf bytes.Buffer
+	if err := pageTmpl.ExecuteTemplate(&staticBuf, "needs_me", staticCopy); err == nil {
+		st.StaticNeedsMeHash = shortHTMLHash(staticBuf.Bytes())
 	}
 }
 
@@ -90,17 +120,22 @@ func handleApproveProposalPost(vaultDir string, p postActionPayload) csrfPostRes
 	id := strings.TrimSpace(p.ID)
 	out, err := approvals.ApproveFromTrustedDaemon(vaultDir, id, p.SHA256)
 	if err == nil {
+		_, recErr := outbox.ReconcileSettledProposals(vaultDir, time.Now())
 		msg := fmt.Sprintf("Approved %s", id)
 		if strings.TrimSpace(out) != "" {
 			msg += ": " + strings.TrimSpace(out)
 		}
-		return csrfPostResult{OK: true, Message: msg, Extra: map[string]interface{}{"output": out}}
+		if recErr != nil {
+			msg += " (cleanup pending)"
+		}
+		return csrfPostResult{OK: true, Message: msg, Extra: map[string]interface{}{"output": out, "cleanupPending": recErr != nil}}
 	}
 	if errors.Is(err, approvals.ErrInvalidApprovalRequest) {
 		msg := fmt.Sprintf("Error approving %s: %v", id, err)
 		return csrfPostResult{OK: false, StatusCode: http.StatusBadRequest, Message: msg, ErrMsg: err.Error(), Extra: map[string]interface{}{"output": out}}
 	}
 	if (errors.Is(err, approvals.ErrApprovalNotFound) || errors.Is(err, approvals.ErrApprovalConflict)) && isProposalAlreadyApproved(vaultDir, id) {
+		_, _ = outbox.ReconcileSettledProposals(vaultDir, time.Now())
 		return csrfPostResult{
 			OK:             true,
 			StatusCode:     http.StatusOK,
@@ -129,4 +164,270 @@ func handleApproveProposalPost(vaultDir string, p postActionPayload) csrfPostRes
 		SyncOnConflict: status == http.StatusConflict,
 		Extra:          extra,
 	}
+}
+
+func handleRejectProposalPost(vaultDir string, p postActionPayload) csrfPostResult {
+	id := strings.TrimSpace(p.ID)
+	reason := strings.TrimSpace(p.Reason)
+	if reason == "" {
+		reason = "Rejected via HQ Console"
+	}
+	// R3-1: pure read of pending/<id>.json covers both pending and newlyExpired before deletion.
+	var rsiID string
+	if prop, ok := approvals.LoadPendingByID(vaultDir, id); ok && prop.Metadata != nil {
+		rsiID = strings.TrimSpace(prop.Metadata["rsiId"])
+	}
+	now := time.Now()
+	// Snapshot donor candidates before rejection (non-nested).
+	var donorIDs []string
+	if p.CloseDonor {
+		if view, vErr := needsme.LoadView(vaultDir, now, needsme.ViewOptions{}); vErr == nil {
+			for _, cl := range view.Classified {
+				if outbox.IsClosedStatus(cl.Item.Status) || strings.EqualFold(cl.Item.SourceSkill, "pulse") {
+					continue
+				}
+				refs := cl.Result.ResolvedRefs
+				if len(refs) == 0 {
+					refs = outbox.RawProposalRefs(cl.Item)
+				}
+				for _, r := range refs {
+					if r == id {
+						donorIDs = append(donorIDs, cl.Item.ID)
+						break
+					}
+				}
+			}
+		}
+	}
+	err := approvals.RejectProposalWithOptions(vaultDir, id, approvals.RejectOptions{
+		Reason:         reason,
+		SuppressResume: !p.Resume,
+	})
+	if err != nil {
+		return csrfPostResult{
+			OK:             false,
+			StatusCode:     http.StatusConflict,
+			Message:        fmt.Sprintf("Error rejecting %s: %v", id, err),
+			ErrMsg:         err.Error(),
+			SyncOnConflict: true,
+		}
+	}
+	if rsiID != "" {
+		_ = rsi.RecordTombstone(vaultDir, rsiID, reason)
+	}
+	_, _ = outbox.ReconcileSettledProposals(vaultDir, now)
+	closedDonors := 0
+	for _, did := range donorIDs {
+		it, gErr := outbox.GetByID(vaultDir, did)
+		if gErr != nil || outbox.IsClosedStatus(it.Status) {
+			continue
+		}
+		if hasLive, _ := outbox.HasLivePendingProposal(vaultDir, it, now); hasLive {
+			continue
+		}
+		// M15: close donor as acted_handled (not dismissed) so RSI noise is not inflated.
+		if _, uErr := outbox.RecordDecisionOutcome(vaultDir, did, outbox.StatusActedHandled, "", "", "", "Rejected draft and closed item", now); uErr == nil {
+			closedDonors++
+		}
+	}
+	msg := fmt.Sprintf("Rejected %s", id)
+	if closedDonors > 0 {
+		msg = fmt.Sprintf("Rejected %s and closed %d item(s)", id, closedDonors)
+	}
+	return csrfPostResult{
+		OK:      true,
+		Message: msg,
+		Extra:   map[string]interface{}{"id": id, "closedDonors": closedDonors, "tombstoned": rsiID != ""},
+	}
+}
+
+func registerNeedsMeRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
+	// POST /api/goals/mark-replied (R3-4): marks an overdue D7 waiting-on obligation replied.
+	mux.HandleFunc("/api/goals/mark-replied", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			GoalSlug string `json:"goalSlug"`
+			WaitID   string `json:"waitId"`
+		}
+		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		now := time.Now()
+		g, err := kernel.MarkWaitingReplied(vaultDir, strings.TrimSpace(req.GoalSlug), strings.TrimSpace(req.WaitID), now)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		finishPreparedMutation(vaultDir, now)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": "Marked replied", "goal": g})
+	})
+
+	// POST /api/outbox/wake (R3-4): wakes a single snoozed item immediately.
+	mux.HandleFunc("/api/outbox/wake", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		now := time.Now()
+		it, err := outbox.WakeItem(vaultDir, strings.TrimSpace(req.ID), now)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		finishPreparedMutation(vaultDir, now)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": "Woke item " + it.ID, "item": it})
+	})
+
+	// POST /api/outbox/clear-stale (R3-4): expires all currently ask_stale items cleanly without inflating RSI noise.
+	mux.HandleFunc("/api/outbox/clear-stale", func(w http.ResponseWriter, r *http.Request) {
+		if !decodePreparedJSONPost(w, r, csrfToken, nil) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		now := time.Now()
+		view, err := needsme.LoadView(vaultDir, now, needsme.ViewOptions{})
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		reasons := make(map[string]string, len(view.Stale))
+		for _, s := range view.Stale {
+			reasons[s.Item.ID] = "cleared_stale"
+		}
+		cleared, err := outbox.ExpireItemsByID(vaultDir, reasons, now)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		finishPreparedMutation(vaultDir, now)
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":      true,
+			"cleared": len(cleared),
+			"message": fmt.Sprintf("Cleared %d outdated item(s)", len(cleared)),
+		})
+	})
+
+	// POST /api/pulse/mute (R3-4, §5.4): adds a deterministic TTL-bounded mute or derived-row snooze.
+	mux.HandleFunc("/api/pulse/mute", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ItemID             string   `json:"itemId"`
+			Detector           string   `json:"detector"`
+			Key                string   `json:"key"`
+			Kind               string   `json:"kind"` // mute | snooze
+			Label              string   `json:"label"`
+			Duration           string   `json:"duration"`
+			Until              string   `json:"until"`
+			WakeOnSetChange    bool     `json:"wakeOnSetChange"`
+			MutedChangeIDs     []string `json:"mutedChangeIds"`
+			WorkspaceCreatedAt string   `json:"workspaceCreatedAt"`
+		}
+		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		now := time.Now()
+		var det, key, label, prevStatus string
+		itemID := strings.TrimSpace(req.ItemID)
+		if itemID != "" {
+			it, err := outbox.GetByID(vaultDir, itemID)
+			if err != nil {
+				writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false, "error": err.Error()})
+				return
+			}
+			if it.Tainted || it.Critical {
+				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "tainted and critical items cannot be muted"})
+				return
+			}
+			var kErr error
+			det, key, kErr = pulse.DeriveMuteKeyFromOutbox(it.Detector, it.IncidentKey)
+			if kErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": kErr.Error()})
+				return
+			}
+			label = strings.TrimSpace(req.Label)
+			if label == "" {
+				label = it.Title
+			}
+			prevStatus = it.Status
+		} else {
+			var kErr error
+			det, key, kErr = pulse.ValidateDerivedMuteKey(req.Detector, req.Key)
+			if kErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": kErr.Error()})
+				return
+			}
+			label = strings.TrimSpace(req.Label)
+		}
+		var ttl time.Duration
+		if dStr := strings.TrimSpace(req.Duration); dStr != "" {
+			if d, dErr := time.ParseDuration(dStr); dErr == nil && d > 0 {
+				ttl = d
+			}
+		}
+		kind := strings.ToLower(strings.TrimSpace(req.Kind))
+		if kind == "" {
+			kind = pulse.MuteKindMute
+		}
+		entry, err := pulse.AddMute(vaultDir, pulse.Mute{
+			Key:                key,
+			Detector:           det,
+			Kind:               kind,
+			Label:              label,
+			Until:              strings.TrimSpace(req.Until),
+			WakeOnSetChange:    req.WakeOnSetChange,
+			MutedChangeIDs:     req.MutedChangeIDs,
+			WorkspaceCreatedAt: strings.TrimSpace(req.WorkspaceCreatedAt),
+			CreatedBy:          "console",
+			SourceItemID:       itemID,
+		}, ttl, now)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		// Strictly non-nested RankOutbox update when muting a specific outbox item.
+		if itemID != "" {
+			if kind == pulse.MuteKindSnooze {
+				_, _ = outbox.SnoozeWithPredicate(vaultDir, itemID, entry.Until, nil, now)
+			} else {
+				_, _ = outbox.RecordDecisionOutcome(vaultDir, itemID, outbox.StatusDismissed, "", "", "muted:"+entry.Key, "Muted via HQ Console", now)
+			}
+		}
+		finishPreparedMutation(vaultDir, now)
+		verb := "Muted"
+		if kind == pulse.MuteKindSnooze {
+			verb = "Snoozed"
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":             true,
+			"message":        fmt.Sprintf("%s %s", verb, entry.Label),
+			"mute":           entry,
+			"previousStatus": prevStatus,
+		})
+	})
+
+	// POST /api/pulse/unmute (R3-4): removes a mute/snooze entry by exact key.
+	mux.HandleFunc("/api/pulse/unmute", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Key string `json:"key"`
+		}
+		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		now := time.Now()
+		removed, err := pulse.RemoveMute(vaultDir, strings.TrimSpace(req.Key), now)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		finishPreparedMutation(vaultDir, now)
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":      true,
+			"removed": removed,
+			"message": fmt.Sprintf("Unmuted %s", strings.TrimSpace(req.Key)),
+		})
+	})
 }

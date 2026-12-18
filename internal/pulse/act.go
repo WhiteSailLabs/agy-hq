@@ -16,13 +16,14 @@ import (
 
 // DecisionExecResult summarizes the 0-token execution of a DecisionOption on an OutboxItem.
 type DecisionExecResult struct {
-	ItemID        string `json:"itemId"`
-	OptionID      string `json:"optionId"`
-	Kind          string `json:"kind"`
-	NewStatus     string `json:"newStatus"`
-	NewProposalID string `json:"newProposalId,omitempty"`
-	EventID       string `json:"eventId,omitempty"`
-	Summary       string `json:"summary"`
+	ItemID         string `json:"itemId"`
+	OptionID       string `json:"optionId"`
+	Kind           string `json:"kind"`
+	PreviousStatus string `json:"previousStatus,omitempty"`
+	NewStatus      string `json:"newStatus"`
+	NewProposalID  string `json:"newProposalId,omitempty"`
+	EventID        string `json:"eventId,omitempty"`
+	Summary        string `json:"summary"`
 }
 
 // DecisionSource identifies the trust boundary invoking ExecuteDecisionWithContext.
@@ -88,10 +89,15 @@ func ExecuteDecisionWithContext(vaultDir, itemID, optID string, ctx DecisionExec
 		return DecisionExecResult{}, fmt.Errorf("option %q not found on outbox item %q", optID, itemID)
 	}
 
+	prevStatus := item.Status
+	if outbox.IsDueWake(item, nil, now) {
+		prevStatus = outbox.StatusPending
+	}
 	res := DecisionExecResult{
-		ItemID:   item.ID,
-		OptionID: opt.ID,
-		Kind:     opt.Kind,
+		ItemID:         item.ID,
+		OptionID:       opt.ID,
+		Kind:           opt.Kind,
+		PreviousStatus: prevStatus,
 	}
 
 	switch opt.Kind {
@@ -159,7 +165,8 @@ func ExecuteDecisionWithContext(vaultDir, itemID, optID string, ctx DecisionExec
 		if rejectedRSIID != "" {
 			_ = rsi.RecordTombstone(vaultDir, rejectedRSIID, reason)
 		}
-		res.NewStatus = outbox.StatusDismissed
+		// RFC-0039 D11: rejecting a draft is handled work, not noisy alert spam.
+		res.NewStatus = outbox.StatusActedHandled
 		res.Summary = fmt.Sprintf("Rejected proposal %s", opt.ProposalID)
 		_, err = outbox.RecordDecisionOutcome(vaultDir, item.ID, res.NewStatus, "", "", reason, res.Summary, now)
 		return res, err

@@ -23,6 +23,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/offer"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/pulse"
@@ -335,9 +336,64 @@ func runOutboxCLI(vaultDir string, args []string) {
 	case "list":
 		fs := flag.NewFlagSet("outbox list", flag.ExitOnError)
 		tier := fs.String("tier", "", "Optional tier filter")
-		status := fs.String("status", "", "Optional status filter (pending, delivered, promoted, snoozed, dismissed)")
+		status := fs.String("status", "", "Optional status filter (pending, delivered, promoted, snoozed, dismissed, expired)")
+		needsMeFlag := fs.Bool("needs-me", false, "Render the unified RFC-0039 Needs Me view")
+		disposition := fs.String("disposition", "", "Filter by RFC-0039 classifier disposition (ask, ask_stale, fyi, notice, idea, snoozed, muted, dwell, settled, absorbed, ledger, closed)")
 		asJSON := fs.Bool("json", false, "Output JSON")
 		_ = fs.Parse(rest)
+		if *needsMeFlag || strings.TrimSpace(*disposition) != "" {
+			view, err := needsme.LoadView(vaultDir, now, needsme.ViewOptions{})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "hq outbox list failed: %v\n", err)
+				os.Exit(1)
+			}
+			if wantDisp := strings.ToLower(strings.TrimSpace(*disposition)); wantDisp != "" {
+				if wantDisp == "dwell" {
+					wantDisp = outbox.DispPendingDwell
+				}
+				var matched []needsme.ItemEntry
+				for _, cl := range view.Classified {
+					if cl.Result.Disposition == wantDisp || (wantDisp == "stale" && cl.Result.Disposition == outbox.DispAskStale) {
+						matched = append(matched, cl)
+					}
+				}
+				if *asJSON {
+					printJSON(matched)
+					return
+				}
+				if len(matched) == 0 {
+					fmt.Printf("No outbox items with disposition %q.\n", *disposition)
+					return
+				}
+				for _, cl := range matched {
+					fmt.Printf("- [%s] (%s:%s · %s/%s) %s\n", cl.Item.ID, cl.Result.Disposition, cl.Result.Reason, cl.Item.Tier, cl.Item.Status, cl.Item.Title)
+				}
+				return
+			}
+			if *asJSON {
+				printJSON(view)
+				return
+			}
+			fmt.Printf("%s — %s\n", view.Counts.SummaryBar, view.Counts.Subtitle)
+			if view.Counts.S > 0 {
+				fmt.Printf("\nSIGN (%d):\n", view.Counts.S)
+				for _, g := range view.SignGroups {
+					for _, r := range g.Rows {
+						fmt.Printf("  - [%s] (%s · sha %s) %s\n", r.ID, r.ActionType, r.SHA12, r.Summary)
+					}
+				}
+			}
+			if view.Counts.A > 0 {
+				fmt.Printf("\nDECIDE (%d):\n", view.Counts.A)
+				for _, c := range view.Decide {
+					fmt.Printf("  - [%s] (%s · %s) %s\n", c.ID, c.Kind, c.SourceTag, c.Title)
+				}
+			}
+			if view.Counts.K > 0 {
+				fmt.Printf("\nTimed out unsent: %d (run `hq approvals expired`)\n", view.Counts.K)
+			}
+			return
+		}
 		items, err := outbox.List(vaultDir, *tier, *status, now)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq outbox list failed: %v\n", err)
@@ -414,8 +470,124 @@ func runOutboxCLI(vaultDir string, args []string) {
 		}
 		fmt.Printf("Executed decision %s/%s (%s): %s\n", res.ItemID, res.OptionID, res.Kind, res.Summary)
 
+	case "resolve":
+		denyIfCallerRestricted(vaultDir, "outbox resolve")
+		id, flagArgs := splitFirstPositionalAndFlags(rest)
+		fs := flag.NewFlagSet("outbox resolve", flag.ExitOnError)
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(flagArgs)
+		if strings.TrimSpace(id) == "" {
+			fmt.Fprintln(os.Stderr, "usage: hq outbox resolve <item-id> [--json]")
+			os.Exit(1)
+		}
+		it, err := outbox.GetByID(vaultDir, id)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq outbox resolve failed: %v\n", err)
+			os.Exit(1)
+		}
+		if hasLive, pErr := outbox.HasLivePendingProposal(vaultDir, it, now); pErr == nil && hasLive {
+			fmt.Fprintf(os.Stderr, "hq outbox resolve blocked: item %s has a live pending proposal (approve or reject it first)\n", id)
+			os.Exit(1)
+		}
+		updated, err := outbox.RecordDecisionOutcome(vaultDir, id, outbox.StatusActedHandled, "", "", "", "Resolved via CLI", now)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq outbox resolve failed: %v\n", err)
+			os.Exit(1)
+		}
+		syncConsoleIfAllowed(vaultDir)
+		if *asJSON {
+			printJSON(updated)
+			return
+		}
+		fmt.Printf("Resolved outbox item %s (status=%s)\n", updated.ID, updated.Status)
+
+	case "dismiss":
+		denyIfCallerRestricted(vaultDir, "outbox dismiss")
+		id, flagArgs := splitFirstPositionalAndFlags(rest)
+		fs := flag.NewFlagSet("outbox dismiss", flag.ExitOnError)
+		reason := fs.String("reason", "dismissed_cli", "Optional dismissal reason")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(flagArgs)
+		if strings.TrimSpace(id) == "" {
+			fmt.Fprintln(os.Stderr, "usage: hq outbox dismiss <item-id> [--reason=\"...\"] [--json]")
+			os.Exit(1)
+		}
+		updated, err := outbox.RecordDecisionOutcome(vaultDir, id, outbox.StatusDismissed, "", "", strings.TrimSpace(*reason), "Dismissed via CLI", now)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq outbox dismiss failed: %v\n", err)
+			os.Exit(1)
+		}
+		syncConsoleIfAllowed(vaultDir)
+		if *asJSON {
+			printJSON(updated)
+			return
+		}
+		fmt.Printf("Dismissed outbox item %s\n", updated.ID)
+
+	case "snooze":
+		denyIfCallerRestricted(vaultDir, "outbox snooze")
+		id, flagArgs := splitFirstPositionalAndFlags(rest)
+		fs := flag.NewFlagSet("outbox snooze", flag.ExitOnError)
+		forDur := fs.String("for", "", "Relative duration (e.g. 1h, 4h, 24h)")
+		untilStr := fs.String("until", "", "RFC3339 timestamp or YYYY-MM-DD")
+		wakeKind := fs.String("wake", "", "Optional WakePredicate kind")
+		fallbackStr := fs.String("fallback", "", "Mandatory RFC3339 fallback TTL when --wake is set")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(flagArgs)
+		if strings.TrimSpace(id) == "" {
+			fmt.Fprintln(os.Stderr, "usage: hq outbox snooze <item-id> (--for=<dur> | --until=<t>) [--wake=<kind> --fallback=<t>]")
+			os.Exit(1)
+		}
+		snoozeUntil := ""
+		if strings.TrimSpace(*untilStr) != "" {
+			snoozeUntil, _ = outbox.ParseParkDurationOrTime(*untilStr, now)
+		} else if strings.TrimSpace(*forDur) != "" {
+			snoozeUntil, _ = outbox.ParseParkDurationOrTime(*forDur, now)
+		}
+		var pred *outbox.WakePredicate
+		if strings.TrimSpace(*wakeKind) != "" {
+			fb := strings.TrimSpace(*fallbackStr)
+			if fb == "" {
+				fb = snoozeUntil
+			}
+			pred = &outbox.WakePredicate{Kind: strings.TrimSpace(*wakeKind), FallbackAt: fb}
+		}
+		updated, err := outbox.SnoozeWithPredicate(vaultDir, id, snoozeUntil, pred, now)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq outbox snooze failed: %v\n", err)
+			os.Exit(1)
+		}
+		syncConsoleIfAllowed(vaultDir)
+		if *asJSON {
+			printJSON(updated)
+			return
+		}
+		fmt.Printf("Snoozed outbox item %s until %s\n", updated.ID, updated.SnoozeUntil)
+
+	case "reopen":
+		denyIfCallerRestricted(vaultDir, "outbox reopen")
+		id, flagArgs := splitFirstPositionalAndFlags(rest)
+		fs := flag.NewFlagSet("outbox reopen", flag.ExitOnError)
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(flagArgs)
+		if strings.TrimSpace(id) == "" {
+			fmt.Fprintln(os.Stderr, "usage: hq outbox reopen <item-id> [--json]")
+			os.Exit(1)
+		}
+		updated, err := outbox.UndoResolve(vaultDir, id, "", now)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq outbox reopen failed: %v\n", err)
+			os.Exit(1)
+		}
+		syncConsoleIfAllowed(vaultDir)
+		if *asJSON {
+			printJSON(updated)
+			return
+		}
+		fmt.Printf("Reopened outbox item %s (status=%s)\n", updated.ID, updated.Status)
+
 	default:
-		fmt.Fprintf(os.Stderr, "unknown outbox subcommand: %s (expected add, list, act, or eval)\n", sub)
+		fmt.Fprintf(os.Stderr, "unknown outbox subcommand: %s (expected add, list, act, resolve, dismiss, snooze, reopen, or eval)\n", sub)
 		os.Exit(1)
 	}
 }

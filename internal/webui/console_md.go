@@ -114,12 +114,22 @@ func syncMarkdownConsoleWithTrigger(vaultDir string, obsCacheMaxAge time.Duratio
 	} else {
 		fmt.Fprintf(&b, "[🎛️ Open Interactive Console (Side Pane)](%s) · [🌐 Browser UI](http://127.0.0.1:4242)\n\n", sidecarURL)
 	}
+	nmCounts := state.NeedsMeView.Counts
+	fmt.Fprintf(&b, "**Needs you: `%d`** (`%d` sign · `%d` decide · `%d` urgent)\n\n", nmCounts.N, nmCounts.S, nmCounts.A, nmCounts.U)
 
+	taintedDonorProp := make(map[string]bool)
+	for _, g := range state.NeedsMeView.SignGroups {
+		for _, r := range g.Rows {
+			if r.DonorTainted {
+				taintedDonorProp[r.ID] = true
+			}
+		}
+	}
 	if len(state.Pending) > 0 {
 		fmt.Fprintf(&b, "> [!IMPORTANT]\n> **Pending Approvals (`%d` item(s) waiting):**\n", len(state.Pending))
 		withheldPending := 0
 		for _, p := range state.Pending {
-			if approvals.IsUntrustedProposal(vaultDir, p) {
+			if approvals.IsUntrustedProposal(vaultDir, p) || taintedDonorProp[p.ID] {
 				withheldPending++
 				continue
 			}
@@ -176,7 +186,7 @@ func syncMarkdownConsoleWithTrigger(vaultDir string, obsCacheMaxAge time.Duratio
 		pendingTrusted := make(map[string]bool, len(state.Pending))
 		for _, p := range state.Pending {
 			pendingSHAs[p.ID] = p.SHA256
-			pendingTrusted[p.ID] = !approvals.IsUntrustedProposal(vaultDir, p)
+			pendingTrusted[p.ID] = !approvals.IsUntrustedProposal(vaultDir, p) && !taintedDonorProp[p.ID]
 		}
 		for _, dc := range state.ProactiveV3.DecisionCards {
 			if dc.Tainted {

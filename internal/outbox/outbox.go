@@ -1504,6 +1504,7 @@ func PromoteIdea(vaultDir, id string, now time.Time) (OutboxItem, error) {
 	return mutateItem(vaultDir, id, now, func(it *OutboxItem, nowStr string) {
 		it.Status = StatusPromoted
 		it.SnoozeUntil = ""
+		it.ActedAt = nowStr
 		it.UpdatedAt = nowStr
 	})
 }
@@ -1528,6 +1529,20 @@ func DismissIdea(vaultDir, id, reason string, now time.Time) (OutboxItem, error)
 			it.DismissReason = strings.TrimSpace(reason)
 		}
 		it.SnoozeUntil = ""
+		it.ActedAt = nowStr
+		it.UpdatedAt = nowStr
+	})
+}
+
+// WakeItem immediately wakes a single snoozed item back to StatusPending without bumping Revision.
+func WakeItem(vaultDir, id string, now time.Time) (OutboxItem, error) {
+	return mutateItem(vaultDir, id, now, func(it *OutboxItem, nowStr string) {
+		if it.Status != StatusSnoozed {
+			return
+		}
+		it.Status = StatusPending
+		it.SnoozeUntil = ""
+		it.WakePredicate = nil
 		it.UpdatedAt = nowStr
 	})
 }

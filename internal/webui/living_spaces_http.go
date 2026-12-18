@@ -147,19 +147,24 @@ func registerProactiveV3Routes(mux *http.ServeMux, vaultDir, csrfToken string) {
 		handleOutboxActWithConflict(w, r, vaultDir, csrfToken)
 	})
 	registerPreparedRoutes(mux, vaultDir, csrfToken)
+	registerNeedsMeRoutes(mux, vaultDir, csrfToken)
 
 	registerCSRFPost(mux, vaultDir, csrfToken, "/api/approvals/restage", true, func(p postActionPayload) csrfPostResult {
-		fresh, err := approvals.RestageExpiredProposal(vaultDir, p.ID, time.Now())
+		now := time.Now()
+		fresh, err := approvals.RestageExpiredProposal(vaultDir, p.ID, now)
 		if err != nil {
 			return csrfPostResult{OK: false, StatusCode: http.StatusBadRequest, Message: "Restage failed: " + err.Error(), ErrMsg: err.Error()}
 		}
+		_, _ = outbox.ReconcileSettledProposals(vaultDir, now)
 		return csrfPostResult{OK: true, Message: fmt.Sprintf("Restaged %s as %s", p.ID, fresh.ID), Extra: map[string]interface{}{"proposal": fresh}}
 	})
 
 	registerCSRFPost(mux, vaultDir, csrfToken, "/api/approvals/dismiss-expired", true, func(p postActionPayload) csrfPostResult {
-		if err := approvals.DismissExpiredProposal(vaultDir, p.ID, p.Reason, time.Now()); err != nil {
+		now := time.Now()
+		if err := approvals.DismissExpiredProposal(vaultDir, p.ID, p.Reason, now); err != nil {
 			return csrfPostResult{OK: false, StatusCode: http.StatusBadRequest, Message: "Dismiss expired failed: " + err.Error(), ErrMsg: err.Error()}
 		}
+		_, _ = outbox.ReconcileSettledProposals(vaultDir, now)
 		return csrfPostResult{OK: true, Message: fmt.Sprintf("Dismissed expired proposal %s", p.ID), Extra: map[string]interface{}{"id": p.ID}}
 	})
 }

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="hq-needs-me-hash" content="{{if .StaticMode}}{{.StaticNeedsMeHash}}{{else}}{{.NeedsMeHash}}{{end}}">
 {{if not .StaticMode}}<meta name="hq-csrf-token" content="{{.CSRFToken}}">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 {{end}}<title>agy-hq Console</title>
@@ -324,6 +325,98 @@
   .hq-popover .pop-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 8px; flex-wrap: wrap; }
   .hq-popover-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
   .undo-toast { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: 8px; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.4); color: var(--hq-ok-fg); font-size: 12px; }
+  #undo-tray-container { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+  #undo-tray-container:empty { display: none; margin-bottom: 0; }
+  .tab-count.danger { background: var(--danger-glow); color: var(--hq-danger-fg); }
+  .btn-sm { min-height: 28px; padding: 4px 10px; font-size: 12px; }
+  .btn-primary-nm { background: var(--hq-primary); color: var(--hq-primary-fg); border: 1px solid transparent; }
+  .btn-primary-nm:hover { opacity: 0.92; }
+  .btn-ghost { background: transparent; color: var(--hq-muted); border: 1px solid transparent; font-weight: 500; }
+  .btn-ghost:hover { color: var(--hq-text); background: rgba(148, 163, 184, 0.12); }
+  .nm-summary-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--hq-muted); margin-bottom: 8px; }
+  .nm-sum-strong { color: var(--hq-text); }
+  .nm-sum-warn { color: var(--hq-warn-fg); font-weight: 600; }
+  .nm-dot { opacity: 0.5; }
+  .nm-link-nav { background: none; border: none; padding: 0; color: var(--hq-accent); font-size: inherit; font-weight: 500; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+  .nm-link-nav:hover { opacity: 0.85; }
+  .nm-card { padding: 11px 13px; margin-bottom: 9px; border-left-width: 3px; }
+  .nm-compact { padding: 9px 11px; margin-bottom: 7px; }
+  .nm-rail-solid { border-left-style: solid; }
+  .nm-rail-dashed { border-left-style: dashed; }
+  .nm-tone-accent { border-left-color: var(--hq-accent); }
+  .nm-tone-danger { border-left-color: var(--hq-danger-fg); }
+  .nm-tone-warn { border-left-color: var(--hq-warn-fg); }
+  .nm-tone-neutral { border-left-color: var(--hq-border); }
+  .nm-sign-card, .nm-sign-group { background: linear-gradient(180deg, rgba(56, 189, 248, 0.04) 0%, var(--hq-card) 80px); }
+  .nm-sign-subrow { padding-top: 8px; margin-top: 8px; border-top: 1px solid var(--hq-border); }
+  .nm-card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+  .nm-eyebrow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--hq-muted); }
+  .nm-tag { font-family: var(--mono); font-size: 10.5px; color: var(--hq-text-secondary); background: var(--hq-card-alt); border: 1px solid var(--hq-border); border-radius: 4px; padding: 1px 6px; }
+  .nm-tag-sign { color: var(--hq-info-fg); border-color: rgba(56, 189, 248, 0.35); background: var(--accent-glow); font-weight: 600; }
+  .nm-ring0-pill { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--hq-ok-fg); background: var(--ok-glow); border: 1px solid rgba(34, 197, 94, 0.35); border-radius: 999px; padding: 1px 6px; }
+  .nm-chips { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .nm-chip { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; }
+  .nm-chip-danger { background: var(--danger-glow); color: var(--hq-danger-fg); border: 1px solid rgba(239, 68, 68, 0.4); }
+  .nm-chip-warn { background: var(--warn-glow); color: var(--hq-warn-fg); border: 1px solid rgba(245, 158, 11, 0.4); }
+  .nm-chip-muted { background: rgba(148, 163, 184, 0.14); color: var(--hq-text-secondary); border: 1px solid var(--hq-border); font-weight: 500; }
+  .nm-chip-dashed { background: transparent; color: var(--hq-muted); border: 1px dashed var(--hq-border); font-weight: 500; }
+  .nm-sha { font-size: 10.5px; color: var(--hq-muted); }
+  .nm-title-row { font-size: 13.5px; line-height: 1.35; color: var(--hq-text); margin: 2px 0 4px; }
+  .nm-brief-toggle { background: none; border: none; padding: 0; color: var(--hq-text); font-size: 13.5px; font-weight: 600; text-align: left; cursor: pointer; display: inline-flex; align-items: baseline; gap: 5px; flex-wrap: wrap; }
+  .nm-brief-toggle:hover { color: var(--hq-accent); }
+  .nm-brief-sm { font-size: 12px; }
+  .nm-chev { display: inline-block; width: 10px; font-size: 11px; color: var(--hq-muted); }
+  .nm-brief-pill { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--hq-info-fg); background: var(--accent-glow); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 4px; padding: 0 5px; }
+  .nm-body { font-size: 12.5px; color: var(--hq-text-secondary); margin: 3px 0; }
+  .nm-why { font-size: 11.5px; margin-top: 3px; }
+  .nm-sig-row { margin-top: 5px; }
+  .nm-pill-muted { font-size: 10.5px; color: var(--hq-muted); background: var(--hq-card-alt); border: 1px solid var(--hq-border); border-radius: 999px; padding: 1px 6px; }
+  .nm-ev-upd-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+  .nm-inline-details { font-size: 11px; color: var(--hq-muted); }
+  .nm-inline-details summary { cursor: pointer; user-select: none; }
+  .nm-rel-row { font-size: 11px; margin-top: 3px; padding-left: 8px; }
+  .nm-ws-changes { margin: 4px 0 2px 16px; padding: 0; font-size: 12px; color: var(--hq-text-secondary); }
+  .nm-ws-changes li { margin: 2px 0; }
+  .nm-preview-scroll .preview-quote { max-height: 160px; overflow-y: auto; }
+  .nm-cmd-block { margin: 6px 0; font-size: 11.5px; }
+  .nm-risk-row { margin: 5px 0; }
+  .nm-divider { display: flex; align-items: center; gap: 8px; margin: 9px 0 6px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--hq-muted); }
+  .nm-divider::before, .nm-divider::after { content: ""; flex: 1; border-top: 1px dashed var(--hq-border); }
+  .nm-divider-warn { color: var(--hq-warn-fg); }
+  .nm-divider-warn::before, .nm-divider-warn::after { border-top-color: rgba(245, 158, 11, 0.45); }
+  .nm-donor { font-size: 12px; color: var(--hq-text-secondary); }
+  .nm-donor-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 2px; }
+  .nm-donor-title { font-weight: 600; color: var(--hq-text); font-size: 12px; }
+  .nm-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 9px; padding-top: 7px; border-top: 1px solid rgba(148, 163, 184, 0.12); }
+  .nm-actions-compact { margin-top: 6px; padding-top: 5px; }
+  .nm-actions-left, .nm-actions-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .nm-split { display: inline-flex; align-items: center; }
+  .nm-split .nm-caret { padding-left: 5px; padding-right: 6px; margin-left: -2px; }
+  .nm-menu-list { display: flex; flex-direction: column; gap: 2px; }
+  .nm-menu-item { background: transparent; border: none; color: var(--hq-text); font-size: 12px; font-weight: 500; text-align: left; padding: 6px 8px; border-radius: 5px; cursor: pointer; width: 100%; justify-content: flex-start; }
+  .nm-menu-item:hover { background: var(--hq-card-hover); }
+  .nm-drawer { border: 1px solid var(--hq-border); border-radius: 8px; background: var(--hq-card-alt); padding: 7px 11px; margin: 8px 0; font-size: 12px; }
+  .nm-drawer-warn { border-color: rgba(245, 158, 11, 0.4); }
+  .nm-drawer > summary { cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--hq-text-secondary); font-weight: 500; }
+  .nm-drawer-hint { font-size: 11px; }
+  .nm-drawer-body { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .nm-summary-btn { min-height: 24px; padding: 2px 8px; font-size: 11px; }
+  .nm-subrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 7px 9px; border-radius: 6px; background: var(--hq-card); border: 1px solid var(--hq-border); border-left-width: 3px; }
+  .nm-subrow-main { min-width: 0; flex: 1; }
+  .nm-subrow-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+  .nm-meta-line { font-size: 11px; margin-top: 2px; }
+  .nm-more { margin: 6px 0 10px; }
+  .nm-more > summary { cursor: pointer; font-size: 12px; color: var(--hq-accent); font-weight: 500; padding: 4px 0; }
+  .nm-more-cards { margin-top: 6px; }
+  .nm-later { margin-top: 14px; }
+  .nm-later-group { margin-bottom: 8px; }
+  .nm-later-heading { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--hq-muted); margin: 6px 0 5px; }
+  .nm-calm { text-align: center; padding: 22px 16px; border-style: dashed; margin: 10px 0; }
+  .nm-calm-title { font-size: 14px; font-weight: 600; color: var(--hq-ok-fg); margin-bottom: 4px; }
+  .nm-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 11px; margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--hq-border); }
+  .nm-stale-pill { margin-left: auto; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--accent-glow); border: 1px solid rgba(56, 189, 248, 0.45); color: var(--hq-info-fg); cursor: pointer; }
+  .nm-highlight { outline: 2px solid var(--hq-accent); outline-offset: 2px; }
+  @media (pointer: coarse) { .btn-sm, .nm-brief-toggle, .nm-menu-item { min-height: 36px; } }
 </style>
 {{if not .StaticMode}}<script>
 // Sync host light/dark themeType (for color-scheme and semantic badge contrast) and cache
@@ -441,16 +534,20 @@
   </div>
   {{end}}
 </div>
+<div id="undo-tray-container" aria-live="polite"></div>
 
 {{$defTab := defaultTab .}}
 {{$actCnt := actionCount .}}
+{{$nmC := .NeedsMeView.Counts}}
+{{$actTone := $nmC.Tone}}{{if not $actTone}}{{if gt $actCnt 0}}{{$actTone = "warn"}}{{else}}{{$actTone = "ok"}}{{end}}{{end}}
+{{$actSub := $nmC.Subtitle}}{{if not $actSub}}{{if gt $actCnt 0}}{{$actSub = "Waiting on you"}}{{else}}{{$actSub = "All clear"}}{{end}}{{end}}
 {{$ceil := effectiveCeiling .Observability.Budget}}
 
 <div class="top-kpi-strip" id="global-kpi-strip">
-  <div class="kpi-tile {{if gt $actCnt 0}}tone-warn{{else}}tone-ok{{end}}" id="gkpi-actions-tile">
+  <div class="kpi-tile tone-{{$actTone}}" id="gkpi-actions-tile" title="{{$nmC.SummaryBar}}" aria-label="Action Required: {{$actCnt}}. {{$actSub}}">
     <div class="kpi-label">Action Required</div>
     <div class="kpi-val" id="gkpi-actions">{{$actCnt}}</div>
-    <div class="kpi-sub" id="gkpi-actions-sub">{{len .Pending}} pending · {{len .Ideas}} ideas</div>
+    <div class="kpi-sub" id="gkpi-actions-sub">{{$actSub}}</div>
   </div>
   <div class="kpi-tile">
     <div class="kpi-label">Active Work</div>
@@ -471,7 +568,7 @@
 
 <nav class="tab-nav" role="tablist" aria-label="Console Sections" data-default-tab="{{$defTab}}">
   <button type="button" class="tab-btn {{if eq $defTab "needs_me"}}active{{end}}" role="tab" data-tab="needs_me">
-    Needs Me <span class="tab-count {{if gt $actCnt 0}}warn{{end}}" id="tab-badge-needs">{{$actCnt}}</span>
+    Needs Me <span class="tab-count{{if eq $actTone "danger"}} danger{{else if eq $actTone "warn"}} warn{{end}}" id="tab-badge-needs">{{$actCnt}}</span>
   </button>
   <button type="button" class="tab-btn {{if eq $defTab "work"}}active{{end}}" role="tab" data-tab="work">
     Work <span class="tab-count" id="tab-badge-work">{{len .Tasks}}</span>
@@ -489,162 +586,7 @@
 
 <!-- ==================== TAB 1: NEEDS ME ==================== -->
 <section class="tab-panel {{if eq $defTab "needs_me"}}active{{end}}" id="panel-needs_me">
-  <div id="prepared-feed-section">
-  {{if .ProactiveV3.PreparedItems}}
-    <h2>
-      <span>Prepared for You (<span id="prepared-count">{{len .ProactiveV3.PreparedItems}}</span>)</span>
-      <span class="muted h2-sub">Ready-to-Act Briefings · Isolated Preview</span>
-    </h2>
-    <div id="prepared-feed-list">
-      {{range $idx, $it := .ProactiveV3.PreparedItems}}
-      <div class="card prepared-card" id="prepared-{{$it.ID}}" data-rev="{{$it.Revision}}"{{if ge $idx 3}} style="display:none"{{end}}>
-        <div class="meta-row">
-          <strong style="font-size:13px">{{$it.Title}}</strong>
-          <div style="display:flex;gap:4px;align-items:center">
-            {{if $it.DeadlineAt}}<time class="deadline-chip" datetime="{{$it.DeadlineAt}}">Due {{$it.DeadlineAt}}</time>{{end}}
-            <span class="badge {{if $it.Tainted}}badge-warn{{else}}badge-info{{end}}">{{if $it.Tainted}}external{{else}}local{{end}}</span>
-          </div>
-        </div>
-        <div class="muted hq-md" data-hq-md="block"{{if $it.Tainted}} data-hq-tainted="1"{{end}} style="margin:4px 0;color:var(--hq-text-secondary)">{{if $it.InShort}}{{$it.InShort}}{{else if $it.PrepSummary}}{{$it.PrepSummary}}{{else}}{{$it.Summary}}{{end}}</div>
-        {{if $it.WhyNow}}<div class="muted" style="font-size:11px">Why now: <span class="hq-md" data-hq-md="inline"{{if $it.Tainted}} data-hq-tainted="1"{{end}}>{{$it.WhyNow}}</span></div>{{end}}
-        {{if $it.Updates}}<div class="muted" style="font-size:11px;margin-top:4px">Updates ({{len $it.Updates}})</div>{{end}}
-      </div>
-      {{end}}
-    </div>
-  {{end}}
-  </div>
-
-  <h2>
-    <span>Pending Approvals (<span id="pending-count">{{len .Pending}}</span>)</span>
-    <span class="muted h2-sub">1-Tap Cryptographic SHA-256 Authorization</span>
-  </h2>
-  <div id="pending-list">
-  {{if .Pending}}
-    {{range .Pending}}
-    <div class="card pending-hero" id="proposal-{{.ID}}">
-      <div class="meta-row">
-        <div><strong style="font-size:13px">{{.Summary}}</strong></div>
-        <span class="badge badge-warn">{{.ActionType}}</span>
-      </div>
-      <div class="muted" style="margin:4px 0">
-        ID: <code>{{.ID}}</code> · SHA-256: <code title="{{.SHA256}}">{{shortSHA .SHA256}}</code>{{if .ExpiresAt}} · Expires: <code>{{.ExpiresAt}}</code>{{end}}
-      </div>
-      {{if .RiskFlags}}
-      <div style="margin:6px 0">
-        <span class="badge badge-danger">⚠️ Contextual PII Warning: {{range $i, $f := .RiskFlags}}{{if $i}}, {{end}}{{$f}}{{end}}</span>
-      </div>
-      {{end}}
-      {{if draftPayload .}}
-      <div class="preview-box">
-        <div class="preview-title">💬 Message Preview</div>
-        <blockquote class="preview-quote">{{draftPayload .}}</blockquote>
-      </div>
-      {{end}}
-      <pre class="code-block">{{displayCmd .}}</pre>
-      <div class="actions">
-        <button type="button" class="btn btn-approve" data-hq-action="approve" data-id="{{.ID}}" data-sha="{{.SHA256}}">
-          ✓ Approve ({{shortSHA .SHA256}})
-        </button>
-        <button type="button" class="btn btn-reject" data-hq-action="reject" data-id="{{.ID}}">
-          ✕ Reject
-        </button>
-      </div>
-    </div>
-    {{end}}
-  {{else}}
-    <div class="card muted" id="no-pending">No pending outbound actions requiring authorization.</div>
-  {{end}}
-  </div>
-
-  <div id="expired-proposals-section">
-  {{if .ProactiveV3.ExpiredProposals}}
-    <h2>Timed-Out Approvals Unsent ({{len .ProactiveV3.ExpiredProposals}})</h2>
-    <div id="expired-proposals-list">
-      {{range .ProactiveV3.ExpiredProposals}}
-      <div class="card">
-        <div class="meta-row">
-          <strong>⏰ {{.Proposal.Summary}}</strong>
-          <span class="badge badge-warn">expired</span>
-        </div>
-        <div class="muted" style="margin:4px 0">ID: <code>{{.Proposal.ID}}</code> · Expired: <code>{{.Timestamp}}</code></div>
-        <div class="actions">
-          <button type="button" class="btn btn-approve btn-sm" data-hq-action="restage-proposal" data-id="{{.Proposal.ID}}">↻ Re-open 24h Card</button>
-          <button type="button" class="btn btn-reject btn-sm" data-hq-action="dismiss-expired" data-id="{{.Proposal.ID}}">✕ Dismiss</button>
-        </div>
-      </div>
-      {{end}}
-    </div>
-  {{end}}
-  </div>
-
-  <div id="decision-cards-section">
-  {{if .ProactiveV3.DecisionCards}}
-    <h2>Quick Decisions ({{len .ProactiveV3.DecisionCards}})</h2>
-    <div id="decision-cards-list">
-      {{range .ProactiveV3.DecisionCards}}
-      {{$itemID := .ID}}
-      <div class="card" id="decision-{{.ID}}">
-        <div class="meta-row">
-          <strong>⚡ {{.Title}}</strong>
-          <span class="badge badge-info">{{.SourceSkill}}</span>
-        </div>
-        {{if .Summary}}<div class="muted hq-md" data-hq-md="block"{{if .Tainted}} data-hq-tainted="1"{{end}} style="margin:4px 0;color:var(--hq-text-secondary)">{{.Summary}}</div>{{end}}
-        <div class="actions">
-          {{range .Decisions}}
-          <button type="button" class="btn {{if .Recommended}}btn-approve{{else}}btn-secondary{{end}} btn-sm" data-hq-action="outbox-act" data-id="{{$itemID}}" data-opt="{{.ID}}">{{.Label}}</button>
-          {{end}}
-        </div>
-      </div>
-      {{end}}
-    </div>
-  {{end}}
-  </div>
-
-  <div id="goals-waits-section">
-  {{if or .Goals .OverdueWaits}}
-    <h2>Active Goals ({{len .Goals}}) &amp; Counterparty SLAs ({{len .OverdueWaits}})</h2>
-    {{range .OverdueWaits}}
-    <div class="card" style="border-color:rgba(245,158,11,0.45)">
-      <div class="meta-row">
-        <strong>⏳ Overdue SLA: {{.Waiting.Counterparty}} (<code>{{.GoalSlug}}</code>)</strong>
-        <span class="badge badge-warn">due {{.Waiting.FollowUpAfter}}</span>
-      </div>
-      <div class="muted" style="margin-top:4px"><span class="hq-md" data-hq-md="inline">{{.Waiting.Summary}}</span> · via <code>{{.Waiting.Channel}}</code></div>
-    </div>
-    {{end}}
-    {{range .Goals}}
-    <div class="card">
-      <div class="meta-row">
-        <strong>🎯 {{.Title}}</strong>
-        <span class="badge badge-info">{{.Scope}}</span>
-      </div>
-      <div class="muted" style="margin-top:4px">Slug: <code>{{.Slug}}</code>{{if .TargetDate}} · Target: <code>{{.TargetDate}}</code>{{end}}</div>
-    </div>
-    {{end}}
-  {{end}}
-  </div>
-
-  <h2><span>Proactive Ideas Feed (<span id="ideas-count">{{len .Ideas}}</span>)</span></h2>
-  <div id="ideas-list">
-  {{if .Ideas}}
-    {{range .Ideas}}
-    <div class="card" id="idea-{{.ID}}">
-      <div class="meta-row">
-        <strong>💡 {{.Title}}</strong>
-        <span class="badge badge-info">{{if .SourceSkill}}{{.SourceSkill}}{{else}}idea{{end}}</span>
-      </div>
-      {{if .Summary}}<div class="muted hq-md" data-hq-md="block"{{if .Tainted}} data-hq-tainted="1"{{end}} style="margin:4px 0;color:var(--hq-text-secondary)">{{.Summary}}</div>{{end}}
-      <div class="actions">
-        <button type="button" class="btn btn-approve btn-sm" data-hq-action="idea-action" data-id="{{.ID}}" data-idea-op="promote">Promote</button>
-        <button type="button" class="btn btn-secondary btn-sm" data-hq-action="idea-action" data-id="{{.ID}}" data-idea-op="snooze">Snooze 24h</button>
-        <button type="button" class="btn btn-reject btn-sm" data-hq-action="idea-action" data-id="{{.ID}}" data-idea-op="dismiss">Dismiss</button>
-      </div>
-    </div>
-    {{end}}
-  {{else}}
-    <div class="card muted">No pending proactive ideas in outbox.</div>
-  {{end}}
-  </div>
+  <div id="needs-me-root" data-hash="{{if .StaticMode}}{{.StaticNeedsMeHash}}{{else}}{{.NeedsMeHash}}{{end}}">{{template "needs_me" .}}</div>
 </section>
 
 <!-- ==================== TAB 2: WORK ==================== -->
@@ -680,6 +622,23 @@
   {{end}}
   </div>
 
+  <div id="work-goals-section">
+  {{if .Goals}}
+    <h2><span>Active Goals (<span id="work-goals-count">{{len .Goals}}</span>)</span></h2>
+    <div id="work-goals-list">
+      {{range .Goals}}
+      <div class="card" data-goal-slug="{{.Slug}}">
+        <div class="meta-row">
+          <strong>🎯 {{.Title}}</strong>
+          <span class="badge badge-info">{{.Scope}}</span>
+        </div>
+        <div class="muted" style="margin-top:4px">Slug: <code>{{.Slug}}</code>{{if .TargetDate}} · Target: <code>{{.TargetDate}}</code>{{end}}</div>
+      </div>
+      {{end}}
+    </div>
+  {{end}}
+  </div>
+
   <h2>
     <span id="workspaces-heading">Active Workspaces ({{len .Workspaces}})</span>
     <span class="muted h2-sub">Git Worktrees &amp; Provider Workspaces · Read-Only</span>
@@ -687,7 +646,7 @@
   <div id="workspaces-list">
   {{if .Workspaces}}
     {{range .Workspaces}}
-    <div class="card">
+    <div class="card" data-ws-key="{{.Key}}">
       <div class="meta-row">
         <strong>{{if eq .Provider "core/git-worktree"}}🌿{{else}}🧩{{end}} <code style="color:var(--hq-accent)">{{.DisplayName}}</code> <span class="muted">{{.Provider}}</span></strong>
         <span class="badge {{if eq .State "clean"}}badge-pass{{else if eq .State "dirty"}}badge-warn{{else}}badge-danger{{end}}">{{.State}}</span>
@@ -1269,6 +1228,35 @@
   {{end}}
   {{end}}
 
+  <div id="ops-mutes-section">
+    <h2><span>Muted &amp; Snoozed Nudges (<span id="ops-mutes-count">{{len .NeedsMeView.ActiveMutes}}</span>)</span><span class="muted h2-sub">Deterministic TTL Rules · pulse/mutes.json</span></h2>
+    <div id="ops-mutes-body">
+      {{if .NeedsMeView.ActiveMutes}}
+      {{$opsStatic := .StaticMode}}
+      <div class="tok-table-wrap"><table class="tok-table"><thead><tr><th>Target</th><th>Kind</th><th>Until</th><th class="num">Hits</th><th></th></tr></thead><tbody>
+        {{range .NeedsMeView.ActiveMutes}}
+        <tr>
+          <td><strong>{{.Label}}</strong><div class="muted" style="font-size:10.5px"><code>{{.Key}}</code></div></td>
+          <td><span class="badge badge-info">{{.Kind}}</span></td>
+          <td><code>{{.Until}}</code></td>
+          <td class="num">{{.HitCount}}</td>
+          <td>{{if not $opsStatic}}<button type="button" class="btn btn-secondary btn-sm" data-hq-action="pulse-unmute" data-key="{{.Key}}">Unmute</button>{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody></table></div>
+      {{else}}
+      <div class="card muted">No active muted or snoozed nudges.</div>
+      {{end}}
+    </div>
+  </div>
+
+  <div id="ops-sweep-section">
+    <h2><span>Outbox Housekeeping</span><span class="muted h2-sub">Read-Only Dry-Run &amp; Ledger</span></h2>
+    <div class="card muted" id="ops-sweep-body">
+      Would auto-close: <strong id="ops-sweep-count">{{.NeedsMeView.WouldAutoClose}}</strong> · Ledger rows: <strong id="ops-ledger-count">{{.NeedsMeView.Counts.Ledger}}</strong> · Run <code>hq outbox sweep --dry-run</code> or <code>hq outbox list --disposition=ledger</code>.
+    </div>
+  </div>
+
   <h2>System Health (Doctor)</h2>
   <div id="health-grid">
   {{range .Health}}
@@ -1291,28 +1279,64 @@ let latestState = null;
 let activeTokenWindow = 'today';
 let memSearchQuery = '';
 let memScopeFilter = 'all';
-let showAllPrepared = false;
-const expandedPreparedBriefs = new Set();
-const expandedPreparedUpdates = new Set();
 const preparedBriefCache = new Map();
+const pendingCardUpdates = new Map();
+let lastNeedsMeHash = ((document.getElementById('needs-me-root') || {}).dataset || {}).hash || '';
 let activeInlinePopover = null;
+let activePopoverCard = null;
+
+function isCardPinned(card) {
+  if (!card || !card.querySelector) return false;
+  if (card.querySelector('.brief-frame') || card.querySelector('.hq-popover')) return true;
+  const active = document.activeElement;
+  if (active && card.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) return true;
+  try {
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed && sel.toString().trim() !== '' && sel.anchorNode && card.contains(sel.anchorNode)) return true;
+  } catch (e) {}
+  return false;
+}
+
+function flushPendingCard(cardId) {
+  if (!cardId || !pendingCardUpdates.has(cardId)) return;
+  const cur = document.querySelector('#needs-me-root [data-card-id="' + CSS.escape(cardId) + '"]');
+  if (cur && isCardPinned(cur)) return;
+  const replacement = pendingCardUpdates.get(cardId);
+  pendingCardUpdates.delete(cardId);
+  if (!cur) return;
+  if (replacement === null) {
+    cur.remove();
+    return;
+  }
+  const clone = replacement.cloneNode(true);
+  cur.replaceWith(clone);
+  hydrateRichText(clone);
+  hydrateRelativeTimes(clone);
+}
 
 function closeInlinePopover() {
+  const prevCard = activePopoverCard;
   if (activeInlinePopover && activeInlinePopover.parentElement) {
     activeInlinePopover.remove();
   }
   activeInlinePopover = null;
+  activePopoverCard = null;
+  if (prevCard && prevCard.dataset && prevCard.dataset.cardId) {
+    flushPendingCard(prevCard.dataset.cardId);
+  }
 }
 
 function mountInlinePopover(anchorBtn, buildFn) {
   closeInlinePopover();
-  const host = (anchorBtn && anchorBtn.closest && anchorBtn.closest('.card')) || (anchorBtn && anchorBtn.parentElement) || document.body;
+  const card = anchorBtn && anchorBtn.closest ? anchorBtn.closest('[data-card-id], .card') : null;
+  const host = card || (anchorBtn && anchorBtn.parentElement) || document.body;
   const pop = document.createElement('div');
   pop.className = 'hq-popover';
   pop.setAttribute('role', 'dialog');
   buildFn(pop);
   host.appendChild(pop);
   activeInlinePopover = pop;
+  activePopoverCard = card;
   const focusable = pop.querySelector('input, select, button');
   if (focusable) focusable.focus();
   return pop;
@@ -1353,23 +1377,49 @@ function hqInlinePrompt(anchorBtn, message, defaultValue, submitLabel, onSubmit)
   });
 }
 
-function showUndoToast(message, onUndo) {
-  const container = document.getElementById('flash-container');
+function showUndoToast(message, onUndo, opts) {
+  opts = opts || {};
+  const container = document.getElementById('undo-tray-container');
   if (!container) return;
+  while (container.children.length >= 5) {
+    if (container.firstElementChild._cleanup) container.firstElementChild._cleanup();
+    container.firstElementChild.remove();
+  }
+  const label = opts.label || 'Undo';
+  let remaining = Number(opts.durationMs) > 0 ? Number(opts.durationMs) : 5000;
   const toast = document.createElement('div');
   toast.className = 'undo-toast';
+  toast.tabIndex = -1;
   toast.innerHTML = '<span>' + escapeHTML(message) + '</span>' +
-    '<div style="display:flex;gap:6px"><button type="button" class="btn btn-secondary btn-sm" data-undo-btn="1">Undo</button>' +
-    '<button type="button" class="btn" style="background:none;color:inherit;padding:0 4px" data-undo-close="1">✕</button></div>';
-  container.innerHTML = '';
-  container.appendChild(toast);
-  const timer = setTimeout(() => { if (toast.parentElement) toast.remove(); }, 5000);
-  toast.querySelector('[data-undo-close]').addEventListener('click', () => { clearTimeout(timer); toast.remove(); });
+    '<div style="display:flex;gap:6px;align-items:center">' +
+    '<button type="button" class="btn btn-secondary btn-sm" data-undo-btn="1">' + escapeHTML(label) + '</button>' +
+    '<button type="button" class="btn" style="background:none;color:inherit;padding:0 4px" data-undo-close="1" aria-label="Dismiss">✕</button></div>';
+  let timer = null;
+  let startedAt = Date.now();
+  const stop = () => { if (timer) { clearTimeout(timer); timer = null; } };
+  const start = () => {
+    stop();
+    startedAt = Date.now();
+    timer = setTimeout(() => { if (toast.parentElement) toast.remove(); }, Math.max(500, remaining));
+  };
+  const pause = () => {
+    if (!timer) return;
+    remaining -= (Date.now() - startedAt);
+    stop();
+  };
+  toast._cleanup = stop;
+  toast.addEventListener('mouseenter', pause);
+  toast.addEventListener('mouseleave', start);
+  toast.addEventListener('focusin', pause);
+  toast.addEventListener('focusout', start);
+  toast.querySelector('[data-undo-close]').addEventListener('click', () => { stop(); toast.remove(); });
   toast.querySelector('[data-undo-btn]').addEventListener('click', async () => {
-    clearTimeout(timer);
+    stop();
     toast.remove();
     await onUndo();
   });
+  container.appendChild(toast);
+  start();
 }
 
 function hqFetch(url, options) {
@@ -1820,9 +1870,6 @@ function activateTab(tabId, persist) {
     btn.addEventListener('click', () => {
       activeTokenWindow = btn.getAttribute('data-win') || 'today';
       document.querySelectorAll('.win-btn').forEach(x => x.classList.toggle('active', x === btn));
-      if (latestState && latestState.proactiveV3) {
-        renderPreparedFeed(latestState.proactiveV3.preparedItems || []);
-      }
       if (latestState && latestState.observability) {
         renderTokensTab(latestState.observability);
       }
@@ -1878,11 +1925,15 @@ async function hqPost(url, payload, fallbackMsg, extractMsg) {
 const IS_STATIC = document.body && document.body.getAttribute('data-static-mode') === '1';
 
 function buildStaticActionCommand(btn, act, id) {
+  const pre = btn.getAttribute('data-static-cli') || '';
+  if (pre) return pre;
   const slug = btn.getAttribute('data-slug') || '';
   if (act === 'approve' && id) {
     return 'hq approve ' + id + ' --sha256=' + (btn.getAttribute('data-sha') || '');
   }
-  if (act === 'reject' && id) return 'hq reject ' + id + ' --dismiss';
+  if (act === 'reject' && id) {
+    return 'hq reject ' + id + ' --dismiss' + (btn.getAttribute('data-rsi') === '1' ? ' --tombstone' : '');
+  }
   if (act === 'complete-task' && slug) return 'hq complete ' + slug;
   if (act === 'archive-task' && slug) return 'hq archive ' + slug;
   if (act === 'idea-action' && id) return 'hq ideas ' + (btn.getAttribute('data-idea-op') || 'promote') + ' ' + id;
@@ -1890,7 +1941,7 @@ function buildStaticActionCommand(btn, act, id) {
   if (act === 'trigger-action' && id) return 'hq triggers ' + (btn.getAttribute('data-trigger-op') || 'status') + ' ' + id;
   if (act === 'outbox-act' && id) return 'hq outbox act ' + id + ' --option=' + (btn.getAttribute('data-opt') || '');
   if (act === 'restage-proposal' && id) return 'hq approvals restage ' + id;
-  if (act === 'dismiss-expired' && id) return 'hq approvals dismiss-expired ' + id;
+  if (act === 'dismiss-expired' && id) return 'hq approvals dismiss ' + id;
   if (act === 'space-refresh' && slug) return 'hq space refresh ' + slug;
   if (act === 'space-export' && slug) return 'hq space export-artifact ' + slug;
   if (act === 'memory-prune-fact' && id) return 'hq memory prune-fact ' + id;
@@ -1930,14 +1981,75 @@ function fallbackCopyText(text, onDone) {
   }
 }
 
-async function togglePreparedBrief(id, rev) {
-  if (expandedPreparedBriefs.has(id)) {
-    expandedPreparedBriefs.delete(id);
-    if (latestState && latestState.proactiveV3) renderPreparedFeed(latestState.proactiveV3.preparedItems || []);
+function fmtRelativeTime(iso, mode) {
+  const t = Date.parse(iso);
+  if (!iso || isNaN(t)) return '';
+  const diffSec = Math.round((t - Date.now()) / 1000);
+  const abs = Math.abs(diffSec);
+  const unit = (abs < 90) ? 'just now'
+    : (abs < 3600) ? (Math.round(abs / 60) + 'm')
+    : (abs < 86400) ? (Math.round(abs / 3600) + 'h')
+    : (Math.round(abs / 86400) + 'd');
+  if (unit === 'just now') return mode === 'due' ? 'now' : 'just now';
+  if (diffSec < 0) return unit + ' ago';
+  return 'in ' + unit;
+}
+
+function hydrateRelativeTimes(root) {
+  const scope = root && root.querySelectorAll ? root : document;
+  scope.querySelectorAll('time.nm-time[datetime]').forEach(el => {
+    const iso = el.getAttribute('datetime') || '';
+    const mode = el.getAttribute('data-time-mode') || 'age';
+    const rel = fmtRelativeTime(iso, mode);
+    if (rel) {
+      if (!el.getAttribute('title')) el.setAttribute('title', iso);
+      el.textContent = rel;
+    }
+  });
+}
+
+function toLocalDateTimeInput(d) {
+  const pad = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+function presetTomorrow9() {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  d.setHours(9, 0, 0, 0);
+  return d;
+}
+
+function presetNextMonday9() {
+  const d = new Date();
+  const day = d.getDay();
+  const add = day === 0 ? 1 : (8 - day);
+  d.setDate(d.getDate() + add);
+  d.setHours(9, 0, 0, 0);
+  return d;
+}
+
+function getNeedsMeMeta(id) {
+  const byId = latestState && latestState.needsMe && latestState.needsMe.metaById;
+  return (byId && byId[id]) ? byId[id] : {};
+}
+
+async function togglePreparedBrief(btn, id, rev) {
+  const card = btn && btn.closest ? btn.closest('[data-card-id], .card') : null;
+  const host = (card && card.querySelector('.nm-brief-host[data-brief-host="' + CSS.escape(id) + '"]')) || document.querySelector('.nm-brief-host[data-brief-host="' + CSS.escape(id) + '"]');
+  if (!host) return;
+  const existing = host.querySelector('.brief-frame');
+  const chev = btn && btn.querySelector ? btn.querySelector('.nm-chev') : null;
+  if (existing) {
+    existing.remove();
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    if (chev) chev.textContent = '▸';
+    if (card && card.dataset && card.dataset.cardId) flushPendingCard(card.dataset.cardId);
     return;
   }
-  expandedPreparedBriefs.add(id);
-  const key = id + ':' + (rev || 1);
+  if (btn) btn.setAttribute('aria-expanded', 'true');
+  if (chev) chev.textContent = '▾';
+  const key = id + ':' + (rev || '1');
   if (!preparedBriefCache.has(key)) {
     try {
       const res = await hqFetch('/api/briefs/' + encodeURIComponent(id), { headers: { 'Accept': 'text/html' } });
@@ -1950,41 +2062,57 @@ async function togglePreparedBrief(id, rev) {
       preparedBriefCache.set(key, '<p style="font-family:sans-serif;font-size:12px">Brief fetch failed.</p>');
     }
   }
-  if (latestState && latestState.proactiveV3) renderPreparedFeed(latestState.proactiveV3.preparedItems || []);
+  const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', '');
+  frame.className = 'brief-frame';
+  frame.title = 'Prepared Brief ' + id;
+  frame.srcdoc = preparedBriefCache.get(key) || '';
+  host.innerHTML = '';
+  host.appendChild(frame);
 }
 
 function openPreparedSnoozePopover(anchorBtn, id) {
-  const defaultFallback = new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 16);
+  const meta = getNeedsMeMeta(id);
+  const defaultFallback = toLocalDateTimeInput(presetTomorrow9());
+  const opts = ['<option value="">-- Condition --</option>'];
+  if (meta.threadKey) opts.push('<option value="thread_reply">When they reply</option>');
+  if (meta.entityKey) {
+    opts.push('<option value="ci_status_change">When CI changes</option>');
+    opts.push('<option value="review_activity">When there is review activity</option>');
+  }
+  opts.push('<option value="workspace_change">When the workspace changes</option>');
+  opts.push('<option value="goal_due">When the goal is due</option>');
+  opts.push('<option value="time">At a specific time</option>');
   mountInlinePopover(anchorBtn, (pop) => {
-    pop.innerHTML = '<div><strong>Snooze prepared item</strong></div>' +
+    pop.innerHTML = '<div><strong>Snooze item</strong></div>' +
       '<div class="pop-actions" style="justify-content:flex-start;margin-top:6px">' +
-      '<button type="button" class="btn btn-secondary btn-sm" data-sn-dur="1h">1h</button>' +
-      '<button type="button" class="btn btn-secondary btn-sm" data-sn-dur="4h">4h</button>' +
-      '<button type="button" class="btn btn-secondary btn-sm" data-sn-dur="24h">24h</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-sn-preset="1h">1h</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-sn-preset="4h">4h</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-sn-preset="tom9">Tomorrow 9:00</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-sn-preset="mon9">Next Mon 9:00</button>' +
       '</div>' +
-      '<div class="muted" style="margin-top:8px;font-size:11px">Or wake on condition (mandatory fallback TTL):</div>' +
+      '<div class="muted" style="margin-top:8px;font-size:11px">Or wake on condition (local fallback time):</div>' +
       '<div class="hq-popover-row">' +
-      '<select data-sn-kind="1">' +
-      '<option value="">-- Condition --</option>' +
-      '<option value="thread_reply">thread_reply</option>' +
-      '<option value="ci_status_change">ci_status_change</option>' +
-      '<option value="review_activity">review_activity</option>' +
-      '<option value="workspace_change">workspace_change</option>' +
-      '<option value="goal_due">goal_due</option>' +
-      '<option value="time">time</option>' +
-      '</select>' +
+      '<select data-sn-kind="1">' + opts.join('') + '</select>' +
       '<input type="text" data-sn-target="1" placeholder="Target value (optional)">' +
       '</div>' +
       '<input type="datetime-local" data-sn-fb="1" value="' + escapeHTML(defaultFallback) + '">' +
       '<div class="pop-actions">' +
       '<button type="button" class="btn btn-secondary btn-sm" data-pop-cancel="1">Cancel</button>' +
-      '<button type="button" class="btn btn-approve btn-sm" data-sn-save="1">Set Wake</button>' +
+      '<button type="button" class="btn btn-approve btn-sm" data-sn-save="1">Set wake</button>' +
       '</div>';
     pop.querySelector('[data-pop-cancel]').addEventListener('click', closeInlinePopover);
-    pop.querySelectorAll('[data-sn-dur]').forEach(b => b.addEventListener('click', () => {
-      const dur = b.getAttribute('data-sn-dur');
+    pop.querySelectorAll('[data-sn-preset]').forEach(b => b.addEventListener('click', () => {
+      const p = b.getAttribute('data-sn-preset');
+      let dur = p;
+      if (p === 'tom9') dur = presetTomorrow9().toISOString();
+      if (p === 'mon9') dur = presetNextMonday9().toISOString();
       closeInlinePopover();
-      hqPost('/api/prepared/snooze', { id: id, duration: dur }, 'Snoozed ' + id);
+      hqPost('/api/prepared/snooze', { id: id, duration: dur }, 'Snoozed ' + id).then(r => {
+        if (r && r.data && r.data.ok) {
+          showUndoToast('Snoozed item', () => hqPost('/api/outbox/wake', { id: id }, 'Woke item'), { durationMs: 5000, label: 'Wake now' });
+        }
+      });
     }));
     pop.querySelector('[data-sn-save]').addEventListener('click', () => {
       const kind = (pop.querySelector('[data-sn-kind]') || {}).value || '';
@@ -1995,102 +2123,284 @@ function openPreparedSnoozePopover(anchorBtn, id) {
         return;
       }
       const fbISO = new Date(fbRaw).toISOString();
-      const item = ((latestState && latestState.proactiveV3 && latestState.proactiveV3.preparedItems) || []).find(x => x.id === id) || {};
       closeInlinePopover();
       hqPost('/api/prepared/snooze', {
         id: id,
         wakePredicate: {
           kind: kind,
-          connector: item.connector || '',
-          account: item.account || '',
-          threadKey: item.threadKey || '',
-          entityKey: item.entityKey || '',
+          connector: meta.connector || '',
+          account: meta.account || '',
+          threadKey: meta.threadKey || '',
+          entityKey: meta.entityKey || '',
           targetValue: targetVal,
           fallbackAt: fbISO
         }
-      }, 'Snoozed until ' + kind);
+      }, 'Snoozed item');
     });
   });
 }
 
-function renderPreparedFeed(items) {
-  const sec = document.getElementById('prepared-feed-section');
-  if (!sec) return;
-  items = Array.isArray(items) ? items.slice(0, 10) : [];
-  if (items.length === 0) {
-    sec.innerHTML = '';
+function submitPulseMute(payload, label) {
+  return hqPost('/api/pulse/mute', payload, 'Updated mute').then(r => {
+    if (r && r.data && r.data.ok && r.data.mute && r.data.mute.key) {
+      const key = r.data.mute.key;
+      showUndoToast(label || ('Muted ' + key), () => hqPost('/api/pulse/unmute', { key: key }, 'Unmuted'), { durationMs: 8000 });
+    }
+  });
+}
+
+function openDerivedSnoozePopover(anchorBtn, cardId) {
+  const meta = getNeedsMeMeta(cardId);
+  mountInlinePopover(anchorBtn, (pop) => {
+    pop.innerHTML = '<div><strong>Snooze ' + escapeHTML(meta.wsName || meta.title || 'item') + '</strong></div>' +
+      (meta.kind === 'workspace' ? '<div class="muted" style="font-size:11px;margin-top:2px">Wakes early if a new change needs you.</div>' : '') +
+      '<div class="pop-actions" style="justify-content:flex-start;margin-top:6px">' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-ds="1h">1h</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-ds="4h">4h</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-ds="tom9">Tomorrow 9:00</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-pop-cancel="1">Cancel</button>' +
+      '</div>';
+    pop.querySelector('[data-pop-cancel]').addEventListener('click', closeInlinePopover);
+    pop.querySelectorAll('[data-ds]').forEach(b => b.addEventListener('click', () => {
+      const v = b.getAttribute('data-ds');
+      closeInlinePopover();
+      const body = {
+        detector: meta.detector || '',
+        key: meta.muteKey || '',
+        kind: 'snooze',
+        label: meta.wsName || meta.title || cardId,
+        wakeOnSetChange: meta.kind === 'workspace',
+        mutedChangeIds: meta.mutedChangeIds || [],
+        workspaceCreatedAt: meta.wsCreatedAt || ''
+      };
+      if (v === 'tom9') body.until = presetTomorrow9().toISOString(); else body.duration = v;
+      submitPulseMute(body, 'Snoozed ' + (meta.wsName || 'nudge'));
+    }));
+  });
+}
+
+function openMuteMenu(anchorBtn, cardId) {
+  const meta = getNeedsMeMeta(cardId);
+  const isWS = meta.kind === 'workspace';
+  mountInlinePopover(anchorBtn, (pop) => {
+    let items = '<div class="nm-menu-list">';
+    if (isWS) {
+      items += '<button type="button" class="nm-menu-item" data-mk="entity" data-dur="24h">Mute this workspace (24h)</button>' +
+        '<button type="button" class="nm-menu-item" data-mk="entity" data-dur="168h">Mute this workspace (7d)</button>' +
+        '<button type="button" class="nm-menu-item" data-mk="entity" data-dur="720h">Mute this workspace (30d)</button>' +
+        '<button type="button" class="nm-menu-item" data-mk="all" data-dur="168h">Mute all workspace nudges (7d max)</button>';
+    } else {
+      items += '<button type="button" class="nm-menu-item" data-mk="item" data-dur="24h">Mute similar (24h)</button>' +
+        '<button type="button" class="nm-menu-item" data-mk="item" data-dur="168h">Mute similar (7d)</button>';
+    }
+    items += '<button type="button" class="nm-menu-item muted" data-pop-cancel="1">Cancel</button></div>';
+    pop.innerHTML = items;
+    pop.querySelector('[data-pop-cancel]').addEventListener('click', closeInlinePopover);
+    pop.querySelectorAll('[data-mk]').forEach(b => b.addEventListener('click', () => {
+      const mode = b.getAttribute('data-mk');
+      const dur = b.getAttribute('data-dur');
+      closeInlinePopover();
+      if (mode === 'item') {
+        submitPulseMute({ itemId: cardId, kind: 'mute', duration: dur, label: meta.title || cardId }, 'Muted similar nudges');
+      } else if (mode === 'all') {
+        submitPulseMute({ detector: 'D9:workspace_review_pulse', key: 'd9:ws:*', kind: 'mute', duration: dur, label: 'All workspaces' }, 'Muted all workspace nudges (7d)');
+      } else {
+        submitPulseMute({
+          detector: 'D9:workspace_review_pulse',
+          key: meta.muteKey || '',
+          kind: 'mute',
+          duration: dur,
+          label: meta.wsName || cardId,
+          workspaceCreatedAt: meta.wsCreatedAt || ''
+        }, 'Muted ' + (meta.wsName || 'workspace'));
+      }
+    }));
+  });
+}
+
+function patchCardContainer(curWrap, nextWrap, selector) {
+  const curList = curWrap.querySelector(selector);
+  const nextList = nextWrap.querySelector(selector);
+  if (!curList || !nextList) return false;
+  const curById = new Map();
+  curList.querySelectorAll(':scope > [data-card-id]').forEach(el => curById.set(el.dataset.cardId, el));
+  const nextCards = Array.from(nextList.querySelectorAll(':scope > [data-card-id]'));
+  const nextIds = new Set(nextCards.map(el => el.dataset.cardId));
+
+  // Remove cards absent from next (unless pinned).
+  for (const [cid, curEl] of curById.entries()) {
+    if (!nextIds.has(cid)) {
+      if (isCardPinned(curEl)) {
+        pendingCardUpdates.set(cid, null);
+        ensureStalePill(curEl, cid, 'Cleared — Refresh');
+      } else {
+        pendingCardUpdates.delete(cid);
+        curEl.remove();
+      }
+    }
+  }
+  // Insert/replace in order using opaque string comparison on data-card-key.
+  let anchor = null;
+  for (const nextEl of nextCards) {
+    const cid = nextEl.dataset.cardId;
+    const nextKey = String(nextEl.dataset.cardKey || '');
+    const curEl = curById.get(cid);
+    if (!curEl) {
+      const clone = nextEl.cloneNode(true);
+      if (anchor && anchor.nextSibling) curList.insertBefore(clone, anchor.nextSibling);
+      else if (anchor) curList.appendChild(clone);
+      else curList.insertBefore(clone, curList.firstChild);
+      hydrateRichText(clone);
+      hydrateRelativeTimes(clone);
+      anchor = clone;
+      continue;
+    }
+    const curKey = String(curEl.dataset.cardKey || '');
+    if (curKey === nextKey) {
+      pendingCardUpdates.delete(cid);
+      anchor = curEl;
+      continue;
+    }
+    if (isCardPinned(curEl)) {
+      pendingCardUpdates.set(cid, nextEl.cloneNode(true));
+      ensureStalePill(curEl, cid, 'Updated — Refresh');
+      anchor = curEl;
+    } else {
+      pendingCardUpdates.delete(cid);
+      const clone = nextEl.cloneNode(true);
+      curEl.replaceWith(clone);
+      hydrateRichText(clone);
+      hydrateRelativeTimes(clone);
+      anchor = clone;
+    }
+  }
+  return true;
+}
+
+function ensureStalePill(card, cardId, label) {
+  let pill = card.querySelector('.nm-stale-pill');
+  if (!pill) {
+    pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'nm-stale-pill';
+    pill.setAttribute('data-hq-action', 'apply-card-update');
+    pill.setAttribute('data-id', cardId);
+    const top = card.querySelector('.nm-card-top') || card.firstElementChild;
+    if (top) top.appendChild(pill);
+  }
+  pill.textContent = label || 'Updated — Refresh';
+}
+
+function patchNeedsMe(state) {
+  const root = document.getElementById('needs-me-root');
+  if (!root || !state || !state.needsMeHTML) return;
+  const nextHash = String(state.needsMeHash || '');
+  if (nextHash && nextHash === lastNeedsMeHash) return;
+  const tpl = document.createElement('template');
+  tpl.innerHTML = state.needsMeHTML;
+  const nextWrap = tpl.content.querySelector('#nm-wrap');
+  const curWrap = root.querySelector('#nm-wrap');
+  if (!nextWrap || !curWrap) {
+    root.innerHTML = state.needsMeHTML;
+    hydrateRichText(root);
+    hydrateRelativeTimes(root);
+    lastNeedsMeHash = nextHash;
     return;
   }
-  const visible = showAllPrepared ? items : items.slice(0, 3);
-  let html = '<h2><span>Prepared for You (<span id="prepared-count">' + items.length + '</span>)</span>' +
-    '<span class="muted h2-sub">Ready-to-Act Briefings · Isolated Preview</span></h2><div id="prepared-feed-list">';
-  for (const it of visible) {
-    const rev = it.revision && it.revision > 0 ? it.revision : 1;
-    const decisions = Array.isArray(it.decisions) ? it.decisions : [];
-    const primaryApprove = decisions.find(d => d.kind === 'approve_proposal');
-    const readyTag = primaryApprove ? '<span class="ready-chip">Ready: ' + escapeHTML(primaryApprove.label) + '</span>' : '';
-    const dlTag = it.deadlineAt ? '<time class="deadline-chip" datetime="' + escapeHTML(it.deadlineAt) + '">Due ' + escapeHTML(it.deadlineAt) + '</time>' : '';
-    const provTag = '<span class="badge ' + (it.tainted ? 'badge-warn' : 'badge-info') + '">' + (it.tainted ? 'external' : 'local') + '</span>';
-    const bodyText = it.inShort || it.prepSummary || it.summary || '';
-    const updates = Array.isArray(it.updates) ? it.updates : [];
-    let updHtml = '';
-    if (updates.length > 0) {
-      const openU = expandedPreparedUpdates.has(it.id);
-      updHtml = '<div style="margin-top:4px"><button type="button" class="btn btn-secondary btn-sm" style="font-size:10px;padding:1px 6px" data-hq-action="prepared-toggle-updates" data-id="' + escapeHTML(it.id) + '">Updates (' + updates.length + ')' + (openU ? ' ▾' : ' ▸') + '</button></div>';
-      if (openU) {
-        updHtml += '<div class="updates-box">' + updates.map(u => '<div><code>r' + escapeHTML(u.revision) + '</code> ' + escapeHTML(u.at || '') + ' — <span class="hq-md">' + renderRichHTML(u.summary || '', { block: false, tainted: Boolean(it.tainted) }) + '</span></div>').join('') + '</div>';
-      }
-    }
-    const evidence = Array.isArray(it.evidence) ? it.evidence.filter(e => e && typeof e.url === 'string' && e.url.startsWith('https://')) : [];
-    let evHtml = '';
-    if (evidence.length > 0) {
-      evHtml = '<div class="evidence-row">' + evidence.map(e => '<button type="button" class="evidence-link" data-hq-action="open-external" data-url="' + escapeHTML(e.url) + '">↗ ' + escapeHTML(e.label || e.url) + '</button>').join('') + '</div>';
-    }
-    let btns = '';
-    for (const opt of decisions) {
-      if (opt.kind === 'approve_proposal') {
-        const sha = opt.proposalSha || '';
-        const shortS = sha ? sha.slice(0, 12) : '';
-        btns += '<button type="button" class="btn btn-approve btn-sm" data-hq-action="prepared-approve" data-id="' + escapeHTML(it.id) + '" data-opt="' + escapeHTML(opt.id) + '" data-sha="' + escapeHTML(sha) + '" data-rev="' + rev + '" data-preview="' + escapeHTML(opt.preview || opt.label) + '">✓ ' + escapeHTML(opt.label) + (shortS ? ' (' + escapeHTML(shortS) + ')' : '') + '</button>';
-      } else {
-        btns += '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="outbox-act" data-id="' + escapeHTML(it.id) + '" data-opt="' + escapeHTML(opt.id) + '" data-rev="' + rev + '">' + escapeHTML(opt.label) + '</button>';
-      }
-    }
-    if (it.briefRelPath && !IS_STATIC) {
-      const openB = expandedPreparedBriefs.has(it.id);
-      btns += '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-brief" data-id="' + escapeHTML(it.id) + '" data-rev="' + rev + '">' + (openB ? 'Hide Brief' : 'View Brief') + '</button>';
-    }
-    if (!IS_STATIC) {
-      btns += '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-resolve" data-id="' + escapeHTML(it.id) + '">Resolve</button>';
-      btns += '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-snooze" data-id="' + escapeHTML(it.id) + '">Snooze</button>';
-      btns += '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-not-useful" data-id="' + escapeHTML(it.id) + '">Not Useful</button>';
-      btns += '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-open-thread" data-id="' + escapeHTML(it.id) + '">Open Thread</button>';
-    }
-    html += '<div class="card prepared-card" id="prepared-' + escapeHTML(it.id) + '" data-rev="' + rev + '">' +
-      '<div class="meta-row"><strong style="font-size:13px">' + escapeHTML(it.title) + '</strong><div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">' + readyTag + dlTag + provTag + '</div></div>' +
-      (bodyText ? '<div class="muted hq-md" style="margin:4px 0;color:var(--hq-text-secondary)">' + renderRichHTML(bodyText, { block: true, tainted: Boolean(it.tainted) }) + '</div>' : '') +
-      (it.whyNow ? '<div class="muted" style="font-size:11px">Why now: <span class="hq-md">' + renderRichHTML(it.whyNow, { block: false, tainted: Boolean(it.tainted) }) + '</span></div>' : '') +
-      evHtml + updHtml +
-      '<div class="actions" style="margin-top:8px">' + btns + '</div>' +
-      (expandedPreparedBriefs.has(it.id) ? '<div class="brief-slot" data-brief-id="' + escapeHTML(it.id) + '" data-brief-rev="' + rev + '"></div>' : '') +
-      '</div>';
+  // If no pinned cards exist inside root, preserve open <details> and replace cleanly;
+  // if pinned cards exist, reconcile cards in-place by data-card-id/data-card-key (M16).
+  const openDrawers = new Set();
+  const openMore = new Set();
+  root.querySelectorAll('details[data-drawer-id]').forEach(d => { if (d.open) openDrawers.add(d.dataset.drawerId); });
+  root.querySelectorAll('details[data-lane-more]').forEach(d => { if (d.open) openMore.add(d.dataset.laneMore); });
+
+  const anyPinned = Array.from(curWrap.querySelectorAll('[data-card-id]')).some(isCardPinned);
+  if (!anyPinned) {
+    pendingCardUpdates.clear();
+    nextWrap.querySelectorAll('details[data-drawer-id]').forEach(d => { if (openDrawers.has(d.dataset.drawerId)) d.open = true; });
+    nextWrap.querySelectorAll('details[data-lane-more]').forEach(d => { if (openMore.has(d.dataset.laneMore)) d.open = true; });
+    curWrap.replaceWith(nextWrap);
+    hydrateRichText(nextWrap);
+    hydrateRelativeTimes(nextWrap);
+    lastNeedsMeHash = nextHash;
+    return;
   }
-  if (items.length > 3) {
-    html += '<div style="margin-top:6px"><button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-show-toggle">' +
-      (showAllPrepared ? 'Show Fewer' : ('Show ' + (items.length - 3) + ' More')) + '</button></div>';
+  const curBar = curWrap.querySelector('#nm-summary-bar');
+  const nextBar = nextWrap.querySelector('#nm-summary-bar');
+  if (curBar && nextBar) curBar.replaceWith(nextBar.cloneNode(true));
+  setText('sign-count', String((state.needsMe && state.needsMe.counts && state.needsMe.counts.s) || 0));
+  setText('decide-count', String((state.needsMe && state.needsMe.counts && state.needsMe.counts.a) || 0));
+  if (!patchCardContainer(curWrap, nextWrap, '#nm-sign-list')) {
+    const ns = nextWrap.querySelector('#nm-lane-sign');
+    const cs = curWrap.querySelector('#nm-lane-sign');
+    if (ns && !cs) {
+      const clone = ns.cloneNode(true);
+      const bar = curWrap.querySelector('#nm-summary-bar');
+      if (bar && bar.nextSibling) curWrap.insertBefore(clone, bar.nextSibling); else curWrap.prepend(clone);
+      hydrateRichText(clone);
+      hydrateRelativeTimes(clone);
+    } else if (!ns && cs && !Array.from(cs.querySelectorAll('[data-card-id]')).some(isCardPinned)) {
+      cs.remove();
+    }
   }
-  sec.innerHTML = html + '</div>';
-  sec.querySelectorAll('.brief-slot').forEach(slot => {
-    const bid = slot.getAttribute('data-brief-id');
-    const brev = slot.getAttribute('data-brief-rev');
-    const cached = preparedBriefCache.get(bid + ':' + brev) || '';
-    const frame = document.createElement('iframe');
-    frame.setAttribute('sandbox', '');
-    frame.className = 'brief-frame';
-    frame.title = 'Prepared Brief ' + bid;
-    frame.srcdoc = cached;
-    slot.appendChild(frame);
+  if (!patchCardContainer(curWrap, nextWrap, '#nm-decide-list')) {
+    const ndl = nextWrap.querySelector('#nm-lane-decide');
+    const cdl = curWrap.querySelector('#nm-lane-decide');
+    if (ndl && !cdl) {
+      const clone = ndl.cloneNode(true);
+      const lat = curWrap.querySelector('#nm-later-drawer');
+      if (lat) curWrap.insertBefore(clone, lat); else curWrap.appendChild(clone);
+      hydrateRichText(clone);
+      hydrateRelativeTimes(clone);
+    } else if (!ndl && cdl && !Array.from(cdl.querySelectorAll('[data-card-id]')).some(isCardPinned)) {
+      cdl.remove();
+    }
+  }
+  // Patch drawers whose contents have no pinned card.
+  ['timed-out', 'stale', 'later'].forEach(did => {
+    const cd = curWrap.querySelector('details[data-drawer-id="' + did + '"]');
+    const nd = nextWrap.querySelector('details[data-drawer-id="' + did + '"]');
+    if (cd && Array.from(cd.querySelectorAll('[data-card-id]')).some(isCardPinned)) {
+      return;
+    }
+    if (cd && nd) {
+      const clone = nd.cloneNode(true);
+      if (openDrawers.has(did)) clone.open = true;
+      cd.replaceWith(clone);
+      hydrateRichText(clone);
+      hydrateRelativeTimes(clone);
+    } else if (!cd && nd) {
+      const clone = nd.cloneNode(true);
+      curWrap.appendChild(clone);
+      hydrateRichText(clone);
+      hydrateRelativeTimes(clone);
+    } else if (cd && !nd) {
+      cd.remove();
+    }
   });
+  lastNeedsMeHash = nextHash;
+}
+
+function renderOpsNeedsMe(nm) {
+  if (!nm) return;
+  const mutes = Array.isArray(nm.activeMutes) ? nm.activeMutes : [];
+  setText('ops-mutes-count', String(mutes.length));
+  const body = document.getElementById('ops-mutes-body');
+  if (body) {
+    if (mutes.length === 0) {
+      body.innerHTML = '<div class="card muted">No active muted or snoozed nudges.</div>';
+    } else {
+      body.innerHTML = '<div class="tok-table-wrap"><table class="tok-table"><thead><tr><th>Target</th><th>Kind</th><th>Until</th><th class="num">Hits</th><th></th></tr></thead><tbody>' +
+        mutes.map(m => '<tr><td><strong>' + escapeHTML(m.label || m.key) + '</strong><div class="muted" style="font-size:10.5px"><code>' + escapeHTML(m.key) + '</code></div></td>' +
+          '<td><span class="badge badge-info">' + escapeHTML(m.kind) + '</span></td>' +
+          '<td><code>' + escapeHTML(m.until) + '</code></td>' +
+          '<td class="num">' + escapeHTML(m.hitCount || 0) + '</td>' +
+          '<td><button type="button" class="btn btn-secondary btn-sm" data-hq-action="pulse-unmute" data-key="' + escapeHTML(m.key) + '">Unmute</button></td></tr>').join('') +
+        '</tbody></table></div>';
+    }
+  }
+  setText('ops-sweep-count', String(nm.wouldAutoClose || 0));
+  setText('ops-ledger-count', String((nm.counts && nm.counts.ledger) || 0));
 }
 
 document.addEventListener('click', function(ev) {
@@ -2140,6 +2450,56 @@ document.addEventListener('click', function(ev) {
   if (!btn) return;
   const act = btn.getAttribute('data-hq-action') || '';
   const id = btn.getAttribute('data-id') || '';
+  if (act === 'open-tab') {
+    const target = btn.getAttribute('data-tab-target') || '';
+    if (target) activateTab(target, true);
+    return;
+  }
+  if (act === 'open-drawer') {
+    const did = btn.getAttribute('data-drawer-target') || '';
+    const d = did ? document.querySelector('details[data-drawer-id="' + CSS.escape(did) + '"]') : null;
+    if (d) { d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
+    return;
+  }
+  if (act === 'open-in-work') {
+    closeInlinePopover();
+    const target = btn.getAttribute('data-target') || '';
+    activateTab('work', true);
+    let el = null;
+    if (target.startsWith('goal:')) {
+      el = document.querySelector('#panel-work [data-goal-slug="' + CSS.escape(target.slice(5)) + '"]');
+    } else if (target) {
+      el = document.querySelector('#panel-work [data-ws-key="' + CSS.escape(target) + '"]');
+    }
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.add('nm-highlight');
+      setTimeout(() => el.classList.remove('nm-highlight'), 1800);
+    }
+    return;
+  }
+  if (act === 'copy-id') {
+    closeInlinePopover();
+    const v = btn.getAttribute('data-copy') || id;
+    if (v) copyTextWithFlash(v, 'Copied: ' + v);
+    return;
+  }
+  if (act === 'copy-static') {
+    const cmd = btn.getAttribute('data-static-cli') || '';
+    if (cmd) copyCommandText(cmd);
+    return;
+  }
+  if (act === 'open-external') {
+    closeInlinePopover();
+    const u = btn.getAttribute('data-url') || '';
+    if (!u.startsWith('https://')) return;
+    if (window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.openExternal === 'function') {
+      window.sidecar.ui.openExternal(u);
+    } else {
+      window.open(u, '_blank', 'noopener,noreferrer');
+    }
+    return;
+  }
   if (IS_STATIC) {
     const cmd = buildStaticActionCommand(btn, act, id);
     if (cmd) copyCommandText(cmd);
@@ -2147,13 +2507,37 @@ document.addEventListener('click', function(ev) {
   }
   if (act === 'approve') {
     const sha = btn.getAttribute('data-sha') || '';
-    hqInlineConfirm(btn, 'Execute approved action for proposal ' + id + ' (sha256: ' + sha.slice(0, 12) + ')?', 'Approve & Execute', () => {
+    const at = btn.getAttribute('data-action-type') || 'action';
+    const tgt = btn.getAttribute('data-target') || '';
+    const desc = at + (tgt ? (' → ' + tgt) : '') + ' (' + id + ', sha256: ' + sha.slice(0, 12) + ')';
+    hqInlineConfirm(btn, 'Approve and execute ' + desc + '? This cannot be undone.', 'Approve & Execute', () => {
       hqPost('/api/approve', { id: id, sha256: sha }, 'Approved ' + id);
     });
   } else if (act === 'reject') {
-    hqInlinePrompt(btn, 'Reason for rejecting ' + id + ' (optional):', 'Rejected via HQ Console', 'Reject', (reason) => {
-      hqPost('/api/reject', { id: id, reason: reason }, 'Rejected ' + id);
-    });
+    const hasDonor = btn.getAttribute('data-has-donor') === '1';
+    const isRSI = btn.getAttribute('data-rsi') === '1';
+    if (hasDonor) {
+      mountInlinePopover(btn, (pop) => {
+        pop.innerHTML = '<div><strong>Reject ' + escapeHTML(id) + '</strong></div>' +
+          '<input type="text" data-pop-input="1" value="Rejected via HQ Console" placeholder="Optional reason">' +
+          '<div class="pop-actions">' +
+          '<button type="button" class="btn btn-secondary btn-sm" data-pop-cancel="1">Cancel</button>' +
+          '<button type="button" class="btn btn-reject btn-sm" data-rej-close="0">' + (isRSI ? 'Reject & tombstone' : 'Reject draft') + '</button>' +
+          '<button type="button" class="btn btn-approve btn-sm" data-rej-close="1">Reject &amp; close item</button>' +
+          '</div>';
+        pop.querySelector('[data-pop-cancel]').addEventListener('click', closeInlinePopover);
+        pop.querySelectorAll('[data-rej-close]').forEach(b => b.addEventListener('click', () => {
+          const reason = ((pop.querySelector('[data-pop-input]') || {}).value || '').trim() || 'Rejected via HQ Console';
+          const closeDonor = b.getAttribute('data-rej-close') === '1';
+          closeInlinePopover();
+          hqPost('/api/reject', { id: id, reason: reason, closeDonor: closeDonor }, 'Rejected ' + id);
+        }));
+      });
+    } else {
+      hqInlinePrompt(btn, 'Reason for rejecting ' + id + ' (optional):', 'Rejected via HQ Console', isRSI ? 'Reject & tombstone' : 'Reject', (reason) => {
+        hqPost('/api/reject', { id: id, reason: reason }, 'Rejected ' + id);
+      });
+    }
   } else if (act === 'complete-task') {
     const slug = btn.getAttribute('data-slug') || '';
     hqPost('/api/tasks/complete', { slug: slug }, 'Completed ' + slug);
@@ -2176,53 +2560,130 @@ document.addEventListener('click', function(ev) {
     const op = btn.getAttribute('data-trigger-op') || '';
     hqPost('/api/triggers/action', { id: id, action: op }, 'Updated schedule ' + id);
   } else if (act === 'outbox-act' && id) {
+    closeInlinePopover();
     const opt = btn.getAttribute('data-opt') || '';
     const sha = btn.getAttribute('data-sha') || '';
     const rev = parseInt(btn.getAttribute('data-rev') || '0', 10) || 0;
-    hqPost('/api/outbox/act', { id: id, option: opt, renderedProposalSHA256: sha, itemRevision: rev }, 'Updated decision', d => (d.result && d.result.summary) || d.error || 'Updated decision');
-  } else if (act === 'prepared-approve' && id) {
-    const opt = btn.getAttribute('data-opt') || '';
-    const sha = btn.getAttribute('data-sha') || '';
-    const rev = parseInt(btn.getAttribute('data-rev') || '1', 10) || 1;
-    const prev = btn.getAttribute('data-preview') || opt;
-    hqInlineConfirm(btn, 'Approve & execute: ' + prev + (sha ? ' (sha256: ' + sha.slice(0, 12) + ', rev ' + rev + ')' : ''), 'Approve & Execute', () => {
-      hqPost('/api/prepared/act', { itemID: id, optID: opt, renderedProposalSHA256: sha, itemRevision: rev }, 'Approved ' + id, d => (d.result && d.result.summary) || d.error || 'Approved');
+    hqPost('/api/outbox/act', { id: id, option: opt, renderedProposalSHA256: sha, itemRevision: rev }, 'Updated decision', d => (d.result && d.result.summary) || d.error || 'Updated decision').then(r => {
+      const res = r && r.data && r.data.ok && r.data.result;
+      if (!res) return;
+      const prevStatus = r.data.previousStatus || res.previousStatus || 'delivered';
+      // R3-3: narrow Undo tray strictly to UndoResolve-reversible kinds (never reject/spawn/promote/skip/restage).
+      if (res.kind === 'dismiss_handled' || res.kind === 'dismiss_noisy') {
+        showUndoToast(res.summary || 'Updated item', () => hqPost('/api/prepared/undo', { id: id, previousStatus: prevStatus }, 'Restored ' + id), { durationMs: 5000 });
+      }
     });
   } else if (act === 'prepared-brief' && id) {
-    togglePreparedBrief(id, btn.getAttribute('data-rev') || '1');
-  } else if (act === 'prepared-toggle-updates' && id) {
-    if (expandedPreparedUpdates.has(id)) expandedPreparedUpdates.delete(id); else expandedPreparedUpdates.add(id);
-    if (latestState && latestState.proactiveV3) renderPreparedFeed(latestState.proactiveV3.preparedItems || []);
-  } else if (act === 'prepared-show-toggle') {
-    showAllPrepared = !showAllPrepared;
-    if (latestState && latestState.proactiveV3) renderPreparedFeed(latestState.proactiveV3.preparedItems || []);
+    togglePreparedBrief(btn, id, btn.getAttribute('data-rev') || '1');
+  } else if (act === 'apply-card-update' && id) {
+    const card = document.querySelector('#needs-me-root [data-card-id="' + CSS.escape(id) + '"]');
+    if (card) {
+      card.querySelectorAll('.brief-frame, .hq-popover').forEach(x => x.remove());
+    }
+    flushPendingCard(id);
   } else if (act === 'prepared-resolve' && id) {
+    closeInlinePopover();
     hqPost('/api/prepared/resolve', { id: id }, 'Resolved ' + id).then(r => {
       if (r && r.data && r.data.ok) {
         const prevStatus = r.data.previousStatus || 'delivered';
-        showUndoToast('Resolved ' + id, () => hqPost('/api/prepared/undo', { id: id, previousStatus: prevStatus }, 'Restored ' + id));
+        showUndoToast('Marked done', () => hqPost('/api/prepared/undo', { id: id, previousStatus: prevStatus }, 'Restored ' + id), { durationMs: 5000 });
       }
+    });
+  } else if (act === 'done-menu' && id) {
+    const mutable = btn.getAttribute('data-mutable') === '1';
+    mountInlinePopover(btn, (pop) => {
+      pop.innerHTML = '<div class="nm-menu-list">' +
+        '<button type="button" class="nm-menu-item" data-dm="done">Done (handled)</button>' +
+        '<button type="button" class="nm-menu-item" data-dm="not-useful">Not useful…</button>' +
+        (mutable ? '<button type="button" class="nm-menu-item" data-dm="mute">Mute similar…</button>' : '') +
+        '<button type="button" class="nm-menu-item muted" data-pop-cancel="1">Cancel</button></div>';
+      pop.querySelector('[data-pop-cancel]').addEventListener('click', closeInlinePopover);
+      pop.querySelector('[data-dm="done"]').addEventListener('click', () => {
+        closeInlinePopover();
+        hqPost('/api/prepared/resolve', { id: id }, 'Resolved ' + id).then(r => {
+          if (r && r.data && r.data.ok) {
+            showUndoToast('Marked done', () => hqPost('/api/prepared/undo', { id: id, previousStatus: r.data.previousStatus || 'delivered' }, 'Restored'), { durationMs: 5000 });
+          }
+        });
+      });
+      pop.querySelector('[data-dm="not-useful"]').addEventListener('click', () => {
+        hqInlinePrompt(btn, 'Not useful — why? (optional; added as an Avoid rule)', '', 'Dismiss', (note) => {
+          hqPost('/api/prepared/not-useful', { id: id, userNote: note }, 'Dismissed', d => d.ruleAdded ? 'Dismissed & saved Avoid rule' : 'Dismissed').then(r => {
+            if (r && r.data && r.data.ok) {
+              const prevStatus = r.data.previousStatus || 'delivered';
+              const added = Boolean(r.data.ruleAdded);
+              const rText = r.data.ruleText || '';
+              showUndoToast(
+                added ? ('Not useful · added "Avoid: ' + rText.slice(0, 40) + '"') : 'Dismissed as not useful',
+                () => hqPost('/api/prepared/undo', { id: id, previousStatus: prevStatus, removeRule: added ? rText : '' }, 'Restored'),
+                { durationMs: 8000, label: added ? 'Undo & remove rule' : 'Undo' }
+              );
+            }
+          });
+        });
+      });
+      const mb = pop.querySelector('[data-dm="mute"]');
+      if (mb) mb.addEventListener('click', () => openMuteMenu(btn, id));
+    });
+  } else if (act === 'mute-menu' && id) {
+    openMuteMenu(btn, id);
+  } else if (act === 'derived-snooze' && id) {
+    openDerivedSnoozePopover(btn, id);
+  } else if (act === 'card-overflow' && id) {
+    const card = btn.closest('[data-card-id]');
+    const tpl = card ? card.querySelector('.nm-overflow-items') : null;
+    mountInlinePopover(btn, (pop) => {
+      const list = document.createElement('div');
+      list.className = 'nm-menu-list';
+      if (tpl) {
+        Array.from(tpl.children).forEach(ch => list.appendChild(ch.cloneNode(true)));
+      }
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'nm-menu-item muted';
+      cancel.textContent = 'Close';
+      cancel.addEventListener('click', closeInlinePopover);
+      list.appendChild(cancel);
+      pop.appendChild(list);
     });
   } else if (act === 'prepared-snooze' && id) {
     openPreparedSnoozePopover(btn, id);
+  } else if (act === 'wake-item' && id) {
+    hqPost('/api/outbox/wake', { id: id }, 'Woke item');
+  } else if (act === 'clear-stale') {
+    ev.preventDefault();
+    ev.stopPropagation();
+    hqPost('/api/outbox/clear-stale', {}, 'Cleared outdated items');
+  } else if (act === 'mark-replied' && id) {
+    const meta = getNeedsMeMeta(id);
+    if (meta.goalSlug && meta.waitId) {
+      hqPost('/api/goals/mark-replied', { goalSlug: meta.goalSlug, waitId: meta.waitId }, 'Marked replied');
+    }
+  } else if (act === 'pulse-unmute') {
+    const key = btn.getAttribute('data-key') || '';
+    if (key) hqPost('/api/pulse/unmute', { key: key }, 'Unmuted ' + key);
   } else if (act === 'prepared-not-useful' && id) {
-    hqInlinePrompt(btn, 'Not useful — why? (optional; added as an Avoid rule in memory/rules/explicit.md)', '', 'Dismiss', (note) => {
-      hqPost('/api/prepared/not-useful', { id: id, userNote: note }, 'Dismissed ' + id, d => d.ruleAdded ? 'Dismissed & saved Avoid rule' : 'Dismissed');
+    hqInlinePrompt(btn, 'Not useful — why? (optional; added as an Avoid rule)', '', 'Dismiss', (note) => {
+      hqPost('/api/prepared/not-useful', { id: id, userNote: note }, 'Dismissed', d => d.ruleAdded ? 'Dismissed & saved Avoid rule' : 'Dismissed').then(r => {
+        if (r && r.data && r.data.ok) {
+          const prevStatus = r.data.previousStatus || 'delivered';
+          const added = Boolean(r.data.ruleAdded);
+          const rText = r.data.ruleText || '';
+          showUndoToast(
+            added ? ('Not useful · added "Avoid: ' + rText.slice(0, 40) + '"') : 'Dismissed as not useful',
+            () => hqPost('/api/prepared/undo', { id: id, previousStatus: prevStatus, removeRule: added ? rText : '' }, 'Restored'),
+            { durationMs: 8000, label: added ? 'Undo & remove rule' : 'Undo' }
+          );
+        }
+      });
     });
   } else if (act === 'prepared-open-thread' && id) {
+    closeInlinePopover();
     hqPost('/api/prepared/open-thread', { id: id }, 'Opened thread', d => d.ok ? 'Opened thread ' + (d.conversationId || '') : (d.error || 'Open thread failed')).then(r => {
       if (r && r.data && r.data.ok && r.data.conversationId && window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function') {
         window.sidecar.ui.toggleConversation(r.data.conversationId, { split: 'right' });
       }
     });
-  } else if (act === 'open-external') {
-    const u = btn.getAttribute('data-url') || '';
-    if (!u.startsWith('https://')) return;
-    if (window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.openExternal === 'function') {
-      window.sidecar.ui.openExternal(u);
-    } else {
-      window.open(u, '_blank', 'noopener,noreferrer');
-    }
   } else if (act === 'restage-proposal' && id) {
     hqPost('/api/approvals/restage', { id: id }, 'Restage failed', d => d.ok ? ('Restaged as ' + (d.proposal && d.proposal.id)) : (d.error || 'Restage failed'));
   } else if (act === 'dismiss-expired' && id) {
@@ -2727,16 +3188,14 @@ function renderAllFromState(state) {
   latestState = state;
   setLinkRules(state.linkRules);
   const obs = state.observability || {};
-  const pv3 = state.proactiveV3 || {};
-  const pending = state.pending || [];
-  const expired = pv3.expiredProposals || [];
-  const prepared = pv3.preparedItems || [];
-  const decisions = pv3.decisionCards || [];
+  const nm = state.needsMe || {};
+  const nmC = nm.counts || { n: 0, s: 0, a: 0, u: 0, k: 0, l: 0, tone: 'ok', subtitle: 'All clear', summaryBar: 'Needs you: 0' };
   const tasks = state.tasks || [];
-  const ideas = state.ideas || [];
+  const goals = state.goals || [];
   const workspaces = state.workspaces || [];
   const schedules = state.schedules || [];
-  const actionTotal = pending.length + expired.length + prepared.length + decisions.length;
+  const actionTotal = Number(nmC.n || 0);
+  const actTone = nmC.tone || (actionTotal > 0 ? 'warn' : 'ok');
 
   const upd = document.getElementById('last-updated');
   if (upd && state.updatedAt) upd.textContent = 'Updated ' + state.updatedAt;
@@ -2752,124 +3211,46 @@ function renderAllFromState(state) {
     }
   }
 
-  // Global KPI Strip & Tab Badges
+  // Global KPI Strip & Tab Badges (single-source formula from Go)
   const gkActTile = document.getElementById('gkpi-actions-tile');
-  if (gkActTile) gkActTile.className = 'kpi-tile ' + (actionTotal > 0 ? 'tone-warn' : 'tone-ok');
+  if (gkActTile) {
+    gkActTile.className = 'kpi-tile tone-' + actTone;
+    if (nmC.summaryBar) gkActTile.title = nmC.summaryBar;
+    gkActTile.setAttribute('aria-label', 'Action Required: ' + actionTotal + '. ' + (nmC.subtitle || ''));
+  }
   setText('gkpi-actions', actionTotal);
-  setText('gkpi-actions-sub', pending.length + ' pending · ' + ideas.length + ' ideas');
+  setText('gkpi-actions-sub', nmC.subtitle || (actionTotal > 0 ? 'Waiting on you' : 'All clear'));
   setText('gkpi-tasks', tasks.length);
-  setText('gkpi-tasks-sub', workspaces.length + ' workspaces · ' + ((state.goals || []).length) + ' goals');
+  setText('gkpi-tasks-sub', workspaces.length + ' workspaces · ' + goals.length + ' goals');
   setText('gkpi-tokens', fmtTokens(obs.todayUncachedTokens) + ' · ' + Math.round((obs.todayCacheHitRatio || 0) * 100) + '%');
   setText('gkpi-tokens-sub', fmtTokens(obs.todayGrossTokens) + ' gross (' + (obs.todayTurnCount || 0) + ' turns)');
   setText('gkpi-cost', fmtUSD(obs.todayEstCostUsd));
   setText('gkpi-cost-sub', 'Saved ' + fmtUSD(obs.todayCacheSavedUsd) + ' via prefix cache');
 
   const tbNeeds = document.getElementById('tab-badge-needs');
-  if (tbNeeds) { tbNeeds.textContent = actionTotal; tbNeeds.className = 'tab-count' + (actionTotal > 0 ? ' warn' : ''); }
+  if (tbNeeds) {
+    tbNeeds.textContent = actionTotal;
+    tbNeeds.className = 'tab-count' + (actTone === 'danger' ? ' danger' : (actTone === 'warn' ? ' warn' : ''));
+  }
   setText('tab-badge-work', tasks.length);
   const tbTok = document.getElementById('tab-badge-tokens');
   if (tbTok) { tbTok.textContent = fmtTokens(obs.todayUncachedTokens); tbTok.className = 'tab-count' + ((obs.totalAnomalies || 0) > 0 ? ' warn' : ''); }
   setText('tab-badge-ops', schedules.length);
 
-  // 0. Needs Me: Prepared for You (RFC-0038 §4.6)
-  renderPreparedFeed(prepared);
+  // 1. Needs Me: keyed per-card patch from server-rendered partial (M16)
+  patchNeedsMe(state);
 
-  // 1. Needs Me: Pending Approvals (preserving ExpiresAt & Contextual PII Warning!)
-  setText('pending-count', pending.length);
-  const pendingList = document.getElementById('pending-list');
-  if (pendingList) {
-    if (pending.length > 0) {
-      let html = '';
-      for (const p of pending) {
-        const shortSha = p.sha256 ? p.sha256.substring(0, 12) : '';
-        const preview = (p.metadata && (p.metadata.draftPayload || p.metadata.bodyPreview)) ? (p.metadata.draftPayload || p.metadata.bodyPreview) : '';
-        const expHtml = p.expiresAt ? (' · Expires: <code>' + escapeHTML(p.expiresAt) + '</code>') : '';
-        const piiHtml = (p.riskFlags && p.riskFlags.length > 0)
-          ? '<div style="margin:6px 0"><span class="badge badge-danger">⚠️ Contextual PII Warning: ' + escapeHTML(p.riskFlags.join(', ')) + '</span></div>'
-          : '';
-        const previewHtml = preview
-          ? '<div class="preview-box"><div class="preview-title">💬 Message Preview</div><blockquote class="preview-quote">' + escapeHTML(preview) + '</blockquote></div>'
-          : '';
-        const dispCmd = (Array.isArray(p.commandArgv) && p.commandArgv.length > 0)
-          ? p.commandArgv.map(a => /^[A-Za-z0-9_./:@=+-]+$/.test(a) ? a : "'" + String(a).replace(/'/g, "'\\''") + "'").join(' ')
-          : (p.command || '');
-        html += '<div class="card pending-hero" id="proposal-' + escapeHTML(p.id) + '">' +
-          '<div class="meta-row"><div><strong style="font-size:13px">' + escapeHTML(p.summary) + '</strong></div>' +
-          '<span class="badge badge-warn">' + escapeHTML(p.actionType) + '</span></div>' +
-          '<div class="muted" style="margin:4px 0">ID: <code>' + escapeHTML(p.id) + '</code> · SHA-256: <code title="' + escapeHTML(p.sha256) + '">' + escapeHTML(shortSha) + '</code>' + expHtml + '</div>' +
-          piiHtml + previewHtml +
-          '<pre class="code-block">' + escapeHTML(dispCmd) + '</pre>' +
-          '<div class="actions">' +
-          '<button type="button" class="btn btn-approve" data-hq-action="approve" data-id="' + escapeHTML(p.id) + '" data-sha="' + escapeHTML(p.sha256 || '') + '">✓ Approve (' + escapeHTML(shortSha) + ')</button>' +
-          '<button type="button" class="btn btn-reject" data-hq-action="reject" data-id="' + escapeHTML(p.id) + '">✕ Reject</button>' +
-          '</div></div>';
-      }
-      pendingList.innerHTML = html;
+  // 2a. Work: Active Goals
+  const goalsSec = document.getElementById('work-goals-section');
+  if (goalsSec) {
+    if (goals.length > 0) {
+      goalsSec.innerHTML = '<h2><span>Active Goals (<span id="work-goals-count">' + goals.length + '</span>)</span></h2><div id="work-goals-list">' +
+        goals.map(g => '<div class="card" data-goal-slug="' + escapeHTML(g.slug) + '"><div class="meta-row"><strong>🎯 ' + escapeHTML(g.title) + '</strong>' +
+          '<span class="badge badge-info">' + escapeHTML(g.scope || 'general') + '</span></div>' +
+          '<div class="muted" style="margin-top:4px">Slug: <code>' + escapeHTML(g.slug) + '</code>' +
+          (g.targetDate ? (' · Target: <code>' + escapeHTML(g.targetDate) + '</code>') : '') + '</div></div>').join('') + '</div>';
     } else {
-      pendingList.innerHTML = '<div class="card muted" id="no-pending">No pending outbound actions requiring authorization.</div>';
-    }
-  }
-
-  // Expired Proposals & Decision Cards
-  const expSec = document.getElementById('expired-proposals-section');
-  if (expSec) {
-    if (expired.length > 0) {
-      let eHtml = '<h2>Timed-Out Approvals Unsent (' + expired.length + ')</h2><div id="expired-proposals-list">';
-      for (const rec of expired) {
-        const prop = rec.proposal || {};
-        eHtml += '<div class="card"><div class="meta-row"><strong>⏰ ' + escapeHTML(prop.summary) + '</strong><span class="badge badge-warn">expired</span></div>' +
-          '<div class="muted" style="margin:4px 0">ID: <code>' + escapeHTML(prop.id) + '</code> · Expired: <code>' + escapeHTML(rec.timestamp) + '</code></div>' +
-          '<div class="actions">' +
-          '<button type="button" class="btn btn-approve btn-sm" data-hq-action="restage-proposal" data-id="' + escapeHTML(prop.id) + '">↻ Re-open 24h Card</button>' +
-          '<button type="button" class="btn btn-reject btn-sm" data-hq-action="dismiss-expired" data-id="' + escapeHTML(prop.id) + '">✕ Dismiss</button>' +
-          '</div></div>';
-      }
-      expSec.innerHTML = eHtml + '</div>';
-    } else {
-      expSec.innerHTML = '';
-    }
-  }
-
-  const decSec = document.getElementById('decision-cards-section');
-  if (decSec) {
-    if (decisions.length > 0) {
-      let dHtml = '<h2>Quick Decisions (' + decisions.length + ')</h2><div id="decision-cards-list">';
-      for (const dc of decisions) {
-        let btns = '';
-        for (const opt of (dc.decisions || [])) {
-          const cls = opt.recommended ? 'btn-approve' : 'btn-secondary';
-          btns += '<button type="button" class="btn ' + cls + '" style="font-size:11px;padding:4px 8px" data-hq-action="outbox-act" data-id="' + escapeHTML(dc.id) + '" data-opt="' + escapeHTML(opt.id) + '" data-sha="' + escapeHTML(opt.proposalSha || '') + '" data-rev="' + (dc.revision || 1) + '">' + escapeHTML(opt.label) + '</button>';
-        }
-        dHtml += '<div class="card" id="decision-' + escapeHTML(dc.id) + '">' +
-          '<div class="meta-row"><strong>⚡ ' + escapeHTML(dc.title) + '</strong><span class="badge badge-info">' + escapeHTML(dc.sourceSkill) + '</span></div>' +
-          (dc.summary ? '<div class="muted hq-md" style="margin:4px 0;color:var(--hq-text-secondary)">' + renderRichHTML(dc.summary, { block: true, tainted: Boolean(dc.tainted) }) + '</div>' : '') +
-          '<div class="actions">' + btns + '</div></div>';
-      }
-      decSec.innerHTML = dHtml + '</div>';
-    } else {
-      decSec.innerHTML = '';
-    }
-  }
-
-  // Ideas
-  setText('ideas-count', ideas.length);
-  const ideasList = document.getElementById('ideas-list');
-  if (ideasList) {
-    if (ideas.length > 0) {
-      let iHtml = '';
-      for (const it of ideas) {
-        iHtml += '<div class="card" id="idea-' + escapeHTML(it.id) + '">' +
-          '<div class="meta-row"><strong>💡 ' + escapeHTML(it.title) + '</strong><span class="badge badge-info">' + escapeHTML(it.sourceSkill || 'idea') + '</span></div>' +
-          (it.summary ? '<div class="muted hq-md" style="margin:4px 0;color:var(--hq-text-secondary)">' + renderRichHTML(it.summary, { block: true, tainted: Boolean(it.tainted) }) + '</div>' : '') +
-          '<div class="actions">' +
-          '<button type="button" class="btn btn-approve btn-sm" data-hq-action="idea-action" data-id="' + escapeHTML(it.id) + '" data-idea-op="promote">Promote</button>' +
-          '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="idea-action" data-id="' + escapeHTML(it.id) + '" data-idea-op="snooze">Snooze 24h</button>' +
-          '<button type="button" class="btn btn-reject btn-sm" data-hq-action="idea-action" data-id="' + escapeHTML(it.id) + '" data-idea-op="dismiss">Dismiss</button>' +
-          '</div></div>';
-      }
-      ideasList.innerHTML = iHtml;
-    } else {
-      ideasList.innerHTML = '<div class="card muted">No pending proactive ideas in outbox.</div>';
+      goalsSec.innerHTML = '';
     }
   }
 
@@ -2912,7 +3293,8 @@ function renderAllFromState(state) {
   // 4. Tokens Tab
   renderTokensTab(obs);
 
-  // 5. Ops: Quota & Schedules & Health
+  // 5. Ops: Mutes, Sweep, Quota & Schedules & Health
+  renderOpsNeedsMe(nm);
   if (state.quota) {
     const autoUsed = (state.quota.autoSpawnsToday || state.quota.interactiveSpawnsToday)
       ? (state.quota.autoSpawnsToday || 0)
@@ -3002,8 +3384,8 @@ function renderAllFromState(state) {
     if (el && el.textContent) {
       latestState = JSON.parse(el.textContent);
       setLinkRules(latestState && latestState.linkRules);
-      if (latestState && latestState.proactiveV3) {
-        renderPreparedFeed(latestState.proactiveV3.preparedItems || []);
+      if (latestState && latestState.needsMeHash) {
+        lastNeedsMeHash = String(latestState.needsMeHash);
       }
       if (latestState && latestState.observability) {
         renderTokensTab(latestState.observability);
@@ -3016,6 +3398,8 @@ function renderAllFromState(state) {
     console.warn('bootstrap parse failed:', err);
   }
   hydrateRichText(document);
+  hydrateRelativeTimes(document);
+  setInterval(() => { if (!document.hidden) hydrateRelativeTimes(document); }, 60000);
 })();
 
 let refreshInFlight = false;

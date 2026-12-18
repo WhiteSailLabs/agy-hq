@@ -74,4 +74,7 @@ func TestConsoleMDWithholdsUntrustedProposalsPhase0b(t *testing.T) {
 	if !strings.Contains(md, "1 untrusted timed-out offer proposal(s) withheld") {
 		t.Fatalf("expected expired untrusted withheld count in CONSOLE.md:\n%s", md)
 	}
+	if !strings.Contains(md, "**Needs you:") {
+		t.Fatalf("expected unified Needs you count line in CONSOLE.md:\n%s", md)
+	}
 }

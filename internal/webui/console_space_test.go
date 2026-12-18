@@ -157,6 +157,45 @@ func TestSyncConsoleLiveArtifactUnifiedTemplateAndCSPSandbox(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `data-static-mode="1"`) {
 		t.Fatalf("expected /living-spaces/hq-console/raw to serve unified static console.html")
 	}
+
+	// 4. Live GET / bootstrap JSON must omit needsMeHTML (no double-embedding), and
+	// SyncConsoleLiveArtifact must rewrite hq_console_live.html when StaticNeedsMeHash changes
+	// even if CONSOLE.md body is unchanged (e.g., new LATER brief_rollup or tainted card text).
+	recLive := httptest.NewRecorder()
+	h.ServeHTTP(recLive, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/", nil))
+	liveBody := recLive.Body.String()
+	bStart := strings.Index(liveBody, bootOpen)
+	if bStart < 0 {
+		t.Fatalf("missing bootstrap JSON in live GET /")
+	}
+	bRest := liveBody[bStart+len(bootOpen):]
+	bEnd := strings.Index(bRest, "</script>")
+	if strings.Contains(bRest[:bEnd], `"needsMeHTML"`) {
+		t.Fatalf("live GET / bootstrap JSON must omit needsMeHTML")
+	}
+	// Add a brief_rollup FYI item (not in CONSOLE.md, only in LATER inside needsMe partial).
+	if _, _, err := outbox.Add(vaultDir, outbox.OutboxItem{
+		ID:            "fyi-hash-1",
+		Tier:          outbox.TierBriefRollup,
+		SourceSkill:   "inbox-triage",
+		Title:         "Digest update for hash check",
+		Summary:       "Body",
+		PrepCompleted: true,
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	oldTS2 := time.Now().Add(-2 * time.Minute)
+	_ = os.Chtimes(liveHTMLPath, oldTS2, oldTS2)
+	if err := SyncMarkdownConsole(vaultDir); err != nil {
+		t.Fatalf("SyncMarkdownConsole after LATER add: %v", err)
+	}
+	updatedHTML, err := os.ReadFile(liveHTMLPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(updatedHTML), "Digest update for hash check") {
+		t.Fatalf("expected SyncConsoleLiveArtifact to rewrite hq_console_live.html when NeedsMeHash changed")
+	}
 }
 
 func TestConsole4TabSmartDefaultAndTokensUX(t *testing.T) {

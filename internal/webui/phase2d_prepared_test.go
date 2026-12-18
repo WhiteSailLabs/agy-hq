@@ -92,8 +92,8 @@ func TestPhase2DPreparedFeedEndpointsAndSecurity(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("GET /: code=%d cc=%q", rec.Code, rec.Header().Get("Cache-Control"))
 	}
-	if !strings.Contains(rec.Body.String(), "Prepared for You") {
-		t.Fatalf("expected Prepared for You section in GET /")
+	if !strings.Contains(rec.Body.String(), `id="needs-me-root"`) || !strings.Contains(rec.Body.String(), "SIGN (") {
+		t.Fatalf("expected unified Needs Me root and SIGN lane in GET /")
 	}
 	csrf := extractCSRFFromHTML(t, rec.Body.String())
 

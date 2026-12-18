@@ -158,16 +158,17 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 }
 
 type postActionPayload struct {
-	ID        string `json:"id"`
-	SHA256    string `json:"sha256"`
-	Slug      string `json:"slug"`
-	Mode      string `json:"mode"`
-	Action    string `json:"action"`
-	Option    string `json:"option"`
-	Reason    string `json:"reason"`
-	Duration  string `json:"duration"`
-	Resume    bool   `json:"resume"`
-	CSRFToken string `json:"csrf_token"`
+	ID         string `json:"id"`
+	SHA256     string `json:"sha256"`
+	Slug       string `json:"slug"`
+	Mode       string `json:"mode"`
+	Action     string `json:"action"`
+	Option     string `json:"option"`
+	Reason     string `json:"reason"`
+	Duration   string `json:"duration"`
+	Resume     bool   `json:"resume"`
+	CloseDonor bool   `json:"closeDonor"`
+	CSRFToken  string `json:"csrf_token"`
 }
 
 func decodeCSRFPostAction(w http.ResponseWriter, r *http.Request, csrfToken string) (postActionPayload, bool) {
@@ -479,19 +480,7 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 	})
 
 	registerCSRFPost(mux, vaultDir, csrfToken, "/api/reject", true, func(p postActionPayload) csrfPostResult {
-		reason := p.Reason
-		if reason == "" {
-			reason = "Rejected via HQ Console"
-		}
-		err := approvals.RejectProposalWithOptions(vaultDir, p.ID, approvals.RejectOptions{
-			Reason:         reason,
-			SuppressResume: !p.Resume,
-		})
-		msg := fmt.Sprintf("Rejected %s", p.ID)
-		if err != nil {
-			msg = fmt.Sprintf("Error rejecting %s: %v", p.ID, err)
-		}
-		return csrfPostResult{OK: err == nil, Message: msg}
+		return handleRejectProposalPost(vaultDir, p)
 	})
 
 	registerCSRFPost(mux, vaultDir, csrfToken, "/api/tasks/complete", true, func(p postActionPayload) csrfPostResult {
@@ -612,6 +601,9 @@ var faviconSVG string
 
 //go:embed assets/console.html
 var consoleHTML string
+
+//go:embed assets/needs_me.partial.html
+var needsMePartialHTML string
 
 func enrichPendingDraftPayload(vaultDir string, p *approvals.Proposal) {
 	if p == nil {
@@ -836,6 +828,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		hasFrontDesk:   hasFD,
 	}
 	enrichProactiveV3State(vaultDir, &st, now)
+	renderNeedsMeState(&st)
 	return st
 }
 
@@ -1024,7 +1017,7 @@ func loadTodayJournals(vaultDir string) []hooks.JournalEntry {
 	return out
 }
 
-var pageTmpl = template.Must(template.New("console").Funcs(consoleTemplateFuncs()).Parse(consoleHTML))
+var pageTmpl = template.Must(template.Must(template.New("console").Funcs(consoleTemplateFuncs()).Parse(consoleHTML)).Parse(needsMePartialHTML))
 
 func renderHTML(w http.ResponseWriter, state DashboardState) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

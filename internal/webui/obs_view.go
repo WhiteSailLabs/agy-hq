@@ -88,10 +88,28 @@ func StateBootstrapJSON(state DashboardState) template.JS {
 
 // RenderStaticConsoleHTML renders the unified 5-tab console.html template in offline/snapshot mode
 // (zero external assets, zero /api/state polling, 1-tap Copy CLI command buttons, strict CSP compatible).
+func fileHasNeedsMeHash(path, wantHash string) bool {
+	if strings.TrimSpace(wantHash) == "" {
+		return true
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	buf := make([]byte, 2048)
+	n, _ := f.Read(buf)
+	needle := `<meta name="hq-needs-me-hash" content="` + wantHash + `">`
+	return strings.Contains(string(buf[:n]), needle)
+}
+
 func RenderStaticConsoleHTML(state DashboardState) ([]byte, error) {
 	staticState := state
 	staticState.StaticMode = true
 	staticState.CSRFToken = ""
+	if staticState.StaticNeedsMeHash == "" {
+		renderNeedsMeState(&staticState)
+	}
 	var buf bytes.Buffer
 	if err := pageTmpl.Execute(&buf, staticState); err != nil {
 		return nil, err
@@ -118,7 +136,9 @@ func SyncConsoleLiveArtifact(vaultDir string, state DashboardState, unchangedBod
 		_, errArt = os.Stat(artHTML)
 		_, errMeta = os.Stat(artMeta)
 	}
-	if unchangedBody && errIdx == nil && (artDir == "" || (errArt == nil && errMeta == nil)) {
+	wantHash := strings.TrimSpace(state.StaticNeedsMeHash)
+	if unchangedBody && errIdx == nil && fileHasNeedsMeHash(indexPath, wantHash) &&
+		(artDir == "" || (errArt == nil && errMeta == nil && fileHasNeedsMeHash(artHTML, wantHash))) {
 		if artDir != "" {
 			syncUserLivingSpaceArtifacts(vaultDir, artDir, state.ProactiveV3.LivingSpaces)
 		}
@@ -237,6 +257,18 @@ func consoleTemplateFuncs() template.FuncMap {
 		"actionCount": ConsoleActionCount,
 		"defaultTab":  ConsoleDefaultTab,
 		"stateJSON":   StateBootstrapJSON,
+		"add":         func(a, b int) int { return a + b },
+		"sub":         func(a, b int) int { return a - b },
+		"joinComma":   func(s []string) string { return strings.Join(s, ", ") },
+		"dict": func(kv ...interface{}) map[string]interface{} {
+			m := make(map[string]interface{}, len(kv)/2)
+			for i := 0; i+1 < len(kv); i += 2 {
+				if k, ok := kv[i].(string); ok {
+					m[k] = kv[i+1]
+				}
+			}
+			return m
+		},
 		"pctClamp": func(p float64) float64 {
 			if p < 0 {
 				return 0

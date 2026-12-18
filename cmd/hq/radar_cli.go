@@ -229,7 +229,7 @@ func runRulesCLI(vaultDir string, args []string) {
 			fmt.Fprintln(os.Stderr, "usage: hq rules add --focus=\"...\" | --avoid=\"...\"")
 			os.Exit(1)
 		}
-		if err := proactive.AddExplicitRule(vaultDir, kind, text); err != nil {
+		if _, err := proactive.AddExplicitRule(vaultDir, kind, text); err != nil {
 			fmt.Fprintf(os.Stderr, "hq rules add failed: %v\n", err)
 			os.Exit(1)
 		}

@@ -79,10 +79,7 @@ func LoadLearnedRules(vaultDir string) string {
 	return readRuleFileFast(LearnedRulesPath(vaultDir))
 }
 
-// AddExplicitRule appends a human-owned `Focus on:` or `Avoid:` line to `memory/rules/explicit.md`
-// under RankMemory = 78, enforcing the 4,000-byte ceiling and single-line sanitization (PR-4).
-// Callers must enforce untainted interactive authorization before invoking.
-func AddExplicitRule(vaultDir, kind, text string) error {
+func formatExplicitRuleLine(kind, text string) (string, error) {
 	var prefix string
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "focus", "focus on", "focus_on":
@@ -90,14 +87,26 @@ func AddExplicitRule(vaultDir, kind, text string) error {
 	case "avoid":
 		prefix = "Avoid:"
 	default:
-		return fmt.Errorf("explicit rule kind must be 'focus' or 'avoid' (got %q)", kind)
+		return "", fmt.Errorf("explicit rule kind must be 'focus' or 'avoid' (got %q)", kind)
 	}
 	clean := strings.Join(strings.Fields(outbox.SanitizeAntiCue(text, 240)), " ")
 	if clean == "" {
-		return fmt.Errorf("explicit rule text must be non-empty")
+		return "", fmt.Errorf("explicit rule text must be non-empty")
 	}
-	newLine := prefix + " " + clean
-	return store.With(context.Background(), store.RankMemory, rulesLockPath(vaultDir), func(_ context.Context) error {
+	return prefix + " " + clean, nil
+}
+
+// AddExplicitRule appends a human-owned `Focus on:` or `Avoid:` line to `memory/rules/explicit.md`
+// under RankMemory = 78, enforcing the 4,000-byte ceiling and single-line sanitization (PR-4).
+// Returns (true, nil) when a new line was appended and (false, nil) if an identical line already existed.
+// Callers must enforce untainted interactive authorization before invoking.
+func AddExplicitRule(vaultDir, kind, text string) (bool, error) {
+	newLine, err := formatExplicitRuleLine(kind, text)
+	if err != nil {
+		return false, err
+	}
+	added := false
+	err = store.With(context.Background(), store.RankMemory, rulesLockPath(vaultDir), func(_ context.Context) error {
 		cur := readRuleFileFast(ExplicitRulesPath(vaultDir))
 		if strings.TrimSpace(cur) == "" {
 			cur = explicitRulesHeader
@@ -111,8 +120,44 @@ func AddExplicitRule(vaultDir, kind, text string) error {
 		if len(updated) > MaxExplicitRuleBytes {
 			return fmt.Errorf("explicit.md would exceed %d-byte cap (%d bytes); remove an older rule first", MaxExplicitRuleBytes, len(updated))
 		}
-		return store.WriteAtomic(ExplicitRulesPath(vaultDir), []byte(updated), 0o600)
+		if wErr := store.WriteAtomic(ExplicitRulesPath(vaultDir), []byte(updated), 0o600); wErr != nil {
+			return wErr
+		}
+		added = true
+		return nil
 	})
+	return added, err
+}
+
+// RemoveExactExplicitRule removes the exact (case-insensitive, trimmed whole-line) rule matching (kind, text)
+// from `explicit.md`, avoiding substring collisions when undoing a `Not useful` note (RFC-0039 §5.3).
+func RemoveExactExplicitRule(vaultDir, kind, text string) (bool, error) {
+	target, err := formatExplicitRuleLine(kind, text)
+	if err != nil {
+		return false, err
+	}
+	removed := false
+	err = store.With(context.Background(), store.RankMemory, rulesLockPath(vaultDir), func(_ context.Context) error {
+		cur := readRuleFileFast(ExplicitRulesPath(vaultDir))
+		if cur == "" {
+			return nil
+		}
+		lines := strings.Split(strings.ReplaceAll(strings.TrimRight(cur, "\n"), "\r\n", "\n"), "\n")
+		kept := make([]string, 0, len(lines))
+		for _, ln := range lines {
+			t := strings.TrimSpace(ln)
+			if t != "" && !strings.HasPrefix(t, "#") && strings.EqualFold(t, target) {
+				removed = true
+				continue
+			}
+			kept = append(kept, ln)
+		}
+		if !removed {
+			return nil
+		}
+		return store.WriteAtomic(ExplicitRulesPath(vaultDir), []byte(strings.Join(kept, "\n")+"\n"), 0o600)
+	})
+	return removed, err
 }
 
 // RemoveExplicitRule removes non-comment lines containing `query` (case-insensitive) from `explicit.md`.
