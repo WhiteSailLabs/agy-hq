@@ -17,6 +17,7 @@ import (
 func TestPulseDetectorsD1ThroughD10AndZeroTokenIdempotency(t *testing.T) {
 	vaultDir := t.TempDir()
 	now := time.Date(2026, 11, 20, 14, 0, 0, 0, time.UTC)
+	_ = os.WriteFile(filepath.Join(vaultDir, "config.yaml"), []byte("pulse:\n  workspace_needs_dwell: 0s\n"), 0o600)
 
 	// Seed D1 calendar slot (starts in 20m)
 	_ = os.MkdirAll(filepath.Join(vaultDir, "memory", "pulse"), 0o700)

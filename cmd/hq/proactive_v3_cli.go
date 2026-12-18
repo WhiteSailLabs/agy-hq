@@ -13,6 +13,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/living"
+	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/pulse"
 	"github.com/zjshen14/agy-hq/internal/webui"
 )
@@ -54,14 +55,14 @@ func runPulseCLI(vaultDir string, args []string) {
 			fmt.Fprintf(os.Stderr, "hq pulse precheck failed: %v\n", err)
 			os.Exit(1)
 		}
-		if !*dryRun && rep.EmittedCount > 0 {
+		if !*dryRun && (rep.EmittedCount > 0 || rep.ClearedCount > 0) {
 			_ = webui.SyncMarkdownConsole(vaultDir)
 		}
 		if *asJSON {
 			printJSON(rep)
 			return
 		}
-		fmt.Printf("Pulse precheck complete: emitted=%d skipped=%d disabled=%v\n", rep.EmittedCount, rep.SkippedCount, rep.Disabled)
+		fmt.Printf("Pulse precheck complete: emitted=%d skipped=%d cleared=%d disabled=%v\n", rep.EmittedCount, rep.SkippedCount, rep.ClearedCount, rep.Disabled)
 		for _, f := range rep.Findings {
 			fmt.Printf("- [%s] (%s) %s (outbox=%s)\n", f.Detector, f.Tier, f.Title, f.OutboxID)
 		}
@@ -83,9 +84,100 @@ func runPulseCLI(vaultDir string, args []string) {
 		fmt.Printf("Pulse enabled=%v lastRunAt=%s firedKeys=%d preMeetingLead=%s cutoffLead=%s\n",
 			cfg.Enabled, st.LastRunAt, len(st.FiredKeys), cfg.PreMeetingLead, cfg.CutoffLead)
 
+	case "mutes":
+		runPulseMutesCLI(vaultDir, rest, now)
+
 	default:
-		fmt.Fprintf(os.Stderr, "unknown pulse subcommand: %s (expected precheck or status)\n", sub)
+		fmt.Fprintf(os.Stderr, "unknown pulse subcommand: %s (expected precheck, status, or mutes)\n", sub)
 		os.Exit(1)
+	}
+}
+
+func runPulseMutesCLI(vaultDir string, args []string, now time.Time) {
+	sub, rest := splitSubcommand(args, "list")
+	switch sub {
+	case "list":
+		fs := flag.NewFlagSet("pulse mutes list", flag.ExitOnError)
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(rest)
+		ms, err := pulse.LoadMutes(vaultDir)
+		dieIfErr("hq pulse mutes list failed", err)
+		active := pulse.ActiveMutes(ms, now)
+		if *asJSON {
+			if active == nil {
+				active = []pulse.Mute{}
+			}
+			printJSON(active)
+			return
+		}
+		if len(active) == 0 {
+			fmt.Println("No active pulse mutes or snoozes.")
+			return
+		}
+		for _, m := range active {
+			fmt.Printf("- [%s] %s (kind=%s until=%s hits=%d label=%s)\n", m.Detector, m.Key, m.Kind, m.Until, m.HitCount, m.Label)
+		}
+
+	case "add":
+		denyIfCallerRestricted(vaultDir, "pulse mutes add")
+		key, flagArgs := splitFirstPositionalAndFlags(rest)
+		fs := flag.NewFlagSet("pulse mutes add", flag.ExitOnError)
+		detector := fs.String("detector", "", "Optional detector prefix")
+		kind := fs.String("kind", pulse.MuteKindMute, "mute|snooze")
+		durStr := fs.String("for", "168h", "TTL duration (wildcards capped at 7d, entities at 30d)")
+		label := fs.String("label", "", "Human-readable label")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(flagArgs)
+		if strings.TrimSpace(key) == "" {
+			fatalf("usage: hq pulse mutes add <key> [--for=168h] [--kind=mute|snooze] [--detector=...] [--label=...] [--json]")
+		}
+		ttl, err := time.ParseDuration(strings.TrimSpace(*durStr))
+		if err != nil || ttl <= 0 {
+			fatalf("hq pulse mutes add: invalid --for duration %q", *durStr)
+		}
+		if pulse.IsWildcardKey(key) && ttl > pulse.MaxWildcardMuteTTL {
+			fatalf("hq pulse mutes add: wildcard mute %q exceeds 7d cap (%s)", key, pulse.MaxWildcardMuteTTL)
+		}
+		m, err := pulse.AddMute(vaultDir, pulse.Mute{
+			Key:       strings.TrimSpace(key),
+			Detector:  strings.TrimSpace(*detector),
+			Kind:      strings.TrimSpace(*kind),
+			Label:     strings.TrimSpace(*label),
+			CreatedBy: "cli",
+		}, ttl, now)
+		dieIfErr("hq pulse mutes add failed", err)
+		_ = webui.SyncMarkdownConsole(vaultDir)
+		if *asJSON {
+			printJSON(m)
+			return
+		}
+		fmt.Printf("Muted %s until %s\n", m.Key, m.Until)
+
+	case "rm":
+		denyIfCallerRestricted(vaultDir, "pulse mutes rm")
+		key, flagArgs := splitFirstPositionalAndFlags(rest)
+		fs, asJSON := newJSONFlagSet("pulse mutes rm")
+		_ = fs.Parse(flagArgs)
+		if strings.TrimSpace(key) == "" {
+			fatalf("usage: hq pulse mutes rm <key> [--json]")
+		}
+		removed, err := pulse.RemoveMute(vaultDir, strings.TrimSpace(key), now)
+		dieIfErr("hq pulse mutes rm failed", err)
+		if removed {
+			_ = webui.SyncMarkdownConsole(vaultDir)
+		}
+		if *asJSON {
+			printJSON(map[string]interface{}{"key": strings.TrimSpace(key), "removed": removed})
+			return
+		}
+		if !removed {
+			fmt.Printf("No active mute found for %s\n", strings.TrimSpace(key))
+			return
+		}
+		fmt.Printf("Removed mute %s\n", strings.TrimSpace(key))
+
+	default:
+		fatalf("unknown pulse mutes subcommand: %s (expected list, add, or rm)", sub)
 	}
 }
 
@@ -429,6 +521,7 @@ func runApprovalsCLI(vaultDir string, args []string) {
 		}
 		fresh, err := approvals.RestageExpiredProposal(vaultDir, id, now)
 		dieIfErr("hq approvals restage failed", err)
+		_, _ = outbox.ReconcileSettledProposals(vaultDir, now)
 		_ = webui.SyncMarkdownConsole(vaultDir)
 		if *asJSON {
 			printJSON(fresh)
@@ -450,6 +543,7 @@ func runApprovalsCLI(vaultDir string, args []string) {
 			fmt.Fprintf(os.Stderr, "hq approvals dismiss failed: %v\n", err)
 			os.Exit(1)
 		}
+		_, _ = outbox.ReconcileSettledProposals(vaultDir, now)
 		_ = webui.SyncMarkdownConsole(vaultDir)
 		if *asJSON {
 			printJSON(map[string]interface{}{"id": id, "status": "expired_dismissed", "reason": *reason})

@@ -93,6 +93,7 @@ func runOutboxCLI(vaultDir string, args []string) {
 			InShort       string                  `json:"inShort,omitempty"`
 			WhyNow        string                  `json:"whyNow,omitempty"`
 			DeadlineAt    string                  `json:"deadlineAt,omitempty"`
+			RelevantUntil string                  `json:"relevantUntil,omitempty"`
 			Evidence      []outbox.EvidenceRef    `json:"evidence,omitempty"`
 			BodyMarkdown  string                  `json:"bodyMarkdown,omitempty"`
 			UpdateSummary string                  `json:"updateSummary,omitempty"`
@@ -200,6 +201,7 @@ func runOutboxCLI(vaultDir string, args []string) {
 			InShort:       prep.InShort,
 			WhyNow:        prep.WhyNow,
 			DeadlineAt:    strings.TrimSpace(prep.DeadlineAt),
+			RelevantUntil: strings.TrimSpace(prep.RelevantUntil),
 			Evidence:      prep.Evidence,
 			WakePredicate: prep.WakePredicate,
 			BodyMarkdown:  prep.BodyMarkdown,

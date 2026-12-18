@@ -65,9 +65,21 @@ func TestPhase2COutboxPrepRulesAndDoctorCLI(t *testing.T) {
 		t.Fatalf("expected >6 KiB prep-json rejected, got: %s", out)
 	}
 
-	// 3. Reject unknown fields in --prep-json.
+	// 3. Reject unknown fields in --prep-json (including corroborated flags).
 	if out, err := runCLI(nil, "outbox", "add", `--prep-json={"title":"X","relevanceScore":99}`); err == nil {
 		t.Fatalf("expected unknown field relevanceScore rejected, got: %s", out)
+	}
+	if out, err := runCLI(nil, "outbox", "add", `--prep-json={"title":"X","relevantUntilCorroborated":true}`); err == nil {
+		t.Fatalf("expected unknown field relevantUntilCorroborated rejected, got: %s", out)
+	}
+	if out, err := runCLI(nil, "outbox", "add", `--prep-json={"title":"EventHint","summary":"s","tier":"interrupt","prepCompleted":true,"relevantUntil":"2030-01-01T12:00:00Z"}`, "--json"); err != nil || !strings.Contains(out, `"relevantUntil": "2030-01-01T12:00:00Z"`) || strings.Contains(out, `"relevantUntilCorroborated": true`) {
+		t.Fatalf("expected relevantUntil accepted uncorroborated, err=%v out=%s", err, out)
+	}
+	if out, err := runCLI(nil, "pulse", "mutes", "add", "d9:ws:*", "--for=240h"); err == nil {
+		t.Fatalf("expected wildcard mute >7d rejected, got: %s", out)
+	}
+	if out, err := runCLI(nil, "pulse", "mutes", "add", "d6:proposal:p1", "--for=1h"); err == nil {
+		t.Fatalf("expected d6 mute rejected, got: %s", out)
 	}
 
 	// 4. Plan-only (prepCompleted: false) downgrades interrupt -> brief_rollup.

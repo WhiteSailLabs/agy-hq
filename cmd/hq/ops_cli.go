@@ -354,7 +354,7 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 							if pErr == nil && !*dryRun {
 								_ = radar.SaveNeedsMeCounts(vaultDir, needsme.LoadCounts(vaultDir, now), now)
 							}
-							if (pErr == nil && pRep.EmittedCount > 0) || wokenCount > 0 || expiredCount > 0 {
+							if (pErr == nil && (pRep.EmittedCount > 0 || pRep.ClearedCount > 0)) || wokenCount > 0 || expiredCount > 0 {
 								if (pErr == nil && pRep.EmittedCount > 0) || wokenCount > 0 {
 									_, _ = kernel.DispatchOutboxToFrontDesk(vaultDir, now, *dryRun)
 									_, _ = channels.SyncAndFlush(context.Background(), vaultDir, now, *dryRun)

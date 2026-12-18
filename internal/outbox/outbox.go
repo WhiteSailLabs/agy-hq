@@ -771,12 +771,67 @@ func matchScopeRule(cfg AttentionConfig, scope string, now time.Time) (string, b
 	return "", false
 }
 
+var reRelativeStartTime = regexp.MustCompile(`(?i)\b(?:starts?|begins?|starting|beginning|kicks?\s+off|goes?\s+live)\s+in\s+(?:about\s+|~\s*)?(\d+)\s*(m|min|mins|minutes?|h|hr|hrs|hours?)\b`)
+
+func inferRelativeStartRelevantUntil(title, summary string, now time.Time) string {
+	m := reRelativeStartTime.FindStringSubmatch(title + " " + summary)
+	if len(m) != 3 {
+		return ""
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil || n <= 0 {
+		return ""
+	}
+	var horizon time.Duration
+	if strings.HasPrefix(strings.ToLower(m[2]), "h") {
+		if n > 720 {
+			return ""
+		}
+		horizon = time.Duration(n) * time.Hour
+	} else {
+		if n > 43200 {
+			return ""
+		}
+		horizon = time.Duration(n) * time.Minute
+	}
+	return now.Add(horizon + 60*time.Minute).UTC().Format(time.RFC3339)
+}
+
+func applyDeliveryAttentionGates(cfg AttentionConfig, now time.Time, item *OutboxItem) {
+	// 2. Quiet-hours DND hold: downgrade interrupt -> brief_rollup unless critical breach is permitted
+	if item.Tier == TierInterrupt && InQuietHours(cfg, now) {
+		if !(item.Critical && cfg.QuietHours.AllowCriticalBreach) {
+			item.Tier = TierBriefRollup
+			item.DowngradedBy = "quiet_hours"
+		}
+	}
+
+	// 3. Focused attention mode: downgrade non-critical interrupts to brief_rollup
+	if item.Tier == TierInterrupt && strings.EqualFold(cfg.Mode, "focused") && !item.Critical {
+		item.Tier = TierBriefRollup
+		if item.DowngradedBy == "" {
+			item.DowngradedBy = "focused_mode"
+		}
+	}
+
+	// 4. Scope-specific quiet/focus rules (e.g. quiet personal alerts during weekday coding blocks)
+	if item.Tier == TierInterrupt && !item.Critical {
+		if targetTier, matched := matchScopeRule(cfg, item.Scope, now); matched {
+			item.Tier = targetTier
+			if item.DowngradedBy == "" {
+				item.DowngradedBy = "scope_rule"
+			}
+		}
+	}
+}
+
 // EvaluateDelivery applies attention mode, quiet-hours hold, scope rules, exact topic cooldown,
 // 12h semantic Jaccard dedup, burst coalescing hold, and incident correlation deterministically in Go.
 func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time, item OutboxItem) (OutboxItem, bool) {
-	if now.IsZero() {
-		now = time.Now()
-	}
+	return evaluateDeliveryInternal(existing, cfg, now, item, false)
+}
+
+func evaluateDeliveryInternal(existing []OutboxItem, cfg AttentionConfig, now time.Time, item OutboxItem, skipClosedCooldown bool) (OutboxItem, bool) {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -814,6 +869,9 @@ func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time,
 			}
 			for i := len(existing) - 1; i >= 0; i-- {
 				prev := existing[i]
+				if skipClosedCooldown && isClosedOutboxStatus(prev.Status) {
+					continue
+				}
 				if !sameTrustPartition(prev, item) {
 					continue
 				}
@@ -852,6 +910,9 @@ func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time,
 
 		for i := len(existing) - 1; i >= 0; i-- {
 			prev := existing[i]
+			if skipClosedCooldown && isClosedOutboxStatus(prev.Status) {
+				continue
+			}
 			if !sameTrustPartition(prev, item) {
 				continue
 			}
@@ -887,31 +948,7 @@ func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time,
 		}
 	}
 
-	// 2. Quiet-hours DND hold: downgrade interrupt -> brief_rollup unless critical breach is permitted
-	if item.Tier == TierInterrupt && InQuietHours(cfg, now) {
-		if !(item.Critical && cfg.QuietHours.AllowCriticalBreach) {
-			item.Tier = TierBriefRollup
-			item.DowngradedBy = "quiet_hours"
-		}
-	}
-
-	// 3. Focused attention mode: downgrade non-critical interrupts to brief_rollup
-	if item.Tier == TierInterrupt && strings.EqualFold(cfg.Mode, "focused") && !item.Critical {
-		item.Tier = TierBriefRollup
-		if item.DowngradedBy == "" {
-			item.DowngradedBy = "focused_mode"
-		}
-	}
-
-	// 4. Scope-specific quiet/focus rules (e.g. quiet personal alerts during weekday coding blocks)
-	if item.Tier == TierInterrupt && !item.Critical {
-		if targetTier, matched := matchScopeRule(cfg, item.Scope, now); matched {
-			item.Tier = targetTier
-			if item.DowngradedBy == "" {
-				item.DowngradedBy = "scope_rule"
-			}
-		}
-	}
+	applyDeliveryAttentionGates(cfg, now, &item)
 
 	// 5. Burst coalescing hold & 30m incident correlation for interrupts sharing IncidentKey
 	if item.Tier == TierInterrupt {
@@ -1118,6 +1155,12 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 	}
 	item.CreatedAt = nowStr
 	item.UpdatedAt = nowStr
+	if strings.TrimSpace(item.DeadlineAt) == "" && strings.TrimSpace(item.RelevantUntil) == "" {
+		if inferred := inferRelativeStartRelevantUntil(item.Title, item.Summary, now); inferred != "" {
+			item.RelevantUntil = inferred
+			item.SignalFlags = appendUniqueStr(item.SignalFlags, "relative_time_inferred")
+		}
+	}
 
 	var evaluated OutboxItem
 	var cooled bool
@@ -1160,6 +1203,20 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 						prev.DeadlineCorroborated = true
 					}
 				}
+				if ru := strings.TrimSpace(item.RelevantUntil); ru != "" {
+					if !prev.RelevantUntilCorroborated || (!prev.Tainted && !item.Tainted && item.RelevantUntilCorroborated) {
+						prev.RelevantUntil = ru
+						if !prev.Tainted && !item.Tainted && item.RelevantUntilCorroborated {
+							prev.RelevantUntilCorroborated = true
+						}
+					}
+				}
+				if prev.Detector == "" && strings.TrimSpace(item.Detector) != "" {
+					prev.Detector = strings.TrimSpace(item.Detector)
+				}
+				for _, sf := range item.SignalFlags {
+					prev.SignalFlags = appendUniqueStr(prev.SignalFlags, sf)
+				}
 				if len(item.Evidence) > 0 {
 					prev.Evidence = item.Evidence
 				}
@@ -1192,14 +1249,38 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 					Summary:  uSum,
 					Revision: prev.Revision,
 				})
-				if prev.Status == StatusSnoozed {
+				if opts.ReArmOnUpdate && !prev.Tainted && !item.Tainted {
+					if prev.Status == StatusDelivered || prev.DowngradedBy != "" ||
+						(prev.Status == StatusSnoozed && (prev.DeliveredAt != "" || prev.MobileQueuedAt != "")) ||
+						prev.MobileQueuedAt != "" {
+						prev.DispatchEpoch++
+					}
 					prev.Status = StatusPending
 					prev.SnoozeUntil = ""
 					if item.WakePredicate == nil {
 						prev.WakePredicate = nil
 					}
+					prev.Tier = normalizeTier(item.Tier)
+					prev.DowngradedBy = ""
+					prev.EditorialVerdict = ""
+					prev.DispatchClaimUntil = ""
+					prev.FrontDeskDeliveredAt = ""
+					prev.FrontDeskDeferred = false
+					prev.NextAttemptAt = ""
+					prev.LastDeliveryError = ""
+					prev.AvailableForDispatchAt = ""
+					prev.DeliveryAttempts = 0
+					applyDeliveryAttentionGates(cfg, now, prev)
+				} else if prev.Status == StatusSnoozed {
+					prev.Status = StatusPending
+					prev.SnoozeUntil = ""
+					if item.WakePredicate == nil {
+						prev.WakePredicate = nil
+					}
+					prev.EditorialVerdict = ""
+				} else {
+					prev.EditorialVerdict = "" // re-evaluate on next dispatch if pending
 				}
-				prev.EditorialVerdict = "" // re-evaluate on next dispatch if pending
 				prev.UpdatedAt = nowStr
 				evaluated = *prev
 				cooled = false
@@ -1212,7 +1293,7 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 		if item.Revision < 1 {
 			item.Revision = 1
 		}
-		evaluated, cooled = EvaluateDelivery(existing, cfg, now, item)
+		evaluated, cooled = evaluateDeliveryInternal(existing, cfg, now, item, opts.ReArmOnUpdate && !item.Tainted)
 		if cooled && evaluated.DowngradedBy == "burst_coalesced" && evaluated.CorrelatedFromID != "" {
 			for i := len(existing) - 1; i >= 0; i-- {
 				if existing[i].ID == evaluated.CorrelatedFromID && sameTrustPartition(existing[i], item) {

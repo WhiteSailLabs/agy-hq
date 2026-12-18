@@ -186,3 +186,65 @@ func ExpireItemsByID(vaultDir string, reasonsByID map[string]string, now time.Ti
 	})
 	return expired, err
 }
+
+// ExpireClearedPulseItems atomically transitions open pulse-emitted outbox items whose underlying
+// condition has cleared (D9 cleared workspaces, D7 non-active waits when goalsVerified, D10 absent
+// drafts when draftsVerified) to StatusExpired under RankOutbox = 60 (RFC-0039 §8.3-§8.4).
+func ExpireClearedPulseItems(vaultDir string, clearedIncidents map[string]string, goalsVerified bool, activeWaitIncidents map[string]bool, draftsVerified bool, activeDraftIncidents map[string]bool, now time.Time) (int, error) {
+	if strings.TrimSpace(vaultDir) == "" {
+		return 0, nil
+	}
+	if len(clearedIncidents) == 0 && !goalsVerified && !draftsVerified {
+		return 0, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowStr := now.UTC().Format(time.RFC3339)
+	closed := 0
+	err := WithOutboxLock(vaultDir, func() error {
+		items, lErr := LoadAllUnlocked(vaultDir)
+		if lErr != nil || len(items) == 0 {
+			return lErr
+		}
+		dirty := false
+		for i := range items {
+			it := &items[i]
+			if IsClosedStatus(it.Status) || strings.TrimSpace(it.SourceSkill) != "pulse" {
+				continue
+			}
+			inc := strings.TrimSpace(it.IncidentKey)
+			if inc == "" {
+				continue
+			}
+			reason := ""
+			if r, ok := clearedIncidents[inc]; ok {
+				reason = strings.TrimSpace(r)
+				if reason == "" {
+					reason = "condition_cleared"
+				}
+			} else if goalsVerified && strings.HasPrefix(inc, "pulse:wait:") && !activeWaitIncidents[inc] {
+				reason = "condition_cleared"
+			} else if draftsVerified && strings.HasPrefix(inc, "pulse:draft:") && !activeDraftIncidents[inc] {
+				reason = "condition_cleared"
+			}
+			if reason == "" {
+				continue
+			}
+			it.PrevStatus = it.Status
+			it.Status = StatusExpired
+			it.AutoClosedAt = nowStr
+			it.AutoClosedReason = reason
+			it.SnoozeUntil = ""
+			it.WakePredicate = nil
+			it.UpdatedAt = nowStr
+			closed++
+			dirty = true
+		}
+		if !dirty {
+			return nil
+		}
+		return SaveCanonicalUnlocked(vaultDir, items)
+	})
+	return closed, err
+}

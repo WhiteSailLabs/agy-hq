@@ -1022,7 +1022,11 @@ func enqueueOutboxInterruptsFiltered(vaultDir, deskCID string, items []outbox.Ou
 			}
 			changed := false
 			for _, it := range items {
-				idemKey := sanitizeIdempotencyKey("outbox:" + it.ID)
+				rawIdem := "outbox:" + it.ID
+				if it.DispatchEpoch > 0 {
+					rawIdem = fmt.Sprintf("outbox:%s:e%d", it.ID, it.DispatchEpoch)
+				}
+				idemKey := sanitizeIdempotencyKey(rawIdem)
 				if hasSeenKey(st.RecentDeliveredKeys, idemKey, now) {
 					continue
 				}

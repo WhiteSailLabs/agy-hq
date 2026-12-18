@@ -52,6 +52,7 @@ pulse:
   cutoff_lead: "6h"
   min_slot_buffer: "45m"
   stale_draft_age: "4h"
+  workspace_needs_dwell: "0s"
 `
 	_ = os.MkdirAll(env.vaultDir, 0o700)
 	if err := os.WriteFile(filepath.Join(env.vaultDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
