@@ -1082,19 +1082,6 @@ type RemovedFrontDeskTrigger struct {
 	Kind   string `json:"kind"` // "conversation_cron" or "armed_trigger"
 }
 
-func appendUniqueKilledTaskID(list []string, taskID string) []string {
-	taskID = strings.TrimSpace(taskID)
-	if taskID == "" {
-		return list
-	}
-	for _, existing := range list {
-		if existing == taskID {
-			return list
-		}
-	}
-	return append(list, taskID)
-}
-
 // RemoveFrontDeskTrigger removes an obsolete ad-hoc chat cron or armed trigger from the active
 // Front Desk lease (front_desk.json) and records its TaskID in killedTaskIds so transcript
 // reconciliation never resurrects it. Never claims or replaces the Front Desk lease.
@@ -1132,7 +1119,7 @@ func RemoveFrontDeskTrigger(vaultDir, targetID string) (RemovedFrontDeskTrigger,
 					}
 					matched = true
 				}
-				fd.KilledTaskIDs = appendUniqueKilledTaskID(fd.KilledTaskIDs, ac.TaskID)
+				fd.KilledTaskIDs = store.AppendUniqueTrimmed(fd.KilledTaskIDs, ac.TaskID)
 				continue
 			}
 			kept = append(kept, ac)
@@ -1158,7 +1145,7 @@ func RemoveFrontDeskTrigger(vaultDir, targetID string) (RemovedFrontDeskTrigger,
 					}
 					matched = true
 				}
-				fd.KilledTaskIDs = appendUniqueKilledTaskID(fd.KilledTaskIDs, at.TaskID)
+				fd.KilledTaskIDs = store.AppendUniqueTrimmed(fd.KilledTaskIDs, at.TaskID)
 				delete(fd.ArmedTriggers, key)
 			}
 		}

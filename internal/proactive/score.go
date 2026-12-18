@@ -232,27 +232,6 @@ func CanSpawnPrep(prepSpawnsToday, activePrepared int, cfg Config) bool {
 	return true
 }
 
-func hasSignalFlag(flags []string, want string) bool {
-	for _, f := range flags {
-		if strings.EqualFold(strings.TrimSpace(f), want) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasImminentCorroboratedDeadline(it outbox.OutboxItem, now time.Time) bool {
-	if !it.DeadlineCorroborated || strings.TrimSpace(it.DeadlineAt) == "" {
-		return false
-	}
-	dl, err := time.Parse(time.RFC3339, strings.TrimSpace(it.DeadlineAt))
-	if err != nil {
-		return false
-	}
-	rem := dl.Sub(now)
-	return rem >= 0 && rem < 24*time.Hour
-}
-
 // matchLearnedTighten checks tighten-only Suppress:/Downrank: directives from rules/learned.md.
 // Because these rules can only demote (never promote), matching title/scope/skill is strictly fail-closed.
 func matchLearnedTighten(learnedRules string, item outbox.OutboxItem) (verdict string, matchedLine string) {
@@ -295,10 +274,10 @@ func EvaluateDeterministicGate(item outbox.OutboxItem, learnedRules string, cfg 
 	if item.Critical && !item.Tainted {
 		return outbox.EditorialGateDecision{Verdict: "surface", Reason: "critical_untainted"}
 	}
-	if hasImminentCorroboratedDeadline(item, now) {
+	if outbox.HasCorroboratedImminentDeadline(item, now) {
 		return outbox.EditorialGateDecision{Verdict: "surface", Reason: "corroborated_deadline_lt_24h"}
 	}
-	if hasSignalFlag(item.SignalFlags, "active_goal_match") || hasSignalFlag(item.SignalFlags, "waiting_on_reply") {
+	if outbox.HasSignalFlag(item, "active_goal_match") || outbox.HasSignalFlag(item, "waiting_on_reply") {
 		return outbox.EditorialGateDecision{Verdict: "surface", Reason: "goal_or_waiting_match"}
 	}
 	if v, line := matchLearnedTighten(learnedRules, item); v != "" {

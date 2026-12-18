@@ -550,13 +550,6 @@ func searchDiskCacheEnabled() bool {
 	return !store.InGoTest() || forceSearchCacheForTest.Load()
 }
 
-type journalSearchBucketStamp struct {
-	DirModNano     int64 `json:"m"`
-	FileCount      int   `json:"fc"`
-	TotalBytes     int64 `json:"tb"`
-	MaxFileModNano int64 `json:"fm"`
-}
-
 type journalSearchCacheDoc struct {
 	Title      string `json:"t"`
 	AbsPath    string `json:"ap"`
@@ -572,8 +565,8 @@ type journalSearchCacheFile struct {
 }
 
 type journalSearchDateBucket struct {
-	Stamp journalSearchBucketStamp `json:"st"`
-	Docs  []journalSearchCacheDoc  `json:"docs,omitempty"`
+	Stamp store.JSONDirStamp      `json:"st"`
+	Docs  []journalSearchCacheDoc `json:"docs,omitempty"`
 }
 
 func collectJournalSearchDocs(vaultDir string, includeArchive bool) []bm25Doc {
@@ -617,29 +610,6 @@ func collectJournalSearchDocs(vaultDir string, includeArchive bool) []bm25Doc {
 	return docs
 }
 
-func computeJournalSearchBucketStamp(datePath string, dirModNano int64) (journalSearchBucketStamp, []os.DirEntry) {
-	files, err := os.ReadDir(datePath)
-	if err != nil {
-		return journalSearchBucketStamp{DirModNano: dirModNano}, nil
-	}
-	st := journalSearchBucketStamp{DirModNano: dirModNano}
-	for _, f := range files {
-		if f.IsDir() || f.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(f.Name(), ".json") {
-			continue
-		}
-		info, iErr := f.Info()
-		if iErr != nil {
-			continue
-		}
-		st.FileCount++
-		st.TotalBytes += info.Size()
-		if mt := info.ModTime().UnixNano(); mt > st.MaxFileModNano {
-			st.MaxFileModNano = mt
-		}
-	}
-	return st, files
-}
-
 func collectJournalSearchDocsCached(vaultDir string) ([]bm25Doc, bool) {
 	journalRoot := filepath.Join(vaultDir, "memory", "journal")
 	dateDirs, err := os.ReadDir(journalRoot)
@@ -674,7 +644,7 @@ func collectJournalSearchDocsCached(vaultDir string) ([]bm25Doc, bool) {
 		}
 		dirMod := info.ModTime().UnixNano()
 		datePath := filepath.Join(journalRoot, dateName)
-		curStamp, files := computeJournalSearchBucketStamp(datePath, dirMod)
+		curStamp, files := store.ComputeJSONDirStamp(datePath, dirMod)
 		bucket, hit := disk.Dates[dateName]
 		if !hit || bucket.Stamp != curStamp {
 			var cachedDocs []journalSearchCacheDoc

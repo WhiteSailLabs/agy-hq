@@ -244,3 +244,27 @@ func ScrubForUntrustedOutput(vaultDir, text string) string {
 	}
 	return s
 }
+
+// PassesLuhn reports whether digits is a non-empty string of ASCII digits satisfying the Luhn checksum.
+func PassesLuhn(digits string) bool {
+	if len(digits) == 0 {
+		return false
+	}
+	sum := 0
+	alt := false
+	for i := len(digits) - 1; i >= 0; i-- {
+		if digits[i] < '0' || digits[i] > '9' {
+			return false
+		}
+		d := int(digits[i] - '0')
+		if alt {
+			d *= 2
+			if d > 9 {
+				d -= 9
+			}
+		}
+		sum += d
+		alt = !alt
+	}
+	return sum%10 == 0
+}

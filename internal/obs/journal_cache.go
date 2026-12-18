@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -24,37 +23,7 @@ func diskCachesEnabled() bool {
 	return !store.InGoTest() || forceDiskCachesForTest.Load()
 }
 
-type journalBucketStamp struct {
-	DirModNano     int64 `json:"m"`
-	FileCount      int   `json:"fc"`
-	TotalBytes     int64 `json:"tb"`
-	MaxFileModNano int64 `json:"fm"`
-}
-
-func computeJournalBucketStamp(datePath string, dirModNano int64) (journalBucketStamp, []os.DirEntry) {
-	files, err := os.ReadDir(datePath)
-	if err != nil {
-		return journalBucketStamp{DirModNano: dirModNano}, nil
-	}
-	st := journalBucketStamp{DirModNano: dirModNano}
-	for _, f := range files {
-		if f.IsDir() || f.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(f.Name(), ".json") {
-			continue
-		}
-		info, iErr := f.Info()
-		if iErr != nil {
-			continue
-		}
-		st.FileCount++
-		st.TotalBytes += info.Size()
-		if mt := info.ModTime().UnixNano(); mt > st.MaxFileModNano {
-			st.MaxFileModNano = mt
-		}
-	}
-	return st, files
-}
-
-func journalBucketCacheable(st journalBucketStamp, now time.Time) bool {
+func journalBucketCacheable(st store.JSONDirStamp, now time.Time) bool {
 	if st.DirModNano == 0 {
 		return false
 	}
@@ -74,7 +43,7 @@ type journalHintDiskRecord struct {
 }
 
 type journalDateDiskEntry struct {
-	Stamp journalBucketStamp      `json:"st"`
+	Stamp store.JSONDirStamp      `json:"st"`
 	Hints []journalHintDiskRecord `json:"h,omitempty"`
 }
 

@@ -69,17 +69,6 @@ func approvalCapsDir(vaultDir string) string {
 	return filepath.Join(vaultDir, "private", "approval_caps")
 }
 
-func canonicalVaultPath(vaultDir string) string {
-	abs, err := filepath.Abs(vaultDir)
-	if err != nil {
-		return filepath.Clean(vaultDir)
-	}
-	if real, rErr := filepath.EvalSymlinks(abs); rErr == nil && real != "" {
-		return filepath.Clean(real)
-	}
-	return filepath.Clean(abs)
-}
-
 func generateNonceCode(n int) (string, error) {
 	raw := make([]byte, n)
 	if _, err := rand.Read(raw); err != nil {
@@ -180,15 +169,6 @@ func lookupStepContentInFullTranscript(transcriptPath string, targetStep int) st
 	return ""
 }
 
-func hasSliceItem(items []string, want string) bool {
-	for _, it := range items {
-		if strings.EqualFold(strings.TrimSpace(it), want) {
-			return true
-		}
-	}
-	return false
-}
-
 // scanCompletedAskTranscriptSteps walks completed MODEL/GENERIC transcript steps strictly after
 // minStep from newest to oldest, lazily resolving truncated step content from transcript_full.jsonl
 // when needsFull returns true.
@@ -219,7 +199,7 @@ func scanCompletedAskTranscriptSteps(transcriptPath string, minStep int, needsFu
 			continue
 		}
 		content := st.Content
-		if needsFull != nil && needsFull(content) && hasSliceItem(st.TruncatedFields, "content") {
+		if needsFull != nil && needsFull(content) && store.ContainsFoldTrimmed(st.TruncatedFields, "content") {
 			if full := lookupStepContentInFullTranscript(transcriptPath, st.StepIndex); full != "" {
 				content = full
 			}
@@ -441,7 +421,7 @@ func VerifyAskAndMintCap(vaultDir, propID, shaPrefix, convID, transcriptPath str
 	capRec := CapRecord{
 		ProposalID: propID,
 		FullSHA256: fullSHA,
-		VaultCanon: canonicalVaultPath(vaultDir),
+		VaultCanon: store.CanonicalExistingPath(vaultDir),
 		ConvID:     convID,
 		CapSHA256:  sha256HexString(rawCap),
 		StepIndex:  matchedStepIdx,
@@ -494,7 +474,7 @@ func verifyCapExpiryTokenAndVault(label, expiresAt, rawTok, wantSHA, capVaultCan
 	if len(gotHash) != len(wantSHA) || subtle.ConstantTimeCompare([]byte(gotHash), []byte(wantSHA)) != 1 {
 		return fmt.Errorf("%s token mismatch", label)
 	}
-	if capVaultCanon != canonicalVaultPath(vaultDir) {
+	if capVaultCanon != store.CanonicalExistingPath(vaultDir) {
 		return fmt.Errorf("%s vault mismatch", label)
 	}
 	return nil
@@ -684,7 +664,7 @@ func mintWorkspaceExecCap(vaultDir string, prop Proposal, ttl time.Duration) (ex
 	rec := WorkspaceExecCapRecord{
 		ProposalID:  prop.ID,
 		ActionType:  prop.ActionType,
-		VaultCanon:  canonicalVaultPath(vaultDir),
+		VaultCanon:  store.CanonicalExistingPath(vaultDir),
 		Command:     prop.Command,
 		CommandArgv: append([]string(nil), prop.CommandArgv...),
 		TokenSHA256: sha256HexString(rawTok),

@@ -1236,7 +1236,7 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 	if strings.TrimSpace(item.DeadlineAt) == "" && strings.TrimSpace(item.RelevantUntil) == "" {
 		if inferred := inferRelativeStartRelevantUntil(item.Title, item.Summary, now); inferred != "" {
 			item.RelevantUntil = inferred
-			item.SignalFlags = appendUniqueStr(item.SignalFlags, "relative_time_inferred")
+			item.SignalFlags = store.AppendUniqueTrimmed(item.SignalFlags, "relative_time_inferred")
 		}
 	}
 
@@ -1293,7 +1293,7 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 					prev.Detector = strings.TrimSpace(item.Detector)
 				}
 				for _, sf := range item.SignalFlags {
-					prev.SignalFlags = appendUniqueStr(prev.SignalFlags, sf)
+					prev.SignalFlags = store.AppendUniqueTrimmed(prev.SignalFlags, sf)
 				}
 				if len(item.Evidence) > 0 {
 					prev.Evidence = item.Evidence
@@ -1302,7 +1302,7 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 					prev.Decisions = item.Decisions
 				}
 				for _, pid := range item.ProposalIDs {
-					prev.ProposalIDs = appendUniqueStr(prev.ProposalIDs, pid)
+					prev.ProposalIDs = store.AppendUniqueTrimmed(prev.ProposalIDs, pid)
 				}
 				if item.WakePredicate != nil {
 					prev.WakePredicate = item.WakePredicate
@@ -1389,7 +1389,7 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 						CreatedAt: nowStr,
 					})
 					for _, pid := range item.ProposalIDs {
-						existing[i].ProposalIDs = appendUniqueStr(existing[i].ProposalIDs, pid)
+						existing[i].ProposalIDs = store.AppendUniqueTrimmed(existing[i].ProposalIDs, pid)
 					}
 					existing[i].ConnectorAnchors = unionConnectorAnchors(existing[i].ConnectorAnchors, item.ConnectorAnchors)
 					if strings.TrimSpace(item.SourceEventAt) != "" {
@@ -1491,19 +1491,6 @@ func sameTrustPartition(a, b OutboxItem) bool {
 		return false
 	}
 	return strings.EqualFold(ac, bc) && strings.EqualFold(aa, ba)
-}
-
-func appendUniqueStr(slice []string, val string) []string {
-	val = strings.TrimSpace(val)
-	if val == "" {
-		return slice
-	}
-	for _, s := range slice {
-		if s == val {
-			return slice
-		}
-	}
-	return append(slice, val)
 }
 
 // List returns OutboxItems filtered by tier and status, automatically waking expired snoozes.

@@ -66,17 +66,6 @@ func bridgeApprovalCapsDir(vaultDir string) string {
 	return filepath.Join(vaultDir, "private", "approval_bridge_caps")
 }
 
-func canonicalVaultDir(vaultDir string) string {
-	abs, err := filepath.Abs(vaultDir)
-	if err != nil {
-		return filepath.Clean(vaultDir)
-	}
-	if real, rErr := filepath.EvalSymlinks(abs); rErr == nil && real != "" {
-		return filepath.Clean(real)
-	}
-	return filepath.Clean(abs)
-}
-
 func generateCallbackToken(prefix string) (string, string, error) {
 	var raw [24]byte // 192 bits -> 32 base64url chars without padding
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -106,7 +95,7 @@ func MintProposalActionTokens(vaultDir, bridgeFQID string, proposalIDs []string,
 		return nil, err
 	}
 
-	vaultCanon := canonicalVaultDir(vaultDir)
+	vaultCanon := store.CanonicalExistingPath(vaultDir)
 	seen := make(map[string]bool)
 	var actions []NotificationAction
 
@@ -267,7 +256,7 @@ func HandleCallback(ctx context.Context, vaultDir string, req CallbackRequest, n
 	if rec.BridgeID != fqid {
 		return CallbackResult{}, fmt.Errorf("callback token bridge mismatch (%s != %s)", rec.BridgeID, fqid)
 	}
-	if rec.VaultCanon != canonicalVaultDir(vaultDir) {
+	if rec.VaultCanon != store.CanonicalExistingPath(vaultDir) {
 		return CallbackResult{}, fmt.Errorf("callback token vault mismatch")
 	}
 	exp, err := time.Parse(time.RFC3339, rec.ExpiresAt)

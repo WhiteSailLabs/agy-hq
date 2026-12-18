@@ -30,10 +30,7 @@ const (
 	maxBriefServeBytes = 256 * 1024
 )
 
-var (
-	reSafeBriefID          = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-	rePreparedSlugNonAlnum = regexp.MustCompile(`[^a-z0-9]+`)
-)
+var reSafeBriefID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // preparedThreadSpawner allows unit tests to intercept PR-2b Open Thread spawns without touching live LS.
 var preparedThreadSpawner = func(vaultDir, title, prompt, modelID string, requireLS bool, onCreated func(string)) (string, error) {
@@ -385,15 +382,10 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 			if registered {
 				return
 			}
-			slug := uniquePreparedTaskSlug(vaultDir, spec.Slug, cid)
+			slug := kernel.UniqueTaskSlug(vaultDir, spec.Slug, cid)
 			readerFor := ""
 			if item.Tainted {
-				resolvedAcct := watcher.ResolveDefaultAccount(vaultDir, item.Connector, item.Account)
-				if anchor := needsme.CanonicalThreadAnchor(item.Connector, resolvedAcct, item.ThreadKey); anchor != "" {
-					readerFor = anchor
-				} else {
-					readerFor = "item:" + id
-				}
+				readerFor = taintReaderAnchor(vaultDir, item, id)
 			}
 			if rErr := kernel.RegisterTask(vaultDir, kernel.ActiveTask{
 				TaskSlug:       slug,
@@ -416,11 +408,7 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 		convID, err := preparedThreadSpawner(vaultDir, spec.Title, spec.Prompt, modelID, item.Tainted, register)
 		if err != nil {
 			if item.Tainted && errors.Is(err, kernel.ErrLSUnavailable) {
-				resolvedAcct := watcher.ResolveDefaultAccount(vaultDir, item.Connector, item.Account)
-				readerFor := needsme.CanonicalThreadAnchor(item.Connector, resolvedAcct, item.ThreadKey)
-				if readerFor == "" {
-					readerFor = "item:" + id
-				}
+				readerFor := taintReaderAnchor(vaultDir, item, id)
 				payload := map[string]interface{}{
 					"ok":    false,
 					"code":  "reader_unavailable",
@@ -470,51 +458,17 @@ type openThreadSpec struct {
 	Prompt  string
 }
 
-func sanitizePreparedSlug(raw string) string {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	s = rePreparedSlugNonAlnum.ReplaceAllString(s, "-")
-	s = strings.Trim(s, "-")
-	if len(s) > 64 {
-		s = strings.TrimRight(s[:64], "-")
+func taintReaderAnchor(vaultDir string, item outbox.OutboxItem, id string) string {
+	resolvedAcct := watcher.ResolveDefaultAccount(vaultDir, item.Connector, item.Account)
+	if anchor := taint.CanonicalThreadAnchor(item.Connector, resolvedAcct, item.ThreadKey); anchor != "" {
+		return anchor
 	}
-	return s
-}
-
-func uniquePreparedTaskSlug(vaultDir, baseSlug, convID string) string {
-	tasks, err := kernel.ListTasks(vaultDir)
-	if err != nil {
-		return baseSlug
-	}
-	taken := func(slug string) bool {
-		for _, t := range tasks {
-			if t.TaskSlug == slug && t.ConversationID != "" && !strings.EqualFold(strings.TrimSpace(t.ConversationID), strings.TrimSpace(convID)) {
-				return true
-			}
-		}
-		return false
-	}
-	if !taken(baseSlug) {
-		return baseSlug
-	}
-	short := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(convID), "-", ""))
-	if len(short) > 8 {
-		short = short[:8]
-	}
-	if short != "" {
-		if cand := baseSlug + "-" + short; !taken(cand) {
-			return cand
-		}
-	}
-	for i := 2; ; i++ {
-		if cand := fmt.Sprintf("%s-%d", baseSlug, i); !taken(cand) {
-			return cand
-		}
-	}
+	return "item:" + id
 }
 
 func buildOpenThreadSpec(vaultDir string, item outbox.OutboxItem) openThreadSpec {
 	itemID := strings.TrimSpace(item.ID)
-	idSlug := sanitizePreparedSlug(itemID)
+	idSlug := kernel.SanitizeSlug(itemID, 64)
 	if idSlug == "" {
 		idSlug = "item"
 	}
@@ -536,11 +490,11 @@ func buildOpenThreadSpec(vaultDir string, item outbox.OutboxItem) openThreadSpec
 			Prompt:  prompt,
 		}
 	}
-	scope := sanitizePreparedSlug(item.Scope)
+	scope := kernel.SanitizeSlug(item.Scope, 64)
 	if scope == "" || scope == "conv" {
 		scope = "prepared"
 	}
-	slug := sanitizePreparedSlug(item.SuggestedSlug)
+	slug := kernel.SanitizeSlug(item.SuggestedSlug, 64)
 	if slug == "" || strings.HasPrefix(slug, "conv-") {
 		slug = scope + "-" + idSlug
 	}

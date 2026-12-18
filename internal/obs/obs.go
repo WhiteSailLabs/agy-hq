@@ -521,7 +521,7 @@ func currentObsMetaStamps(vaultDir, brainDir string) obsMetaStamps {
 }
 
 type journalDateCacheEntry struct {
-	stamp journalBucketStamp
+	stamp store.JSONDirStamp
 	hints []transcriptCandidate
 }
 
@@ -952,7 +952,7 @@ func discoverTranscriptsCached(vaultDir string, journalCache map[string]journalD
 			if dInfo, iErr := d.Info(); iErr == nil {
 				dirMod = dInfo.ModTime().UnixNano()
 			}
-			curStamp, files := computeJournalBucketStamp(datePath, dirMod)
+			curStamp, files := store.ComputeJSONDirStamp(datePath, dirMod)
 			var dateHints []transcriptCandidate
 			if journalCache != nil && curStamp.DirModNano != 0 {
 				if cachedDate, ok := journalCache[dateName]; ok && cachedDate.stamp == curStamp {

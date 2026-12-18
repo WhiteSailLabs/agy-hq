@@ -70,18 +70,8 @@ func tokenHashEqual(a, b string) bool {
 }
 
 func loadBriefReaderTokensUnlocked(vaultDir string) ([]BriefReaderTokenRecord, error) {
-	raw, err := os.ReadFile(briefReaderTokensPath(vaultDir))
+	list, err := store.ReadJSONOrDefault[[]BriefReaderTokenRecord](briefReaderTokensPath(vaultDir), nil)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var list []BriefReaderTokenRecord
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		return nil, nil
-	}
-	if err := json.Unmarshal(raw, &list); err != nil {
 		return nil, err
 	}
 	return list, nil
@@ -295,18 +285,8 @@ func HasActiveBriefReaderIssuer(vaultDir, convID string, now time.Time) bool {
 }
 
 func loadReaderTokensUnlocked(vaultDir string) ([]ReaderTokenRecord, error) {
-	raw, err := os.ReadFile(readerTokensPath(vaultDir))
+	list, err := store.ReadJSONOrDefault[[]ReaderTokenRecord](readerTokensPath(vaultDir), nil)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		return nil, nil
-	}
-	var list []ReaderTokenRecord
-	if err := json.Unmarshal(raw, &list); err != nil {
 		return nil, err
 	}
 	return list, nil
@@ -328,7 +308,10 @@ func MintReaderToken(vaultDir, targetKind, targetKey, itemID string, now time.Ti
 		if err := ensurePrivateTaintDir(vaultDir); err != nil {
 			return err
 		}
-		list, _ := loadReaderTokensUnlocked(vaultDir)
+		list, err := loadReaderTokensUnlocked(vaultDir)
+		if err != nil {
+			list = nil
+		}
 		var kept []ReaderTokenRecord
 		for _, r := range list {
 			if exp, pErr := time.Parse(time.RFC3339, r.ExpiresAt); pErr == nil && now.Before(exp) {

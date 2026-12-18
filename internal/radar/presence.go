@@ -164,15 +164,6 @@ func IsIdle(pres PresenceState, now time.Time, threshold time.Duration) bool {
 	return now.Sub(last) >= threshold
 }
 
-func isDateOnly(raw string) bool {
-	s := strings.TrimSpace(raw)
-	if len(s) != 10 {
-		return false
-	}
-	_, err := time.Parse("2006-01-02", s)
-	return err == nil
-}
-
 // IsOOO reports whether the user is currently in an `outOfOffice` calendar slot evaluated in the
 // active timezone. Fails open (returns false) when `calendar_cache.json` is missing or older than 4h.
 // All-day Google Calendar `end.date` values are treated as exclusive local midnight in active TZ.
@@ -193,7 +184,7 @@ func IsOOO(vaultDir string, now time.Time) (bool, string) {
 		if rs == "declined" {
 			continue
 		}
-		if slot.AllDay || isDateOnly(slot.StartAt) {
+		if slot.AllDay || pulse.IsDateOnly(slot.StartAt) {
 			start, okS := time.ParseInLocation("2006-01-02", strings.TrimSpace(slot.StartAt), loc)
 			if okS != nil {
 				if parsed, ok := kernel.ParseFlexibleTime(slot.StartAt, tz); ok {
@@ -204,7 +195,7 @@ func IsOOO(vaultDir string, now time.Time) (bool, string) {
 				}
 			}
 			var end time.Time
-			if isDateOnly(slot.EndAt) {
+			if pulse.IsDateOnly(slot.EndAt) {
 				if parsedEnd, pErr := time.ParseInLocation("2006-01-02", strings.TrimSpace(slot.EndAt), loc); pErr == nil {
 					end = parsedEnd
 				}
@@ -298,7 +289,7 @@ func FirstTimedMeetingMinute(vaultDir string, now time.Time, loc *time.Location)
 	best := 24 * 60
 	found := false
 	for _, slot := range slots {
-		if slot.AllDay || isDateOnly(slot.StartAt) {
+		if slot.AllDay || pulse.IsDateOnly(slot.StartAt) {
 			continue
 		}
 		et := strings.ToLower(strings.TrimSpace(slot.EventType))

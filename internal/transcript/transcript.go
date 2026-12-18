@@ -48,17 +48,8 @@ type RawStep struct {
 
 // ParseStepTime parses RFC3339Nano / RFC3339 timestamps recorded on transcript steps.
 func ParseStepTime(raw string) time.Time {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return time.Time{}
-	}
-	if ts, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return ts
-	}
-	if ts, err := time.Parse(time.RFC3339, s); err == nil {
-		return ts
-	}
-	return time.Time{}
+	ts, _ := store.ParseRFC3339(raw)
+	return ts
 }
 
 // CleanUserPrompt strips Antigravity <USER_REQUEST> and <ADDITIONAL_METADATA> wrappers.

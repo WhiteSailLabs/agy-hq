@@ -4,6 +4,7 @@ import (
 	"html"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var (
@@ -196,4 +197,43 @@ func ShortConvID(id string) string {
 		return "unknown"
 	}
 	return id
+}
+
+// ParseRFC3339 parses a trimmed RFC3339 or RFC3339Nano timestamp.
+func ParseRFC3339(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return ts, true
+	}
+	if ts, err := time.Parse(time.RFC3339, s); err == nil {
+		return ts, true
+	}
+	return time.Time{}, false
+}
+
+// AppendUniqueTrimmed appends trimmed val to slice when non-empty and not already present.
+func AppendUniqueTrimmed(slice []string, val string) []string {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return slice
+	}
+	for _, existing := range slice {
+		if existing == val {
+			return slice
+		}
+	}
+	return append(slice, val)
+}
+
+// ContainsFoldTrimmed reports whether any element in items equals want case-insensitively after trimming whitespace.
+func ContainsFoldTrimmed(items []string, want string) bool {
+	for _, it := range items {
+		if strings.EqualFold(strings.TrimSpace(it), want) {
+			return true
+		}
+	}
+	return false
 }

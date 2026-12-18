@@ -600,3 +600,47 @@ func WriteArtifact(path string, content []byte, summary string, now time.Time, p
 	}
 	return WriteAtomic(path+".metadata.json", append(metaBytes, '\n'), perm)
 }
+
+// CanonicalExistingPath returns the cleaned absolute path of p, resolving symlinks when p exists.
+func CanonicalExistingPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	if realPath, rErr := filepath.EvalSymlinks(abs); rErr == nil && realPath != "" {
+		return filepath.Clean(realPath)
+	}
+	return filepath.Clean(abs)
+}
+
+// JSONDirStamp summarizes the non-symlink *.json files inside a directory for disk-cache invalidation.
+type JSONDirStamp struct {
+	DirModNano     int64 `json:"m"`
+	FileCount      int   `json:"fc"`
+	TotalBytes     int64 `json:"tb"`
+	MaxFileModNano int64 `json:"fm"`
+}
+
+// ComputeJSONDirStamp reads dirPath once and returns its JSONDirStamp alongside its directory entries.
+func ComputeJSONDirStamp(dirPath string, dirModNano int64) (JSONDirStamp, []os.DirEntry) {
+	files, err := os.ReadDir(dirPath)
+	if err != nil {
+		return JSONDirStamp{DirModNano: dirModNano}, nil
+	}
+	st := JSONDirStamp{DirModNano: dirModNano}
+	for _, f := range files {
+		if f.IsDir() || f.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(f.Name(), ".json") {
+			continue
+		}
+		info, iErr := f.Info()
+		if iErr != nil {
+			continue
+		}
+		st.FileCount++
+		st.TotalBytes += info.Size()
+		if mt := info.ModTime().UnixNano(); mt > st.MaxFileModNano {
+			st.MaxFileModNano = mt
+		}
+	}
+	return st, files
+}

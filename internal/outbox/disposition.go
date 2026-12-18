@@ -3,6 +3,8 @@ package outbox
 import (
 	"strings"
 	"time"
+
+	"github.com/zjshen14/agy-hq/internal/store"
 )
 
 // Closed set of read-time outbox dispositions produced by Classify (RFC-0039 §4.1).
@@ -72,10 +74,10 @@ func HasBrief(it OutboxItem) bool {
 
 // FirstSurfacedAt returns immutable ConsoleSurfacedAt if set, else CreatedAt (RFC-0039 M6).
 func FirstSurfacedAt(it OutboxItem) (time.Time, bool) {
-	if ts, ok := parseRFC3339Trim(it.ConsoleSurfacedAt); ok {
+	if ts, ok := store.ParseRFC3339(it.ConsoleSurfacedAt); ok {
 		return ts, true
 	}
-	return parseRFC3339Trim(it.CreatedAt)
+	return store.ParseRFC3339(it.CreatedAt)
 }
 
 // FreshClock returns FirstSurfacedAt for tainted items (cannot be extended by sender updates)
@@ -84,26 +86,26 @@ func FreshClock(it OutboxItem) (time.Time, bool) {
 	if it.Tainted {
 		return FirstSurfacedAt(it)
 	}
-	if ts, ok := parseRFC3339Trim(it.UpdatedAt); ok {
+	if ts, ok := store.ParseRFC3339(it.UpdatedAt); ok {
 		return ts, true
 	}
-	return parseRFC3339Trim(it.CreatedAt)
+	return store.ParseRFC3339(it.CreatedAt)
 }
 
 // DeliveredClock returns the earliest-authority delivery timestamp for an item (RFC-0039 §4.1).
 func DeliveredClock(it OutboxItem) (time.Time, bool) {
 	for _, raw := range []string{it.DeliveredAt, it.FrontDeskDeliveredAt, it.MobileQueuedAt, it.ConsoleSurfacedAt} {
-		if ts, ok := parseRFC3339Trim(raw); ok {
+		if ts, ok := store.ParseRFC3339(raw); ok {
 			return ts, true
 		}
 	}
 	if it.Tainted {
-		return parseRFC3339Trim(it.CreatedAt)
+		return store.ParseRFC3339(it.CreatedAt)
 	}
-	if ts, ok := parseRFC3339Trim(it.UpdatedAt); ok {
+	if ts, ok := store.ParseRFC3339(it.UpdatedAt); ok {
 		return ts, true
 	}
-	return parseRFC3339Trim(it.CreatedAt)
+	return store.ParseRFC3339(it.CreatedAt)
 }
 
 // IsDueWake reports whether a snoozed item is due to wake on read without mutating disk (RFC-0039 M9, R3-7).
@@ -119,7 +121,7 @@ func IsDueWake(it OutboxItem, isHealthy ConnectorHealthFunc, now time.Time) bool
 		due, _ := EvaluateWakePredicate(it.WakePredicate, nil, isHealthy, now)
 		return due
 	}
-	wakeAt, ok := parseRFC3339Trim(it.SnoozeUntil)
+	wakeAt, ok := store.ParseRFC3339(it.SnoozeUntil)
 	return ok && !now.Before(wakeAt)
 }
 
@@ -369,13 +371,13 @@ func Classify(it OutboxItem, ctx ClassifyContext, now time.Time) ClassifyResult 
 	passesRule9 := qualifiesForAsk(it, tier, liveDecs)
 
 	// Rule 8: RelevantUntil passed (moot clock).
-	if relAt, ok := parseRFC3339Trim(it.RelevantUntil); ok && now.After(relAt) {
+	if relAt, ok := store.ParseRFC3339(it.RelevantUntil); ok && now.After(relAt) {
 		if !it.Tainted {
 			res.Disposition = DispSettled
 			res.Reason = "moot"
 			return res
 		}
-		if it.RelevantUntilCorroborated && !hasSignalFlag(it, "relative_time_inferred") && passesRule9 {
+		if it.RelevantUntilCorroborated && !HasSignalFlag(it, "relative_time_inferred") && passesRule9 {
 			res.Disposition = DispAskStale
 			res.Reason = "moot_claimed"
 			return res
@@ -386,7 +388,7 @@ func Classify(it OutboxItem, ctx ClassifyContext, now time.Time) ClassifyResult 
 	// Rule 9: fresh ask vs aged ask_stale.
 	if passesRule9 {
 		if it.DeadlineCorroborated {
-			if dl, ok := parseRFC3339Trim(it.DeadlineAt); ok && !now.After(dl.Add(AskOverdueFreshWindow)) {
+			if dl, ok := store.ParseRFC3339(it.DeadlineAt); ok && !now.After(dl.Add(AskOverdueFreshWindow)) {
 				res.Disposition = DispAsk
 				res.Reason = "ask"
 				return res
@@ -426,7 +428,7 @@ func Classify(it OutboxItem, ctx ClassifyContext, now time.Time) ClassifyResult 
 
 	// Rule 11: brief_rollup with brief within 7d created and pending/dueWake or <=48h delivered.
 	if tier == TierBriefRollup && HasBrief(it) {
-		if cr, ok := parseRFC3339Trim(it.CreatedAt); ok && !now.After(cr.Add(FYICreatedFreshWindow)) {
+		if cr, ok := store.ParseRFC3339(it.CreatedAt); ok && !now.After(cr.Add(FYICreatedFreshWindow)) {
 			if status == StatusPending || dueWake {
 				res.Disposition = DispFYI
 				res.Reason = "fyi_pending"
@@ -491,25 +493,7 @@ func isDerivedStatefulPulse(it OutboxItem) bool {
 	return strings.HasPrefix(inc, "pulse:wait:") || strings.HasPrefix(inc, "pulse:ws:")
 }
 
-func hasSignalFlag(it OutboxItem, flag string) bool {
-	for _, f := range it.SignalFlags {
-		if strings.EqualFold(strings.TrimSpace(f), flag) {
-			return true
-		}
-	}
-	return false
-}
-
-func parseRFC3339Trim(raw string) (time.Time, bool) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return time.Time{}, false
-	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t, true
-	}
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return t, true
-	}
-	return time.Time{}, false
+// HasSignalFlag reports whether it.SignalFlags contains flag (case-insensitive, trimmed).
+func HasSignalFlag(it OutboxItem, flag string) bool {
+	return store.ContainsFoldTrimmed(it.SignalFlags, flag)
 }

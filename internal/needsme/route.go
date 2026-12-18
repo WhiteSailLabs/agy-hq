@@ -173,9 +173,9 @@ func buildRouteIndex(vaultDir string, tasks []kernel.ActiveTask, wsEntries []wor
 			// Fenced / granted / v2-tainted sessions are never routing targets (§3.2, §4.4).
 			continue
 		}
-		ts, okTS := parseTS(tk.LastUpdatedAt)
+		ts, okTS := store.ParseRFC3339(tk.LastUpdatedAt)
 		if !okTS {
-			ts, _ = parseTS(tk.CreatedAt)
+			ts, _ = store.ParseRFC3339(tk.CreatedAt)
 		}
 		var idleAge time.Duration
 		if !ts.IsZero() && now.After(ts) {
@@ -422,7 +422,7 @@ func FindReusableThreadReader(vaultDir string, tasks []kernel.ActiveTask, conn, 
 		if !matchesReaderFor && !matchesTaint {
 			continue
 		}
-		ts, _ := parseTS(t.LastUpdatedAt)
+		ts, _ := store.ParseRFC3339(t.LastUpdatedAt)
 		if !found || ts.After(bestTS) || (ts.Equal(bestTS) && t.TaskSlug < best.TaskSlug) {
 			best = t
 			bestTS = ts
@@ -598,11 +598,11 @@ func ResolveStagedReaderMode(vaultDir string, it outbox.OutboxItem, now time.Tim
 	if minTSRaw == "" {
 		minTSRaw = strings.TrimSpace(it.UpdatedAt)
 	}
-	minFetchAt, _ := parseTS(minTSRaw)
+	minFetchAt, _ := store.ParseRFC3339(minTSRaw)
 	if !watcher.IsStagedThreadFreshForEvents(env, minFetchAt) {
 		return false, "popover_note"
 	}
-	if fs, okFS := parseTS(env.FetchStartedAt); okFS && now.Sub(fs) >= 72*time.Hour {
+	if fs, okFS := store.ParseRFC3339(env.FetchStartedAt); okFS && now.Sub(fs) >= 72*time.Hour {
 		return false, "popover_note"
 	}
 	return true, "direct"
@@ -1349,7 +1349,7 @@ func deriveViewRouting(
 	activeFiledByAnchor := make(map[string]kernel.FiledRule)
 	for _, r := range tl.FiledRules {
 		if r.ExpiresAt != "" {
-			if exp, okExp := parseTS(r.ExpiresAt); okExp && !now.Before(exp) {
+			if exp, okExp := store.ParseRFC3339(r.ExpiresAt); okExp && !now.Before(exp) {
 				continue
 			}
 		}

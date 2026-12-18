@@ -74,8 +74,8 @@ func buildSignGroups(
 	}
 	sorted := append([]approvals.Proposal(nil), pending...)
 	sort.SliceStable(sorted, func(i, j int) bool {
-		ti, ei := parseTS(sorted[i].ExpiresAt)
-		tj, ej := parseTS(sorted[j].ExpiresAt)
+		ti, ei := store.ParseRFC3339(sorted[i].ExpiresAt)
+		tj, ej := store.ParseRFC3339(sorted[j].ExpiresAt)
 		if ei != ej {
 			return ei
 		}
@@ -107,8 +107,8 @@ func buildSignGroups(
 			continue
 		}
 		sort.SliceStable(groupProps, func(i, j int) bool {
-			ti, ei := parseTS(groupProps[i].ExpiresAt)
-			tj, ej := parseTS(groupProps[j].ExpiresAt)
+			ti, ei := store.ParseRFC3339(groupProps[i].ExpiresAt)
+			tj, ej := store.ParseRFC3339(groupProps[j].ExpiresAt)
 			if ei != ej {
 				return ei
 			}
@@ -175,8 +175,8 @@ func buildSignGroups(
 	}
 
 	sort.SliceStable(groups, func(i, j int) bool {
-		ti, ei := parseTS(groups[i].Rows[0].ExpiresAt)
-		tj, ej := parseTS(groups[j].Rows[0].ExpiresAt)
+		ti, ei := store.ParseRFC3339(groups[i].Rows[0].ExpiresAt)
+		tj, ej := store.ParseRFC3339(groups[j].Rows[0].ExpiresAt)
 		if ei != ej {
 			return ei
 		}
@@ -240,7 +240,7 @@ func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, rela
 	expAt := strings.TrimSpace(p.ExpiresAt)
 	expLabel := ""
 	urgent := false
-	if ts, ok := parseTS(expAt); ok {
+	if ts, ok := store.ParseRFC3339(expAt); ok {
 		expLabel = formatStableTime(ts, now.Location())
 		if ts.Sub(now) <= 2*time.Hour {
 			urgent = true
@@ -345,7 +345,7 @@ func buildTimedOutCards(vaultDir string, recs []approvals.InterventionRecord, do
 		}
 		expTS := strings.TrimSpace(rec.Timestamp)
 		expText := expTS
-		if ts, ok := parseTS(expTS); ok {
+		if ts, ok := store.ParseRFC3339(expTS); ok {
 			expText = formatStableTime(ts, now.Location())
 		}
 		out = append(out, TimedOutCard{
@@ -398,7 +398,7 @@ func buildAskCard(entry ItemEntry, now time.Time) Card {
 	overdue := false
 	dueSoon := false
 	urgent := it.Critical && !it.Tainted
-	if ts, ok := parseTS(dlAt); ok {
+	if ts, ok := store.ParseRFC3339(dlAt); ok {
 		dlTS = ts
 		dlText = formatStableTime(ts, now.Location())
 		if it.DeadlineCorroborated && !it.Tainted {
@@ -599,7 +599,7 @@ func buildWaitCard(ow kernel.OverdueWaitingSummary, donor *ItemEntry, now time.T
 	cardID := fmt.Sprintf("wait:%s:%s", ow.GoalSlug, w.ID)
 	muteKey := fmt.Sprintf("d7:wait:%s:%s", ow.GoalSlug, w.ID)
 	absorbKey := fmt.Sprintf("pulse:wait:%s:%s", ow.GoalSlug, w.ID)
-	dlTS, dlOK := parseTS(w.FollowUpAfter)
+	dlTS, dlOK := store.ParseRFC3339(w.FollowUpAfter)
 	overdue := dlOK && !now.Before(dlTS)
 	dlText := ""
 	if dlOK {
@@ -702,7 +702,7 @@ func buildWaitCard(ow kernel.OverdueWaitingSummary, donor *ItemEntry, now time.T
 	if restageOpt != nil {
 		body += " · prior draft expired"
 	}
-	sentTS, sentOK := parseTS(w.SentAt)
+	sentTS, sentOK := store.ParseRFC3339(w.SentAt)
 	ageAt := ""
 	ageFallback := ""
 	if sentOK {
@@ -758,7 +758,7 @@ func buildWorkspaceCard(ws workspace.SurfaceEntry, needIDs []string, firstSeen, 
 	if !firstSeen.IsZero() {
 		ageAt = firstSeen.UTC().Format(time.RFC3339)
 		ageFallback = formatStableTime(firstSeen, now.Location())
-	} else if ts, ok := parseTS(ws.RefreshedAt); ok {
+	} else if ts, ok := store.ParseRFC3339(ws.RefreshedAt); ok {
 		ageAt = ts.UTC().Format(time.RFC3339)
 		ageFallback = formatStableTime(ts, now.Location())
 	}
@@ -799,7 +799,7 @@ func buildWorkspaceCard(ws workspace.SurfaceEntry, needIDs []string, firstSeen, 
 	cpWS := ws
 	fresh := firstSeen
 	if fresh.IsZero() {
-		fresh, _ = parseTS(ws.RefreshedAt)
+		fresh, _ = store.ParseRFC3339(ws.RefreshedAt)
 	}
 	return Card{
 		ID:          cardID,

@@ -773,7 +773,7 @@ func CleanNestedTasks(vaultDir string) ([]string, error) {
 		if strings.TrimSpace(createdAt) == "" {
 			return true
 		}
-		if ts := parseFlexibleRFC3339(createdAt); !ts.IsZero() {
+		if ts, ok := store.ParseRFC3339(createdAt); ok && !ts.IsZero() {
 			return ts.In(time.Local).Format("2006-01-02") == todayLocal
 		}
 		return false

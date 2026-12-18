@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/zjshen14/agy-hq/internal/redact"
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
@@ -98,29 +99,6 @@ func ParseProfileSectionAndKey(section, key string) (string, string) {
 	return normalizeProfileSection(sec), normalizeProfileKey(k)
 }
 
-func passesLuhn(digits string) bool {
-	if len(digits) < 13 || len(digits) > 19 {
-		return false
-	}
-	sum := 0
-	alt := false
-	for i := len(digits) - 1; i >= 0; i-- {
-		d := int(digits[i] - '0')
-		if d < 0 || d > 9 {
-			return false
-		}
-		if alt {
-			d *= 2
-			if d > 9 {
-				d -= 9
-			}
-		}
-		sum += d
-		alt = !alt
-	}
-	return sum%10 == 0
-}
-
 func containsPaymentCardNumber(val string) bool {
 	for _, span := range reProfileDigitSpan.FindAllString(val, -1) {
 		var digits strings.Builder
@@ -130,7 +108,7 @@ func containsPaymentCardNumber(val string) bool {
 			}
 		}
 		d := digits.String()
-		if len(d) >= 13 && len(d) <= 19 && passesLuhn(d) {
+		if len(d) >= 13 && len(d) <= 19 && redact.PassesLuhn(d) {
 			return true
 		}
 	}

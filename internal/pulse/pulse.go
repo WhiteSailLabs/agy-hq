@@ -188,7 +188,8 @@ func SaveCalendarCache(ctx context.Context, vaultDir string, slots []CalendarSlo
 	})
 }
 
-func isDateOnly(raw string) bool {
+// IsDateOnly reports whether raw is a trimmed YYYY-MM-DD calendar date.
+func IsDateOnly(raw string) bool {
 	s := strings.TrimSpace(raw)
 	if len(s) != 10 {
 		return false
@@ -372,7 +373,7 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 
 	// --- D1: pre_meeting_prep (RFC-0038: skip when calendar cache missing/stale; gate on organizer.self & RSVP) ---
 	for _, slot := range calSlots {
-		if slot.AllDay || isDateOnly(slot.StartAt) {
+		if slot.AllDay || IsDateOnly(slot.StartAt) {
 			continue
 		}
 		eventType := strings.ToLower(strings.TrimSpace(slot.EventType))

@@ -252,14 +252,7 @@ func EstimateUsageCostUSD(u UsageDelta) float64 {
 	// Paid-tier gemini-3.8-live unit pricing: audio in $3/1M, audio out $12/1M, text in $0.75/1M, text out $4.50/1M.
 	inAudio := float64(u.AudioInputTokens) * (3.00 / 1_000_000.0)
 	outAudio := float64(u.AudioOutTokens) * (12.00 / 1_000_000.0)
-	textIn := float64(maxInt64(0, u.PromptTokens-u.AudioInputTokens)) * (0.75 / 1_000_000.0)
-	textOut := float64(maxInt64(0, u.CandidateTokens-u.AudioOutTokens)) * (4.50 / 1_000_000.0)
+	textIn := float64(max(0, u.PromptTokens-u.AudioInputTokens)) * (0.75 / 1_000_000.0)
+	textOut := float64(max(0, u.CandidateTokens-u.AudioOutTokens)) * (4.50 / 1_000_000.0)
 	return inAudio + outAudio + textIn + textOut
-}
-
-func maxInt64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
 }

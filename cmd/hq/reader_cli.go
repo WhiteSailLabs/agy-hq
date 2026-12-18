@@ -25,9 +25,8 @@ import (
 )
 
 var (
-	reReaderSlugNonAlnum = regexp.MustCompile(`[^a-z0-9]+`)
-	reCLIBareDigits      = regexp.MustCompile(`^\d+$`)
-	reCLIAnchorChange    = regexp.MustCompile(`^change:[a-z0-9_.-]+:[A-Za-z0-9_./#-]{2,128}$`)
+	reCLIBareDigits   = regexp.MustCompile(`^\d+$`)
+	reCLIAnchorChange = regexp.MustCompile(`^change:[a-z0-9_.-]+:[A-Za-z0-9_./#-]{2,128}$`)
 )
 
 // authorizeSelfTaintRead enforces the RFC-0040 §3.3 5-branch self-taint allowlist so a normal
@@ -179,15 +178,10 @@ type readerTargetSpec struct {
 }
 
 func sanitizeReaderSlug(raw string) string {
-	s := reReaderSlugNonAlnum.ReplaceAllString(strings.ToLower(strings.TrimSpace(raw)), "-")
-	s = strings.Trim(s, "-")
-	if len(s) > 40 {
-		s = strings.TrimRight(s[:40], "-")
+	if s := kernel.SanitizeSlug(raw, 40); s != "" {
+		return s
 	}
-	if s == "" {
-		return "target"
-	}
-	return s
+	return "target"
 }
 
 func resolveConnectorID(vaultDir, rawConn string) string {
@@ -299,38 +293,6 @@ func resolveReaderTarget(vaultDir, itemID, callID, gchatSpace, gchatAcct, gchatT
 	}, nil
 }
 
-func uniqueReaderTaskSlug(vaultDir, baseSlug, convID string) string {
-	tasks, err := kernel.ListTasks(vaultDir)
-	if err != nil {
-		return baseSlug
-	}
-	taken := func(slug string) bool {
-		for _, t := range tasks {
-			if t.TaskSlug == slug && t.ConversationID != "" && !strings.EqualFold(strings.TrimSpace(t.ConversationID), strings.TrimSpace(convID)) {
-				return true
-			}
-		}
-		return false
-	}
-	if !taken(baseSlug) {
-		return baseSlug
-	}
-	short := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(convID), "-", ""))
-	if len(short) > 8 {
-		short = short[:8]
-	}
-	if short != "" {
-		if cand := baseSlug + "-" + short; !taken(cand) {
-			return cand
-		}
-	}
-	for i := 2; ; i++ {
-		if cand := fmt.Sprintf("%s-%d", baseSlug, i); !taken(cand) {
-			return cand
-		}
-	}
-}
-
 func runReaderCLI(vaultDir string, args []string) {
 	sub, rest := splitSubcommand(args, "")
 	switch sub {
@@ -396,7 +358,7 @@ func runReaderCLI(vaultDir string, args []string) {
 			if registered {
 				return
 			}
-			slug := uniqueReaderTaskSlug(vaultDir, spec.Slug, cid)
+			slug := kernel.UniqueTaskSlug(vaultDir, spec.Slug, cid)
 			if rErr := kernel.RegisterTask(vaultDir, kernel.ActiveTask{
 				TaskSlug:       slug,
 				Title:          spec.Title,

@@ -777,7 +777,7 @@ func InspectSidebarSyncQueue(vaultDir string) SidebarSyncQueueStatus {
 		if st.LastErrorSample == "" && it.LastError != "" {
 			st.LastErrorSample = it.LastError
 		}
-		if ts := parseFlexibleRFC3339(it.EnqueuedAt); !ts.IsZero() && (oldest.IsZero() || ts.Before(oldest)) {
+		if ts, ok := store.ParseRFC3339(it.EnqueuedAt); ok && !ts.IsZero() && (oldest.IsZero() || ts.Before(oldest)) {
 			oldest = ts
 			st.OldestEnqueuedAt = it.EnqueuedAt
 		}
@@ -1231,7 +1231,7 @@ func SyncSidebar(vaultDir string, opts SyncSidebarOptions) (*SyncSidebarReport, 
 	queue := loadSidebarSyncQueueUnlocked(vaultDir)
 	queueMutated := false
 	for cid, it := range queue.Items {
-		enqTime := parseFlexibleRFC3339(it.EnqueuedAt)
+		enqTime, _ := store.ParseRFC3339(it.EnqueuedAt)
 		if it.Attempts >= MaxSidebarSyncAttempts || (!enqTime.IsZero() && now.After(enqTime) && now.Sub(enqTime) > MaxSidebarSyncAge) {
 			if !opts.DryRun {
 				delete(queue.Items, cid)
@@ -1290,7 +1290,7 @@ func SyncSidebar(vaultDir string, opts SyncSidebarOptions) (*SyncSidebarReport, 
 		if it.DesiredArchived && activeInHot[cid] {
 			continue
 		}
-		nextAt := parseFlexibleRFC3339(it.NextRetryAt)
+		nextAt, _ := store.ParseRFC3339(it.NextRetryAt)
 		if !nextAt.IsZero() && now.Before(nextAt) {
 			continue
 		}

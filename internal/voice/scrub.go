@@ -44,7 +44,7 @@ func ScrubTranscript(vaultDir, text, targetPhoneE164 string) string {
 	// 4. Redact Luhn-valid numeric card numbers (13-19 digits).
 	clean = reNumericPAN.ReplaceAllStringFunc(clean, func(m string) string {
 		digits := digitsOnly(m)
-		if len(digits) >= 13 && len(digits) <= 19 && passesLuhn(digits) {
+		if len(digits) >= 13 && len(digits) <= 19 && redact.PassesLuhn(digits) {
 			return "[REDACTED_CARD]"
 		}
 		return m
@@ -128,7 +128,7 @@ func redactSpokenDigitRuns(text, targetPhoneE164 string) string {
 		if len(dStr) >= 9 {
 			label := ""
 			switch {
-			case len(dStr) >= 13 && len(dStr) <= 19 && passesLuhn(dStr):
+			case len(dStr) >= 13 && len(dStr) <= 19 && redact.PassesLuhn(dStr):
 				label = "[REDACTED_CARD]"
 			case len(dStr) == 9:
 				label = "[REDACTED_SSN]"
@@ -197,21 +197,4 @@ func digitsOnly(s string) string {
 		}
 	}
 	return b.String()
-}
-
-func passesLuhn(digits string) bool {
-	sum := 0
-	alt := false
-	for i := len(digits) - 1; i >= 0; i-- {
-		d := int(digits[i] - '0')
-		if alt {
-			d *= 2
-			if d > 9 {
-				d -= 9
-			}
-		}
-		sum += d
-		alt = !alt
-	}
-	return sum%10 == 0
 }

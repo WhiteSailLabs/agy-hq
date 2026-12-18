@@ -19,7 +19,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/pulse"
-	"github.com/zjshen14/agy-hq/internal/taint"
+	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/workspace"
 )
 
@@ -744,7 +744,7 @@ func isSweepEligible(it outbox.OutboxItem, res outbox.ClassifyResult, now time.T
 			res.Reason == "proposal_reconciled" || res.Reason == "moot" || res.Reason == "unknown_ref"
 	case outbox.DispAskStale:
 		if it.DeadlineCorroborated {
-			if dl, ok := parseTS(it.DeadlineAt); ok {
+			if dl, ok := store.ParseRFC3339(it.DeadlineAt); ok {
 				return now.After(dl.Add(outbox.AskAutoExpireWindow))
 			}
 		}
@@ -896,11 +896,6 @@ func buildLegacyCompatibilitySlices(items []outbox.OutboxItem, ctx outbox.Classi
 	return prepared, decisions
 }
 
-// CanonicalThreadAnchor returns `thread:<connector>:<24-hex>` for the RFC-0040 ReaderFor seam.
-func CanonicalThreadAnchor(conn, acct, threadKey string) string {
-	return taint.CanonicalThreadAnchor(conn, acct, threadKey)
-}
-
 var (
 	rePrecheckParen = regexp.MustCompile(`(?i)\s*\(precheck:\s*[a-z0-9_,\s]+\)`)
 	rePrecheckTrail = regexp.MustCompile(`(?i)(?:[\s—–-]+|,\s*|\.\s+)precheck:\s*[a-z0-9_,\s]+\.?$`)
@@ -958,22 +953,8 @@ func surfaceNeedChangeIDs(ws workspace.SurfaceEntry) []string {
 	return pulse.NormalizeSortedChangeIDs(ids)
 }
 
-func parseTS(raw string) (time.Time, bool) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return time.Time{}, false
-	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t, true
-	}
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return t, true
-	}
-	return time.Time{}, false
-}
-
 func isSameDay(rawTS, todayStr string, loc *time.Location) bool {
-	ts, ok := parseTS(rawTS)
+	ts, ok := store.ParseRFC3339(rawTS)
 	if !ok {
 		return false
 	}

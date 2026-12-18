@@ -171,7 +171,7 @@ func decodeCalendarTimeField(v interface{}) (string, bool) {
 	switch x := v.(type) {
 	case string:
 		s := strings.TrimSpace(x)
-		return s, isDateOnly(s)
+		return s, pulse.IsDateOnly(s)
 	case map[string]interface{}:
 		if dt := strings.TrimSpace(connector.StringifyJSONValue(x["dateTime"])); dt != "" {
 			return dt, false
@@ -208,7 +208,7 @@ func decodeCalendarSlot(m map[string]interface{}, account string) (pulse.Calenda
 	if endAt == "" {
 		endAt, endDateOnly = decodeCalendarTimeField(m["endAt"])
 	}
-	allDay := boolField(m["allDay"]) || startDateOnly || (endDateOnly && endAt != "" && isDateOnly(startAt))
+	allDay := boolField(m["allDay"]) || startDateOnly || (endDateOnly && endAt != "" && pulse.IsDateOnly(startAt))
 	eventType := strings.TrimSpace(connector.StringifyJSONValue(m["eventType"]))
 	if eventType == "" {
 		eventType = "default"

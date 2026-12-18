@@ -41,7 +41,7 @@ func InvalidateSyncMemo() {
 }
 
 func vaultFlushMutex(vaultDir string) *sync.Mutex {
-	key := canonicalVaultDir(vaultDir)
+	key := store.CanonicalExistingPath(vaultDir)
 	if v, ok := vaultFlushMap.Load(key); ok {
 		return v.(*sync.Mutex)
 	}

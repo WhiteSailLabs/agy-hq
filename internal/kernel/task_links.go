@@ -580,7 +580,7 @@ func InsertOfflineReaderTask(vaultDir, convID, kind, shortID, readerFor, itemID 
 				return fmt.Errorf("conversation %s is already registered; open a fresh, unopened chat", convID)
 			}
 		}
-		cleanShort := sanitizeSlugPart(shortID)
+		cleanShort := SanitizeSlug(shortID, 0)
 		if cleanShort == "" {
 			cleanShort = "item"
 		}
@@ -591,7 +591,7 @@ func InsertOfflineReaderTask(vaultDir, convID, kind, shortID, readerFor, itemID 
 		if len(cShort) > 8 {
 			cShort = cShort[:8]
 		}
-		baseSlug := fmt.Sprintf("reader-%s-%s-%s", sanitizeSlugPart(kind), cleanShort, cShort)
+		baseSlug := fmt.Sprintf("reader-%s-%s-%s", SanitizeSlug(kind, 0), cleanShort, cShort)
 		slug := baseSlug
 		taken := func(s string) bool {
 			for _, t := range tasks {
@@ -633,7 +633,9 @@ func InsertOfflineReaderTask(vaultDir, convID, kind, shortID, readerFor, itemID 
 	return created, err
 }
 
-func sanitizeSlugPart(raw string) string {
+// SanitizeSlug normalizes raw into a lowercase ASCII alphanumeric hyphen-separated slug.
+// When maxLen > 0, the result is capped at maxLen bytes with trailing hyphens trimmed.
+func SanitizeSlug(raw string, maxLen int) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
@@ -642,5 +644,43 @@ func sanitizeSlugPart(raw string) string {
 			b.WriteByte('-')
 		}
 	}
-	return strings.Trim(b.String(), "-")
+	s := strings.Trim(b.String(), "-")
+	if maxLen > 0 && len(s) > maxLen {
+		s = strings.TrimRight(s[:maxLen], "-")
+	}
+	return s
+}
+
+// UniqueTaskSlug returns baseSlug when no other conversation holds it in tasks.json,
+// otherwise appending an 8-char convID suffix or a monotonic numeric suffix.
+func UniqueTaskSlug(vaultDir, baseSlug, convID string) string {
+	tasks, err := ListTasks(vaultDir)
+	if err != nil {
+		return baseSlug
+	}
+	taken := func(slug string) bool {
+		for _, t := range tasks {
+			if t.TaskSlug == slug && t.ConversationID != "" && !strings.EqualFold(strings.TrimSpace(t.ConversationID), strings.TrimSpace(convID)) {
+				return true
+			}
+		}
+		return false
+	}
+	if !taken(baseSlug) {
+		return baseSlug
+	}
+	short := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(convID), "-", ""))
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	if short != "" {
+		if cand := baseSlug + "-" + short; !taken(cand) {
+			return cand
+		}
+	}
+	for i := 2; ; i++ {
+		if cand := fmt.Sprintf("%s-%d", baseSlug, i); !taken(cand) {
+			return cand
+		}
+	}
 }

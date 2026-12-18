@@ -165,24 +165,10 @@ func (t ActiveTask) EffectiveScope() string {
 	return "general"
 }
 
-func parseFlexibleRFC3339(raw string) time.Time {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return time.Time{}
-	}
-	if ts, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		return ts
-	}
-	if ts, err := time.Parse(time.RFC3339, s); err == nil {
-		return ts
-	}
-	return time.Time{}
-}
-
 // UpdatedTime parses LastUpdatedAt (falling back to CreatedAt) into time.Time.
 func (t ActiveTask) UpdatedTime() time.Time {
 	for _, raw := range []string{t.LastUpdatedAt, t.CreatedAt} {
-		if ts := parseFlexibleRFC3339(raw); !ts.IsZero() {
+		if ts, ok := store.ParseRFC3339(raw); ok && !ts.IsZero() {
 			return ts
 		}
 	}

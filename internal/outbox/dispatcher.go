@@ -30,7 +30,8 @@ type EditorialGateFunc func(ctx context.Context, vaultDir string, item OutboxIte
 // RegisteredEditorialGate is invoked in Phase B of DispatchPendingInterrupts when non-nil.
 var RegisteredEditorialGate EditorialGateFunc
 
-func hasCorroboratedImminentDeadline(it OutboxItem, now time.Time) bool {
+// HasCorroboratedImminentDeadline reports whether it carries a corroborated deadline within the next 24h.
+func HasCorroboratedImminentDeadline(it OutboxItem, now time.Time) bool {
 	if !it.DeadlineCorroborated || strings.TrimSpace(it.DeadlineAt) == "" {
 		return false
 	}
@@ -275,7 +276,7 @@ func DispatchPendingInterruptsUnified(vaultDir string, now time.Time, deliverFn 
 			it.ProvenanceNote = ver.ProvenanceNote
 		}
 		var gateDec EditorialGateDecision
-		if RegisteredEditorialGate != nil && it.EditorialVerdict == "" && !(it.Critical && !it.Tainted) && !hasCorroboratedImminentDeadline(it, now) {
+		if RegisteredEditorialGate != nil && it.EditorialVerdict == "" && !(it.Critical && !it.Tainted) && !HasCorroboratedImminentDeadline(it, now) {
 			gateDec = RegisteredEditorialGate(context.Background(), vaultDir, it, now)
 			gateDec.Verdict = strings.ToLower(strings.TrimSpace(gateDec.Verdict))
 			if gateDec.Verdict == "rollup" || gateDec.Verdict == "drop" {
