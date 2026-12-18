@@ -150,10 +150,11 @@ func TestPhase2DPreparedFeedEndpointsAndSecurity(t *testing.T) {
 	prevSpawner := preparedThreadSpawner
 	defer func() { preparedThreadSpawner = prevSpawner }()
 	var gotTitle, gotPrompt string
+	var gotRequireLS bool
 	var registeredBeforeReturn bool
 	nextConvID := "11111111-1111-4111-8111-111111111111"
-	preparedThreadSpawner = func(_, title, prompt, _ string, onCreated func(string)) (string, error) {
-		gotTitle, gotPrompt = title, prompt
+	preparedThreadSpawner = func(_, title, prompt, _ string, requireLS bool, onCreated func(string)) (string, error) {
+		gotTitle, gotPrompt, gotRequireLS = title, prompt, requireLS
 		if onCreated != nil {
 			onCreated(nextConvID)
 		}
@@ -165,6 +166,9 @@ func TestPhase2DPreparedFeedEndpointsAndSecurity(t *testing.T) {
 	rrOpen := postJSON("/api/prepared/open-thread", `{"id":"prep-1"}`)
 	if rrOpen.Code != http.StatusOK {
 		t.Fatalf("open-thread tainted failed: %d %s", rrOpen.Code, rrOpen.Body.String())
+	}
+	if !gotRequireLS {
+		t.Fatalf("expected RequireLS=true for tainted open-thread spawn (RFC-0040 F17)")
 	}
 	if !registeredBeforeReturn {
 		t.Fatalf("expected tainted Open Thread task registered inside OnCascadeCreated before return")
@@ -208,8 +212,8 @@ func TestPhase2DPreparedFeedEndpointsAndSecurity(t *testing.T) {
 	}
 	// Untainted item pre-loads body and uses [Task:<scope>] convention (also via fallback return path when onCreated is skipped).
 	nextConvID = "33333333-3333-4333-8333-333333333333"
-	preparedThreadSpawner = func(_, title, prompt, _ string, _ func(string)) (string, error) {
-		gotTitle, gotPrompt = title, prompt
+	preparedThreadSpawner = func(_, title, prompt, _ string, requireLS bool, _ func(string)) (string, error) {
+		gotTitle, gotPrompt, gotRequireLS = title, prompt, requireLS
 		return nextConvID, nil
 	}
 	if rr := postJSON("/api/prepared/open-thread", `{"id":"`+localItem.ID+`"}`); rr.Code != http.StatusOK {

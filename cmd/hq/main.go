@@ -448,6 +448,9 @@ func main() {
 	case "watch":
 		runWatchCLI(vaultDir, os.Args[2:])
 
+	case "reader":
+		runReaderCLI(vaultDir, os.Args[2:])
+
 	case "offer":
 		runOfferCLI(vaultDir, os.Args[2:])
 
@@ -510,6 +513,7 @@ Commands:
   delegate <list|show|validate|configure|test|ack-nudge|audit>  Manage declarative scoped peer delegates (RFC-0026)
   connector <list|lint|migrate|doctor|test>  Manage modular JSON-RPC/CLI connectors & fixtures
   watch <precheck|read|query|ack>     Proactive watcher precheck, tainted read/query, and event ack
+  reader <open|mint-token>            Open a dedicated quarantined reader or mint a host-only offline token
   offer stage --connector=...         Stage taint-safe outbound offers with participant_lock & /dev/fd/3
   brief <collect|commit|format-quarantined>  Lease-based Morning Brief packet assembly & commit
   console [sync|open]                 Sync or open the live HQ Console (Web UI / Artifact Pane)

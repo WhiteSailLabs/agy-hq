@@ -654,8 +654,9 @@ func startCascade(lsBaseURL, csrfToken string, reqBody map[string]interface{}) (
 }
 
 type sendCascadeMessageOptions struct {
-	CompactFirst     bool
-	DeliveryStrategy string
+	CompactFirst           bool
+	DeliveryStrategy       string
+	StrictDeliveryStrategy bool
 }
 
 type sendCascadeMessageOutcome struct {
@@ -723,13 +724,22 @@ func sendUserCascadeMessageWithOptions(lsBaseURL, csrfToken, cascadeID, text str
 			"blocking":         false,
 			"deliveryStrategy": strategy,
 		}
-		status, _, err := postLSJSON(lsBaseURL, csrfToken, "SendUserCascadeMessage", whenIdlePayload, true, timeout, 0)
+		status, respBody, err := postLSJSON(lsBaseURL, csrfToken, "SendUserCascadeMessage", whenIdlePayload, true, timeout, 0)
 		if err != nil {
+			if opts.StrictDeliveryStrategy {
+				if isPreWriteDialError(err) {
+					return outcome, fmt.Errorf("%w: SendUserCascadeMessage failed: %v", ErrDeliveryRejected, err)
+				}
+				return outcome, fmt.Errorf("%w: SendUserCascadeMessage failed: %v", ErrDeliveryAmbiguous, err)
+			}
 			return outcome, fmt.Errorf("SendUserCascadeMessage failed: %w", err)
 		}
 		if status >= 200 && status < 300 {
 			outcome.DeliveryStrategy = strategy
 			return outcome, nil
+		}
+		if opts.StrictDeliveryStrategy {
+			return outcome, fmt.Errorf("%w: SendUserCascadeMessage HTTP %d: %s", ErrDeliveryRejected, status, strings.TrimSpace(string(respBody)))
 		}
 	}
 

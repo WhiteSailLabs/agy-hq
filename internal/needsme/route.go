@@ -3,6 +3,7 @@ package needsme
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/url"
 	"regexp"
 	"sort"
@@ -31,7 +32,43 @@ var (
 	reRouteToken    = regexp.MustCompile(`[a-z0-9][a-z0-9._-]{2,31}`)
 	reAnchorURL     = regexp.MustCompile(`^url:[a-z0-9.-]+/.+$`)
 	reAnchorChange  = regexp.MustCompile(`^change:[a-z0-9_.-]+:[A-Za-z0-9_./#-]{2,128}$`)
+	reBareDigits    = regexp.MustCompile(`^[0-9]+$`)
 )
+
+// RouteTargetDecision records whether a specific eligible taskSlug may receive a routed
+// message from an item and with what trust-enforced delivery mode.
+type RouteTargetDecision struct {
+	TaskSlug       string
+	ConversationID string
+	Mode           string // direct | popover_note
+	Tier           string // pinned | hard | soft | reader | manual
+	Anchor         string
+	IsReader       bool
+	FreshReader    bool
+	Reason         string
+}
+
+// ItemRoutePlan is the single-source routing projection shared between read-time View
+// rendering and POST /api/needs-me/route re-derivation (RFC-0040 §3.4, F12).
+type ItemRoutePlan struct {
+	HasPending       bool
+	ThreadAnchor     string
+	ResolvedAccount  string
+	MatchTier        string // pinned | hard | soft | reader | ""
+	MatchedSlug      string
+	MatchedAnchor    string
+	MatchSummary     string
+	Primary          *CardAction
+	Secondary        *CardAction
+	Overflow         []CardAction
+	LaterRoute       *CardAction
+	Candidates       []RouteCandidate
+	WouldRoute       *WouldRouteRow
+	UnmatchedChanges []string
+	ReuseReader      *kernel.ActiveTask
+	ReaderBehindRev  bool
+	AllowedTargets   map[string]RouteTargetDecision
+}
 
 type eligibleTask struct {
 	task          kernel.ActiveTask
@@ -540,17 +577,531 @@ func appendDerivedDigest(rev string, actions []CardAction) string {
 	return rev + "." + ad
 }
 
+// ResolveStagedReaderMode checks whether a fresh (<72h and covering SourceEventAt/UpdatedAt)
+// staged thread snapshot exists for `it` so a qualifying same-thread reader may receive a
+// `direct` wake-up instead of requiring an owner-typed `popover_note`.
+func ResolveStagedReaderMode(vaultDir string, it outbox.OutboxItem, now time.Time) (bool, string) {
+	conn := strings.TrimSpace(it.Connector)
+	tk := taint.NormThreadKey(conn, it.ThreadKey)
+	if vaultDir == "" || conn == "" || tk == "" {
+		return false, "popover_note"
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	acct := watcher.ResolveDefaultAccount(vaultDir, conn, it.Account)
+	env, _, ok := watcher.LoadStagedThread(vaultDir, conn, acct, tk, now)
+	if !ok {
+		return false, "popover_note"
+	}
+	minTSRaw := strings.TrimSpace(it.SourceEventAt)
+	if minTSRaw == "" {
+		minTSRaw = strings.TrimSpace(it.UpdatedAt)
+	}
+	minFetchAt, _ := parseTS(minTSRaw)
+	if !watcher.IsStagedThreadFreshForEvents(env, minFetchAt) {
+		return false, "popover_note"
+	}
+	if fs, okFS := parseTS(env.FetchStartedAt); okFS && now.Sub(fs) >= 72*time.Hour {
+		return false, "popover_note"
+	}
+	return true, "direct"
+}
+
+// HasPendingProposalRef reports whether `it` references any pending proposal (direct or forwarded).
+func HasPendingProposalRef(it outbox.OutboxItem, pendingSet map[string]bool, forwardedTo map[string]string) bool {
+	if len(pendingSet) == 0 {
+		return false
+	}
+	for _, r := range outbox.RawProposalRefs(it) {
+		if pendingSet[r] {
+			return true
+		}
+		if len(forwardedTo) > 0 {
+			if fwd, cycle := outbox.ResolveProposalRef(r, forwardedTo); !cycle && pendingSet[fwd] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// DeriveItemRoutePlan computes the authoritative routing plan for a single OutboxItem using the
+// exact same routeIndex and taint-matrix logic as LoadView (RFC-0040 §3.4, F12).
+func DeriveItemRoutePlan(
+	vaultDir string,
+	it outbox.OutboxItem,
+	lane string,
+	hasLiveConsequential bool,
+	tasks []kernel.ActiveTask,
+	wsEntries []workspace.SurfaceEntry,
+	goals []kernel.Goal,
+	pendingSet map[string]bool,
+	forwardedTo map[string]string,
+	tl kernel.TaskLinks,
+	hints []TopicHint,
+	now time.Time,
+) ItemRoutePlan {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	idx := buildRouteIndex(vaultDir, tasks, wsEntries, goals, hints, now)
+	return idx.planItem(it, lane, hasLiveConsequential, pendingSet, forwardedTo, tl)
+}
+
+func (idx *routeIndex) findQualifyingReader(conn, resolvedAcct, threadKey string) (*eligibleTask, bool) {
+	c := strings.TrimSpace(conn)
+	tk := taint.NormThreadKey(c, threadKey)
+	if c == "" || tk == "" {
+		return nil, false
+	}
+	for _, et := range idx.readers {
+		if taint.IsQualifyingQuarantinedReader(et.taintRec, et.tainted, c, resolvedAcct, tk) {
+			return et, true
+		}
+	}
+	return nil, false
+}
+
+func (idx *routeIndex) planItem(
+	it outbox.OutboxItem,
+	lane string,
+	hasLiveConsequential bool,
+	pendingSet map[string]bool,
+	forwardedTo map[string]string,
+	tl kernel.TaskLinks,
+) ItemRoutePlan {
+	conn := strings.TrimSpace(it.Connector)
+	tk := taint.NormThreadKey(conn, it.ThreadKey)
+	resolvedAcct := idx.resolveAccount(conn, it.Account)
+	threadAnchor := taint.CanonicalThreadAnchor(conn, resolvedAcct, tk)
+	plan := ItemRoutePlan{
+		ThreadAnchor:    threadAnchor,
+		ResolvedAccount: resolvedAcct,
+		AllowedTargets:  make(map[string]RouteTargetDecision),
+	}
+
+	if it.Tainted && conn != "" && tk != "" {
+		if reuse, ok := idx.findReusableReader(conn, it.Account, tk); ok {
+			cp := reuse.task
+			plan.ReuseReader = &cp
+		}
+	}
+
+	if HasPendingProposalRef(it, pendingSet, forwardedTo) {
+		plan.HasPending = true
+		return plan
+	}
+
+	emitter := outbox.EffectiveEmitterClass(it)
+	sourceConvLower := strings.ToLower(strings.TrimSpace(it.SourceConvID))
+	isSelfSource := func(et *eligibleTask) bool {
+		return !it.Tainted && sourceConvLower != "" && strings.EqualFold(et.convID, sourceConvLower)
+	}
+	isSuppressed := func(anchor, slug string) bool {
+		if anchor == "" || slug == "" || len(tl.Suppress) == 0 {
+			return false
+		}
+		_, ok := tl.Suppress[anchor+"|"+slug]
+		return ok
+	}
+	untaintedMode := "popover_note"
+	if !it.Tainted && (emitter == "daemon" || emitter == "interactive") {
+		untaintedMode = "direct"
+	}
+
+	for _, et := range idx.untainted {
+		if isSelfSource(et) {
+			continue
+		}
+		plan.AllowedTargets[et.slug] = RouteTargetDecision{
+			TaskSlug:       et.slug,
+			ConversationID: et.convID,
+			Mode:           untaintedMode,
+			Tier:           "manual",
+			IsReader:       false,
+		}
+	}
+
+	var qualReader *eligibleTask
+	var readerMode string
+	var readerFresh bool
+	if it.Tainted && conn != "" && tk != "" {
+		if qr, ok := idx.findQualifyingReader(conn, resolvedAcct, tk); ok {
+			qualReader = qr
+			readerFresh, readerMode = ResolveStagedReaderMode(idx.vaultDir, it, idx.now)
+			rev := it.Revision
+			if rev < 1 {
+				rev = 1
+			}
+			lastSeen := 0
+			if tl.ReaderSeen != nil {
+				lastSeen = tl.ReaderSeen[qr.convID+"|"+it.ID].LastSeenRev
+			}
+			plan.ReaderBehindRev = rev > lastSeen
+			plan.AllowedTargets[qr.slug] = RouteTargetDecision{
+				TaskSlug:       qr.slug,
+				ConversationID: qr.convID,
+				Mode:           readerMode,
+				Tier:           "reader",
+				Anchor:         threadAnchor,
+				IsReader:       true,
+				FreshReader:    readerFresh,
+				Reason:         "same-thread reader",
+			}
+		}
+	}
+
+	type anchorHit struct {
+		et     *eligibleTask
+		anchor string
+		reason string
+		tier   string // pinned | hard | soft | picker
+	}
+	var pinnedHits []anchorHit
+	var hardHits []anchorHit
+	var decayedSoft []RouteCandidate
+	claimed := make(map[string]bool)
+
+	applyDecay := func(baseTier string, et *eligibleTask) string {
+		if et.idleOver14d {
+			return "picker"
+		}
+		if et.idleOver72h {
+			if baseTier == "pinned" {
+				return "hard"
+			}
+			return "soft"
+		}
+		return baseTier
+	}
+
+	// 1. Pinned thread anchor (only for tainted or daemon emitters, never suppressed).
+	if threadAnchor != "" && (it.Tainted || emitter == "daemon") && len(tl.Pins) > 0 {
+		if pin, ok := tl.Pins[threadAnchor]; ok && !isSuppressed(threadAnchor, pin.TaskSlug) {
+			if et := idx.bySlug[pin.TaskSlug]; et != nil && !et.isReader && !isSelfSource(et) {
+				eff := applyDecay("pinned", et)
+				claimed[et.slug] = true
+				switch eff {
+				case "pinned":
+					pinnedHits = append(pinnedHits, anchorHit{et: et, anchor: threadAnchor, reason: "pinned thread", tier: "pinned"})
+				case "hard":
+					hardHits = append(hardHits, anchorHit{et: et, anchor: threadAnchor, reason: "pinned thread (idle >72h)", tier: "hard"})
+				default:
+					decayedSoft = append(decayedSoft, RouteCandidate{
+						TaskSlug: et.slug, Label: displayTaskLabel(et), Tier: "soft", Mode: untaintedMode,
+						Reason: "pinned thread (idle >14d)", Anchor: threadAnchor,
+						IdleSinceAt: et.task.LastUpdatedAt, IdleDecayed: true, LastUpdatedAt: et.task.LastUpdatedAt,
+					})
+				}
+			}
+		}
+	}
+
+	// 2. Hard Ring-0 anchors: verified ConnectorAnchors (provider_api) and daemon EntityKey.
+	addHard := func(slug, anchor, reason string) {
+		if claimed[slug] || isSuppressed(anchor, slug) {
+			return
+		}
+		et := idx.bySlug[slug]
+		if et == nil || et.isReader || isSelfSource(et) {
+			return
+		}
+		claimed[slug] = true
+		eff := applyDecay("hard", et)
+		switch eff {
+		case "hard":
+			hardHits = append(hardHits, anchorHit{et: et, anchor: anchor, reason: reason, tier: "hard"})
+		case "soft":
+			decayedSoft = append(decayedSoft, RouteCandidate{
+				TaskSlug: et.slug, Label: displayTaskLabel(et), Tier: "soft", Mode: untaintedMode,
+				Reason: reason + " (idle >72h)", Anchor: anchor,
+				IdleSinceAt: et.task.LastUpdatedAt, IdleDecayed: true, LastUpdatedAt: et.task.LastUpdatedAt,
+			})
+		default:
+			decayedSoft = append(decayedSoft, RouteCandidate{
+				TaskSlug: et.slug, Label: displayTaskLabel(et), Tier: "soft", Mode: untaintedMode,
+				Reason: reason + " (idle >14d)", Anchor: anchor,
+				IdleSinceAt: et.task.LastUpdatedAt, IdleDecayed: true, LastUpdatedAt: et.task.LastUpdatedAt,
+			})
+		}
+	}
+
+	seenUnmatched := make(map[string]bool)
+	for _, rawAnchor := range it.ConnectorAnchors {
+		a := strings.TrimSpace(rawAnchor)
+		if a == "" {
+			continue
+		}
+		if reAnchorChange.MatchString(a) {
+			parts := strings.SplitN(a, ":", 3)
+			if len(parts) != 3 || reBareDigits.MatchString(parts[2]) {
+				continue
+			}
+			suffix := parts[2]
+			var slugs []string
+			slugs = append(slugs, idx.changeToSlugs[strings.ToLower(a)]...)
+			slugs = append(slugs, idx.changeToSlugs[strings.ToLower(suffix)]...)
+			if len(slugs) == 0 {
+				if !seenUnmatched[a] {
+					seenUnmatched[a] = true
+					plan.UnmatchedChanges = append(plan.UnmatchedChanges, a)
+				}
+				continue
+			}
+			for _, s := range slugs {
+				addHard(s, a, "open change "+suffix)
+			}
+		} else if reAnchorURL.MatchString(a) {
+			for _, s := range idx.urlToSlugs[strings.ToLower(a)] {
+				addHard(s, a, "matches change URL")
+			}
+		}
+	}
+
+	if !it.Tainted && emitter == "daemon" {
+		if ek := strings.TrimSpace(it.EntityKey); ek != "" {
+			anchor := "entity:" + ek
+			lek := strings.ToLower(ek)
+			if et := idx.bySlug[ek]; et != nil {
+				addHard(et.slug, anchor, "matches entity key")
+			} else if strings.HasPrefix(lek, "task:") {
+				if et := idx.bySlug[strings.TrimSpace(ek[5:])]; et != nil {
+					addHard(et.slug, anchor, "matches entity key")
+				}
+			}
+			for _, s := range idx.changeToSlugs[lek] {
+				addHard(s, anchor, "matches entity change")
+			}
+			for _, s := range idx.wsToSlugs[lek] {
+				addHard(s, anchor, "matches workspace")
+			}
+		}
+	}
+
+	sort.SliceStable(hardHits, func(i, j int) bool {
+		if !hardHits[i].et.lastUpdatedAt.Equal(hardHits[j].et.lastUpdatedAt) {
+			return hardHits[i].et.lastUpdatedAt.After(hardHits[j].et.lastUpdatedAt)
+		}
+		return hardHits[i].et.slug < hardHits[j].et.slug
+	})
+
+	// 3. Soft matches (never SuggestedSlug; exclude self-source, claimed, and suppressed).
+	rawSoft := idx.softMatches(it)
+	var softHits []RouteCandidate
+	softHits = append(softHits, decayedSoft...)
+	for _, sc := range rawSoft {
+		if claimed[sc.TaskSlug] {
+			continue
+		}
+		if et := idx.bySlug[sc.TaskSlug]; et == nil || isSelfSource(et) {
+			continue
+		}
+		if isSuppressed(threadAnchor, sc.TaskSlug) {
+			continue
+		}
+		sc.Mode = untaintedMode
+		sc.Anchor = threadAnchor
+		softHits = append(softHits, sc)
+	}
+
+	// Build ranked Candidates (cap 3) and enrich AllowedTargets metadata.
+	var cands []RouteCandidate
+	for _, h := range pinnedHits {
+		cands = append(cands, RouteCandidate{
+			TaskSlug: h.et.slug, Label: displayTaskLabel(h.et), Tier: "pinned", Mode: untaintedMode,
+			Reason: h.reason, Anchor: h.anchor, IdleSinceAt: h.et.task.LastUpdatedAt, LastUpdatedAt: h.et.task.LastUpdatedAt,
+		})
+		if d, ok := plan.AllowedTargets[h.et.slug]; ok {
+			d.Tier, d.Anchor, d.Reason = "pinned", h.anchor, h.reason
+			plan.AllowedTargets[h.et.slug] = d
+		}
+	}
+	for _, h := range hardHits {
+		cands = append(cands, RouteCandidate{
+			TaskSlug: h.et.slug, Label: displayTaskLabel(h.et), Tier: "hard", Mode: untaintedMode,
+			Reason: h.reason, Anchor: h.anchor, IdleSinceAt: h.et.task.LastUpdatedAt, IdleDecayed: h.et.idleOver72h, LastUpdatedAt: h.et.task.LastUpdatedAt,
+		})
+		if d, ok := plan.AllowedTargets[h.et.slug]; ok {
+			d.Tier, d.Anchor, d.Reason = "hard", h.anchor, h.reason
+			plan.AllowedTargets[h.et.slug] = d
+		}
+	}
+	for _, sc := range softHits {
+		cands = append(cands, sc)
+		if d, ok := plan.AllowedTargets[sc.TaskSlug]; ok && d.Tier == "manual" {
+			d.Tier, d.Anchor, d.Reason = "soft", sc.Anchor, sc.Reason
+			plan.AllowedTargets[sc.TaskSlug] = d
+		}
+	}
+	if len(cands) > 3 {
+		cands = cands[:3]
+	}
+	plan.Candidates = cands
+
+	mkRouteBtn := func(et *eligibleTask, tier, mode, slot string) *CardAction {
+		lbl := "Send to " + displayTaskLabel(et)
+		if et.isReader {
+			lbl = "Send update to review thread"
+		}
+		return &CardAction{
+			Verb:       "route_to_task",
+			Label:      lbl,
+			Slot:       slot,
+			Class:      "mutate",
+			Origin:     "derived",
+			Mode:       mode,
+			Tier:       tier,
+			TargetSlug: et.slug,
+			TargetKey:  it.ID,
+		}
+	}
+
+	if lane == "LATER" {
+		if len(pinnedHits) == 1 {
+			h := pinnedHits[0]
+			plan.MatchTier, plan.MatchedSlug, plan.MatchedAnchor = "pinned", h.et.slug, h.anchor
+			plan.LaterRoute = &CardAction{
+				Verb: "route_to_task", Label: "→ " + displayTaskLabel(h.et), Slot: "quiet",
+				Class: "mutate", Origin: "derived", Mode: untaintedMode, Tier: "pinned",
+				TargetSlug: h.et.slug, TargetKey: it.ID,
+			}
+			plan.WouldRoute = &WouldRouteRow{
+				CardID: it.ID, Lane: "LATER", Title: it.Title, Tainted: it.Tainted,
+				TaskSlug: h.et.slug, Tier: "pinned", Reason: h.reason, Anchor: h.anchor,
+				Verb: "route_to_task", Mode: untaintedMode,
+			}
+		} else if len(hardHits) == 1 {
+			h := hardHits[0]
+			plan.MatchTier, plan.MatchedSlug, plan.MatchedAnchor = "hard", h.et.slug, h.anchor
+			plan.LaterRoute = &CardAction{
+				Verb: "route_to_task", Label: "→ " + displayTaskLabel(h.et), Slot: "quiet",
+				Class: "mutate", Origin: "derived", Mode: untaintedMode, Tier: "hard",
+				TargetSlug: h.et.slug, TargetKey: it.ID,
+			}
+			plan.WouldRoute = &WouldRouteRow{
+				CardID: it.ID, Lane: "LATER", Title: it.Title, Tainted: it.Tainted,
+				TaskSlug: h.et.slug, Tier: "hard", Reason: h.reason, Anchor: h.anchor,
+				Verb: "route_to_task", Mode: untaintedMode,
+			}
+		}
+		return plan
+	}
+
+	// DECIDE lane slot placement (§2.4): at most 1 visible derived mutate button per card.
+	promotedPicker := false
+	hasVisibleMutate := false
+	switch {
+	case len(pinnedHits) == 1:
+		h := pinnedHits[0]
+		plan.MatchTier, plan.MatchedSlug, plan.MatchedAnchor = "pinned", h.et.slug, h.anchor
+		plan.MatchSummary = h.reason + " (" + displayTaskLabel(h.et) + ")"
+		if !hasLiveConsequential {
+			plan.Primary = mkRouteBtn(h.et, "pinned", untaintedMode, "primary")
+		} else {
+			plan.Secondary = mkRouteBtn(h.et, "pinned", untaintedMode, "secondary")
+		}
+		hasVisibleMutate = true
+		plan.WouldRoute = &WouldRouteRow{
+			CardID: it.ID, Lane: "DECIDE", Title: it.Title, Tainted: it.Tainted,
+			TaskSlug: h.et.slug, Tier: "pinned", Reason: h.reason, Anchor: h.anchor,
+			Verb: "route_to_task", Mode: untaintedMode,
+		}
+	case len(hardHits) == 1:
+		h := hardHits[0]
+		plan.MatchTier, plan.MatchedSlug, plan.MatchedAnchor = "hard", h.et.slug, h.anchor
+		plan.MatchSummary = h.reason + " (" + displayTaskLabel(h.et) + ")"
+		plan.Secondary = mkRouteBtn(h.et, "hard", untaintedMode, "secondary")
+		hasVisibleMutate = true
+		plan.WouldRoute = &WouldRouteRow{
+			CardID: it.ID, Lane: "DECIDE", Title: it.Title, Tainted: it.Tainted,
+			TaskSlug: h.et.slug, Tier: "hard", Reason: h.reason, Anchor: h.anchor,
+			Verb: "route_to_task", Mode: untaintedMode,
+		}
+	case len(hardHits) >= 2:
+		plan.MatchTier = "hard"
+		plan.MatchSummary = fmt.Sprintf("%d matching tasks", len(hardHits))
+		plan.Secondary = &CardAction{
+			Verb: "route_pick", Label: "Route to… ▾", Slot: "secondary",
+			Class: "mutate", Origin: "derived", Tier: "hard", TargetKey: it.ID,
+		}
+		promotedPicker = true
+		hasVisibleMutate = true
+		plan.WouldRoute = &WouldRouteRow{
+			CardID: it.ID, Lane: "DECIDE", Title: it.Title, Tainted: it.Tainted,
+			TaskSlug: hardHits[0].et.slug, Tier: "hard", Reason: plan.MatchSummary, Anchor: hardHits[0].anchor,
+			Verb: "route_pick", Mode: untaintedMode,
+		}
+	case qualReader != nil && plan.ReaderBehindRev:
+		plan.MatchTier, plan.MatchedSlug, plan.MatchedAnchor = "reader", qualReader.slug, threadAnchor
+		plan.MatchSummary = "new update for existing review thread"
+		plan.Secondary = mkRouteBtn(qualReader, "reader", readerMode, "secondary")
+		hasVisibleMutate = true
+		plan.WouldRoute = &WouldRouteRow{
+			CardID: it.ID, Lane: "DECIDE", Title: it.Title, Tainted: it.Tainted,
+			TaskSlug: qualReader.slug, Tier: "reader", Reason: "behind-revision reader", Anchor: threadAnchor,
+			Verb: "route_to_task", Mode: readerMode,
+		}
+	case len(softHits) > 0:
+		top := softHits[0]
+		plan.MatchTier, plan.MatchedSlug, plan.MatchedAnchor = "soft", top.TaskSlug, threadAnchor
+		plan.MatchSummary = "possible match: " + top.Reason + " (" + top.Label + ")"
+		plan.WouldRoute = &WouldRouteRow{
+			CardID: it.ID, Lane: "DECIDE", Title: it.Title, Tainted: it.Tainted,
+			TaskSlug: top.TaskSlug, Tier: "soft", Reason: top.Reason, Anchor: threadAnchor,
+			Verb: "route_to_task", Mode: top.Mode,
+		}
+	}
+
+	if !promotedPicker && len(plan.AllowedTargets) > 0 {
+		plan.Overflow = append(plan.Overflow, CardAction{
+			Verb: "route_pick", Label: "Route to… ▾", Slot: "overflow",
+			Class: "mutate", Origin: "derived", TargetKey: it.ID,
+		})
+	}
+	if !hasVisibleMutate && len(softHits) > 0 {
+		top := softHits[0]
+		plan.Overflow = append(plan.Overflow, CardAction{
+			Verb: "route_to_task", Label: "Send to " + top.Label + "…", Slot: "overflow",
+			Class: "mutate", Origin: "derived", Mode: top.Mode, Tier: "soft",
+			TargetSlug: top.TaskSlug, TargetKey: it.ID,
+		})
+	}
+	return plan
+}
+
+func insertOverflowBeforeCopyID(actions []CardAction, extra []CardAction) []CardAction {
+	if len(extra) == 0 {
+		return actions
+	}
+	idx := len(actions)
+	for i, a := range actions {
+		if a.Slot == "overflow" && a.Verb == "copy_id" {
+			idx = i
+			break
+		}
+	}
+	out := make([]CardAction, 0, len(actions)+len(extra))
+	out = append(out, actions[:idx]...)
+	out = append(out, extra...)
+	out = append(out, actions[idx:]...)
+	return out
+}
+
 func deriveViewRouting(
 	vaultDir string,
 	view *View,
 	tasks []kernel.ActiveTask,
 	wsEntries []workspace.SurfaceEntry,
 	goals []kernel.Goal,
-	_ map[string]bool,
+	pendingSet map[string]bool,
+	forwardedTo map[string]string,
+	tl kernel.TaskLinks,
 	opts ViewOptions,
 	now time.Time,
 ) {
 	idx := buildRouteIndex(vaultDir, tasks, wsEntries, goals, opts.Hints, now)
+	unmatchedSet := make(map[string]bool)
 
 	// Populate EligibleTasks for the Route to… picker (untainted first, then readers).
 	for _, et := range idx.untainted {
@@ -640,36 +1191,35 @@ func deriveViewRouting(
 				continue
 			}
 			it := *card.Item
-			resolvedAcct := idx.resolveAccount(it.Connector, it.Account)
-			threadAnchor := taint.CanonicalThreadAnchor(it.Connector, resolvedAcct, it.ThreadKey)
-			if m, ok := view.MetaByID[card.ID]; ok {
-				m.ThreadAnchor = threadAnchor
-				view.MetaByID[card.ID] = m
+			hasLiveCons := false
+			for _, a := range card.Actions {
+				if a.Origin == "stored" && a.Verb == "outbox_act" && (a.Slot == "primary" || a.Slot == "secondary") {
+					hasLiveCons = true
+					break
+				}
 			}
-			// Idempotent resume_review upgrade for live same-thread reader (Phase A).
-			if it.Tainted && strings.TrimSpace(it.Connector) != "" && taint.NormThreadKey(it.Connector, it.ThreadKey) != "" {
-				if reader, ok := idx.findReusableReader(it.Connector, it.Account, it.ThreadKey); ok {
-					for ai := range card.Actions {
-						if card.Actions[ai].Verb == "open_thread" {
-							card.Actions[ai].Verb = "resume_review"
-							card.Actions[ai].Label = "Resume review"
-							card.Actions[ai].Origin = "derived"
-							card.Actions[ai].Mode = "direct"
-							card.Actions[ai].TargetSlug = reader.slug
-							break
-						}
+			plan := idx.planItem(it, "DECIDE", hasLiveCons, pendingSet, forwardedTo, tl)
+			for _, u := range plan.UnmatchedChanges {
+				unmatchedSet[u] = true
+			}
+			// Idempotent resume_review upgrade for live same-thread reader.
+			if plan.ReuseReader != nil {
+				for ai := range card.Actions {
+					if card.Actions[ai].Verb == "open_thread" {
+						card.Actions[ai].Verb = "resume_review"
+						card.Actions[ai].Label = "Resume review"
+						card.Actions[ai].Origin = "derived"
+						card.Actions[ai].Mode = "direct"
+						card.Actions[ai].TargetSlug = plan.ReuseReader.TaskSlug
+						break
 					}
+				}
+				if plan.WouldRoute == nil {
 					view.WouldRoute = append(view.WouldRoute, WouldRouteRow{
-						CardID:   card.ID,
-						Lane:     "DECIDE",
-						Title:    card.Title,
-						Tainted:  true,
-						TaskSlug: reader.slug,
-						Tier:     "reader",
-						Reason:   "existing same-thread reader",
-						Anchor:   threadAnchor,
-						Verb:     "resume_review",
-						Mode:     "direct",
+						CardID: card.ID, Lane: "DECIDE", Title: card.Title, Tainted: true,
+						TaskSlug: plan.ReuseReader.TaskSlug, Tier: "reader",
+						Reason: "existing same-thread reader", Anchor: plan.ThreadAnchor,
+						Verb: "resume_review", Mode: "direct",
 					})
 				}
 			}
@@ -677,49 +1227,79 @@ func deriveViewRouting(
 			if !it.Tainted && strings.TrimSpace(it.SourceConvID) != "" {
 				if et := idx.byConv[strings.ToLower(strings.TrimSpace(it.SourceConvID))]; et != nil && !et.isReader {
 					slot := "secondary"
-					for _, a := range card.Actions {
-						if a.Slot == "secondary" {
-							slot = "overflow"
-							break
+					if plan.Primary != nil || plan.Secondary != nil {
+						slot = "overflow"
+					} else {
+						for _, a := range card.Actions {
+							if a.Slot == "secondary" {
+								slot = "overflow"
+								break
+							}
 						}
 					}
 					card.Actions = append(card.Actions, CardAction{
-						Verb:       "open_task",
-						Label:      "Open " + displayTaskLabel(et),
-						Slot:       slot,
-						Class:      "nav",
-						Origin:     "derived",
-						Mode:       "client_nav",
-						TargetSlug: et.slug,
-						TargetKey:  et.convID,
+						Verb: "open_task", Label: "Open " + displayTaskLabel(et), Slot: slot,
+						Class: "nav", Origin: "derived", Mode: "client_nav",
+						TargetSlug: et.slug, TargetKey: et.convID,
 					})
-					card.MatchSummary = "source task (" + displayTaskLabel(et) + ")"
-					card.MatchedSlug = et.slug
+					if plan.MatchedSlug == "" {
+						card.MatchSummary = "source task (" + displayTaskLabel(et) + ")"
+						card.MatchedSlug = et.slug
+					}
 				}
 			}
-			// Soft matches (recorded for Ops dry-run + overflow open_task hint in Phase A).
-			soft := idx.softMatches(it)
-			if len(soft) > 0 {
-				card.RouteCandidates = soft
-				if m, ok := view.MetaByID[card.ID]; ok {
-					m.Candidates = soft
-					view.MetaByID[card.ID] = m
+			if plan.MatchSummary != "" {
+				card.MatchSummary = plan.MatchSummary
+				card.MatchedSlug = plan.MatchedSlug
+				card.MatchedAnchor = plan.MatchedAnchor
+				card.MatchTier = plan.MatchTier
+			}
+			if len(plan.Candidates) > 0 {
+				card.RouteCandidates = plan.Candidates
+			}
+			// Apply primary/secondary/overflow route buttons without dropping stored decisions.
+			if plan.Primary != nil {
+				for ai := range card.Actions {
+					if card.Actions[ai].Slot == "secondary" {
+						card.Actions[ai].Slot = "overflow"
+					}
 				}
-				top := soft[0]
-				if card.MatchedSlug == "" {
-					view.WouldRoute = append(view.WouldRoute, WouldRouteRow{
-						CardID:   card.ID,
-						Lane:     "DECIDE",
-						Title:    card.Title,
-						Tainted:  it.Tainted,
-						TaskSlug: top.TaskSlug,
-						Tier:     "soft",
-						Reason:   top.Reason,
-						Anchor:   threadAnchor,
-						Verb:     "open_task",
-						Mode:     "popover_note",
-					})
+				for ai := range card.Actions {
+					if card.Actions[ai].Slot == "primary" {
+						card.Actions[ai].Slot = "secondary"
+						if card.Actions[ai].Verb == "open_thread" {
+							card.Actions[ai].Label = "Review separately"
+						}
+					}
 				}
+				card.Actions = append([]CardAction{*plan.Primary}, card.Actions...)
+			} else if plan.Secondary != nil {
+				sec := *plan.Secondary
+				storedInSec := false
+				for ai := range card.Actions {
+					if card.Actions[ai].Slot == "secondary" {
+						if card.Actions[ai].Origin == "stored" {
+							storedInSec = true
+						} else {
+							card.Actions[ai].Slot = "overflow"
+						}
+					}
+				}
+				if storedInSec {
+					sec.Slot = "overflow"
+					plan.Overflow = append([]CardAction{sec}, plan.Overflow...)
+				} else {
+					card.Actions = append(card.Actions, sec)
+				}
+			}
+			card.Actions = insertOverflowBeforeCopyID(card.Actions, plan.Overflow)
+			if plan.WouldRoute != nil {
+				view.WouldRoute = append(view.WouldRoute, *plan.WouldRoute)
+			}
+			if m, ok := view.MetaByID[card.ID]; ok {
+				m.ThreadAnchor = plan.ThreadAnchor
+				m.Candidates = plan.Candidates
+				view.MetaByID[card.ID] = m
 			}
 		}
 		card.Rev = appendDerivedDigest(card.Rev, card.Actions)
@@ -731,7 +1311,41 @@ func deriveViewRouting(
 			view.MetaByID[card.ID] = m
 		}
 	}
-	// Keep keep-alive references on regexes used in Phase B.
-	_ = reAnchorURL
-	_ = reAnchorChange
+
+	// 3. LATER drawers (Briefings, Notices, Ideas): quiet `→ <slug>` at pinned/hard only (P7: never moves lane or N).
+	applyLater := func(entries []ItemEntry) {
+		for i := range entries {
+			e := &entries[i]
+			plan := idx.planItem(e.Item, "LATER", false, pendingSet, forwardedTo, tl)
+			for _, u := range plan.UnmatchedChanges {
+				unmatchedSet[u] = true
+			}
+			if plan.LaterRoute != nil {
+				e.RouteAction = plan.LaterRoute
+				e.MatchedSlug = plan.MatchedSlug
+				e.Rev = appendDerivedDigest(e.Rev, []CardAction{*plan.LaterRoute})
+				if plan.WouldRoute != nil {
+					view.WouldRoute = append(view.WouldRoute, *plan.WouldRoute)
+				}
+			}
+			if m, ok := view.MetaByID[e.Item.ID]; ok {
+				m.Rev = e.Rev
+				m.ThreadAnchor = plan.ThreadAnchor
+				m.MatchedSlug = plan.MatchedSlug
+				m.MatchedAnchor = plan.MatchedAnchor
+				m.Candidates = plan.Candidates
+				view.MetaByID[e.Item.ID] = m
+			}
+		}
+	}
+	applyLater(view.Briefings)
+	applyLater(view.Notices)
+	applyLater(view.Ideas)
+
+	if len(unmatchedSet) > 0 {
+		for u := range unmatchedSet {
+			view.UnmatchedChanges = append(view.UnmatchedChanges, u)
+		}
+		sort.Strings(view.UnmatchedChanges)
+	}
 }

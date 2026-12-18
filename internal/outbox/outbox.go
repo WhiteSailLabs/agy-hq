@@ -21,6 +21,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/store"
+	"github.com/zjshen14/agy-hq/internal/taint"
 	"github.com/zjshen14/agy-hq/internal/yamlmini"
 )
 
@@ -152,8 +153,70 @@ type OutboxItem struct {
 	FrontDeskDeferred         bool               `json:"frontDeskDeferred,omitempty"`
 	OutcomeGrade              string             `json:"outcomeGrade,omitempty"`
 	FailureStage              string             `json:"failureStage,omitempty"`
-	BodyMarkdown              string             `json:"-"` // persisted off-row at memory/outbox/briefs/<id>.{md,html}
+	EmitterClass              string             `json:"emitterClass,omitempty"`     // daemon | interactive | auto | subagent | tainted (Ring-0 stamped, RFC-0040 F2)
+	ConnectorAnchors          []string           `json:"connectorAnchors,omitempty"` // cap 8, Ring-0-only from provider_api meta_* allowlist (RFC-0040 F1)
+	SourceEventAt             string             `json:"sourceEventAt,omitempty"`    // RFC3339 max leased ev.CreatedAt freshness watermark (RFC-0040 §4.3)
+	BodyMarkdown              string             `json:"-"`                          // persisted off-row at memory/outbox/briefs/<id>.{md,html}
 	UpdatedAt                 string             `json:"updatedAt"`
+}
+
+const MaxConnectorAnchors = 8
+
+// EffectiveEmitterClass evaluates legacy empty EmitterClass fail-closed at read/POST time (RFC-0040 F16).
+func EffectiveEmitterClass(it OutboxItem) string {
+	if it.Tainted {
+		return "tainted"
+	}
+	switch strings.ToLower(strings.TrimSpace(it.EmitterClass)) {
+	case "daemon", "interactive", "auto", "subagent", "tainted":
+		return strings.ToLower(strings.TrimSpace(it.EmitterClass))
+	default:
+		return "auto"
+	}
+}
+
+func unionConnectorAnchors(existing, incoming []string) []string {
+	if len(existing) == 0 && len(incoming) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(existing)+len(incoming))
+	out := make([]string, 0, len(existing)+len(incoming))
+	for _, list := range [][]string{existing, incoming} {
+		for _, raw := range list {
+			s := strings.TrimSpace(raw)
+			if s == "" || len(s) > 256 || seen[s] {
+				continue
+			}
+			seen[s] = true
+			out = append(out, s)
+			if len(out) >= MaxConnectorAnchors {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+func maxRFC3339(a, b string) string {
+	sa, sb := strings.TrimSpace(a), strings.TrimSpace(b)
+	if sa == "" {
+		return sb
+	}
+	if sb == "" {
+		return sa
+	}
+	ta, ea := time.Parse(time.RFC3339, sa)
+	tb, eb := time.Parse(time.RFC3339, sb)
+	if ea != nil {
+		return sb
+	}
+	if eb != nil {
+		return sa
+	}
+	if tb.After(ta) {
+		return sb
+	}
+	return sa
 }
 
 // RegisteredActiveTimezoneResolver resolves a Vault's active travel/goal IANA timezone (RFC-0031 §3.2)
@@ -923,10 +986,10 @@ func evaluateDeliveryInternal(existing []OutboxItem, cfg AttentionConfig, now ti
 			if err != nil || now.Sub(ts) < 0 {
 				continue
 			}
-			if item.Tainted && strings.TrimSpace(item.ThreadKey) != "" && cfg.CooldownPerTopic > 0 && now.Sub(ts) < cfg.CooldownPerTopic {
+			if item.Tainted && taint.NormThreadKey(item.Connector, item.ThreadKey) != "" && cfg.CooldownPerTopic > 0 && now.Sub(ts) < cfg.CooldownPerTopic {
 				if strings.EqualFold(strings.TrimSpace(prev.Connector), strings.TrimSpace(item.Connector)) &&
 					strings.EqualFold(strings.TrimSpace(prev.Account), strings.TrimSpace(item.Account)) &&
-					strings.TrimSpace(prev.ThreadKey) == strings.TrimSpace(item.ThreadKey) {
+					taint.NormThreadKey(prev.Connector, prev.ThreadKey) == taint.NormThreadKey(item.Connector, item.ThreadKey) {
 					item.DowngradedBy = "thread_cooldown"
 					item.Tier = TierSilentLedger
 					markDelivered(&item, nowStr)
@@ -1089,8 +1152,14 @@ func canUpdateExistingItem(prev, incoming OutboxItem) bool {
 		return false
 	}
 	if incoming.Tainted {
-		tk := strings.TrimSpace(incoming.ThreadKey)
-		return tk != "" && strings.TrimSpace(prev.ThreadKey) == tk
+		tk := taint.NormThreadKey(incoming.Connector, incoming.ThreadKey)
+		return tk != "" && taint.NormThreadKey(prev.Connector, prev.ThreadKey) == tk
+	}
+	// Prevent lower-trust untainted auto/subagent callers from overwriting daemon/interactive items (RFC-0040 F2/F16).
+	prevCls := EffectiveEmitterClass(prev)
+	inCls := EffectiveEmitterClass(incoming)
+	if (prevCls == "daemon" || prevCls == "interactive") && (inCls == "auto" || inCls == "subagent") {
+		return false
 	}
 	if inc := strings.TrimSpace(incoming.IncidentKey); inc != "" && strings.EqualFold(strings.TrimSpace(prev.IncidentKey), inc) {
 		return true
@@ -1128,7 +1197,16 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 		item.DeadlineCorroborated = false
 		item.RelevantUntilCorroborated = false
 		item.DispatchEpoch = 0
+		item.EmitterClass = "tainted"
+	} else if strings.TrimSpace(item.EmitterClass) == "" {
+		// In-process callers default to "daemon" so internal emitters are not misclassified as "auto" (R3-D6).
+		// CLI callers in cmd/hq explicitly stamp "interactive" | "auto" | "subagent" | "tainted".
+		item.EmitterClass = "daemon"
 	}
+	if strings.TrimSpace(item.Connector) != "" && strings.TrimSpace(item.ThreadKey) != "" {
+		item.ThreadKey = taint.NormThreadKey(item.Connector, item.ThreadKey)
+	}
+	item.ConnectorAnchors = unionConnectorAnchors(nil, item.ConnectorAnchors)
 	if err := ValidateDecisionOptions(&item); err != nil {
 		return OutboxItem{}, false, err
 	}
@@ -1232,6 +1310,13 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 				if item.RelevanceScore > prev.RelevanceScore {
 					prev.RelevanceScore = item.RelevanceScore
 				}
+				// Union Ring-0 ConnectorAnchors (cap 8, never clear) and maintain SourceEventAt watermark (F16, §4.3).
+				prev.ConnectorAnchors = unionConnectorAnchors(prev.ConnectorAnchors, item.ConnectorAnchors)
+				if strings.TrimSpace(item.SourceEventAt) != "" {
+					prev.SourceEventAt = maxRFC3339(prev.SourceEventAt, item.SourceEventAt)
+				} else if item.Tainted {
+					prev.SourceEventAt = ""
+				}
 				if bodyMD != "" {
 					if rel, wErr := WriteBriefFiles(vaultDir, prev.ID, bodyMD); wErr == nil {
 						prev.BriefRelPath = rel
@@ -1306,6 +1391,10 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 					for _, pid := range item.ProposalIDs {
 						existing[i].ProposalIDs = appendUniqueStr(existing[i].ProposalIDs, pid)
 					}
+					existing[i].ConnectorAnchors = unionConnectorAnchors(existing[i].ConnectorAnchors, item.ConnectorAnchors)
+					if strings.TrimSpace(item.SourceEventAt) != "" {
+						existing[i].SourceEventAt = maxRFC3339(existing[i].SourceEventAt, item.SourceEventAt)
+					}
 					existing[i].UpdatedAt = nowStr
 					evaluated = existing[i]
 					return SaveCanonicalUnlocked(vaultDir, existing)
@@ -1338,6 +1427,53 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 		return OutboxItem{}, false, err
 	}
 	return evaluated, cooled, nil
+}
+
+// CloseIfRevision atomically marks itemID `acted_handled` under `RankOutbox = 60` only when its
+// current Revision matches expectedRev and hasPending(it) is false (RFC-0040 §3.4 step 5, F4).
+// Returns (false, nil) when the item moved to a newer revision or now carries a pending proposal.
+func CloseIfRevision(vaultDir, itemID string, expectedRev int, reason, resultSummary string, hasPending func(OutboxItem) bool, now time.Time) (bool, error) {
+	itemID = strings.TrimSpace(itemID)
+	if vaultDir == "" || itemID == "" || expectedRev < 1 {
+		return false, fmt.Errorf("outbox: itemID and expectedRev>=1 are required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	closed := false
+	err := WithOutboxLock(vaultDir, func() error {
+		existing, err := LoadAllUnlocked(vaultDir)
+		if err != nil {
+			return err
+		}
+		for i := range existing {
+			if existing[i].ID != itemID {
+				continue
+			}
+			cur := &existing[i]
+			rev := cur.Revision
+			if rev < 1 {
+				rev = 1
+			}
+			if rev != expectedRev || isClosedOutboxStatus(cur.Status) {
+				return nil
+			}
+			if hasPending != nil && hasPending(*cur) {
+				return nil
+			}
+			nowStr := now.UTC().Format(time.RFC3339)
+			cur.PrevStatus = cur.Status
+			cur.Status = StatusActedHandled
+			cur.DismissReason = strings.TrimSpace(reason)
+			cur.ActionResult = strings.TrimSpace(resultSummary)
+			cur.ActedAt = nowStr
+			cur.UpdatedAt = nowStr
+			closed = true
+			return SaveCanonicalUnlocked(vaultDir, existing)
+		}
+		return nil
+	})
+	return closed, err
 }
 
 // sameTrustPartition ensures dedup, coalescing, incident correlation, and late-arrival

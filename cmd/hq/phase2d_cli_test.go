@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/plugin"
+	"github.com/zjshen14/agy-hq/internal/taint"
 )
 
 func TestPhase2DSidecarFastPathWatchOutboxIDAndBundleBin(t *testing.T) {
@@ -86,11 +88,33 @@ func TestPhase2DSidecarFastPathWatchOutboxIDAndBundleBin(t *testing.T) {
 	if out, err := cmdUnk.CombinedOutput(); err == nil || !strings.Contains(string(out), "unknown outbox item") {
 		t.Fatalf("expected unknown --outbox-id rejected, err=%v out=%q", err, string(out))
 	}
-	// Known --outbox-id resolves through Ring-0 into watcher.ReadItems (not "unknown outbox item").
+	// Bare untainted conversation is blocked without bricking (RFC-0040 F8).
+	cmdBare := exec.Command(bin, "watch", "read", "--outbox-id="+it.ID)
+	cmdBare.Env = runEnv("HQ_VAULT_DIR="+vaultDir, "HQ_ROOT_DIR="+tmp, "ANTIGRAVITY_CONVERSATION_ID=conv-read-bare")
+	if bareOut, bareErr := cmdBare.CombinedOutput(); bareErr == nil || !strings.Contains(string(bareOut), "self-tainting read blocked") {
+		t.Fatalf("expected bare untainted --outbox-id rejected, err=%v out=%q", bareErr, string(bareOut))
+	}
+	if _, tainted := taint.Check(vaultDir, "conv-read-bare"); tainted {
+		t.Fatalf("expected rejected --outbox-id caller to remain untainted")
+	}
+	// Known --outbox-id with matching ReaderFor task resolves through Ring-0 into watcher.ReadItems.
+	if err := kernel.RegisterTask(vaultDir, kernel.ActiveTask{
+		TaskSlug:       "reader-opaque-1",
+		Title:          "[Task:prepared] Review ob-opaque-1",
+		Kind:           "task",
+		Scope:          "prepared",
+		Status:         "active",
+		ConversationID: "conv-read-opaque",
+		ReaderFor:      taint.CanonicalThreadAnchor("gmail", "work", "th-opaque-secret"),
+		CreatedAt:      now.Format(time.RFC3339),
+		LastUpdatedAt:  now.Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	cmdKnown := exec.Command(bin, "watch", "read", "--outbox-id="+it.ID)
 	cmdKnown.Env = runEnv("HQ_VAULT_DIR="+vaultDir, "HQ_ROOT_DIR="+tmp, "ANTIGRAVITY_CONVERSATION_ID=conv-read-opaque")
 	knownOut, _ := cmdKnown.CombinedOutput()
-	if strings.Contains(string(knownOut), "unknown outbox item") || strings.Contains(string(knownOut), "cannot be combined") {
+	if strings.Contains(string(knownOut), "unknown outbox item") || strings.Contains(string(knownOut), "cannot be combined") || strings.Contains(string(knownOut), "self-tainting read blocked") {
 		t.Fatalf("expected --outbox-id resolved into watcher.ReadItems, got %q", string(knownOut))
 	}
 

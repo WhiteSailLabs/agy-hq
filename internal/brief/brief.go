@@ -191,6 +191,16 @@ type OverdueGoalAlert struct {
 	OpenChecklist  int    `json:"open_checklist"`
 }
 
+// BriefReaderBatch carries a single-use, per-(connector, account) token scoped to <=16 thread IDs
+// for an isolated Morning Brief child digest reader (RFC-0040 §3.3 branch #3).
+type BriefReaderBatch struct {
+	Connector string   `json:"connector"`
+	Account   string   `json:"account"`
+	ThreadIDs []string `json:"thread_ids"`
+	Token     string   `json:"token"`
+	ExpiresAt string   `json:"expires_at"`
+}
+
 // Packet is the structured Morning Brief data packet returned by `hq brief collect`.
 type Packet struct {
 	SchemaVersion              int                            `json:"schema_version"`
@@ -213,6 +223,7 @@ type Packet struct {
 	Extensions                 []ExtensionBriefSection        `json:"extensions"`
 	TrustedChecklists          []ChecklistRef                 `json:"trusted_checklists,omitempty"`
 	UnurgedQuarantinedIDs      []string                       `json:"unurged_quarantined_ids,omitempty"`
+	BriefReaderBatches         []BriefReaderBatch             `json:"brief_reader_batches,omitempty"`
 	Warnings                   []string                       `json:"warnings,omitempty"`
 }
 
@@ -889,6 +900,64 @@ func Collect(parentCtx context.Context, vaultDir string, opts CollectOptions) (P
 		}
 	}
 
+	// Mint per-(connector, account) <=16-ID child reader tokens in lease mode only (never peek, never ext:, RFC-0040 §3.3).
+	if opts.Lease && strings.TrimSpace(callerConv) != "" && len(pkt.UnurgedQuarantinedIDs) > 0 {
+		type caKey struct{ conn, acct string }
+		grouped := make(map[caKey][]string)
+		var order []caKey
+		for _, qual := range pkt.UnurgedQuarantinedIDs {
+			if strings.HasPrefix(qual, "ext:") {
+				continue
+			}
+			parts := strings.SplitN(qual, ":", 3)
+			if len(parts) != 3 {
+				continue
+			}
+			c := strings.ToLower(strings.TrimSpace(parts[0]))
+			a := strings.TrimSpace(parts[1])
+			ref := taint.NormThreadKey(c, parts[2])
+			if c == "" || ref == "" {
+				continue
+			}
+			if a == "" {
+				a = watcher.ResolveDefaultAccount(vaultDir, c, "")
+			}
+			k := caKey{conn: c, acct: a}
+			if _, exists := grouped[k]; !exists {
+				order = append(order, k)
+			}
+			grouped[k] = append(grouped[k], ref)
+		}
+		sort.Slice(order, func(i, j int) bool {
+			if order[i].conn != order[j].conn {
+				return order[i].conn < order[j].conn
+			}
+			return order[i].acct < order[j].acct
+		})
+		for _, k := range order {
+			ids := grouped[k]
+			for start := 0; start < len(ids); start += watcher.MaxWatchReadThreads {
+				end := start + watcher.MaxWatchReadThreads
+				if end > len(ids) {
+					end = len(ids)
+				}
+				chunk := ids[start:end]
+				tok, expStr, mErr := taint.MintBriefReaderToken(vaultDir, callerConv, k.conn, k.acct, chunk, opts.TTL, now)
+				if mErr != nil {
+					pkt.Warnings = append(pkt.Warnings, fmt.Sprintf("brief reader token mint skipped for %s:%s: %v", k.conn, k.acct, mErr))
+					continue
+				}
+				pkt.BriefReaderBatches = append(pkt.BriefReaderBatches, BriefReaderBatch{
+					Connector: k.conn,
+					Account:   k.acct,
+					ThreadIDs: chunk,
+					Token:     tok,
+					ExpiresAt: expStr,
+				})
+			}
+		}
+	}
+
 	return pkt, nil
 }
 
@@ -937,6 +1006,7 @@ func Commit(ctx context.Context, vaultDir, leaseToken, briefFilePath, flagConv s
 	if err != nil {
 		return CommitResult{}, err
 	}
+	_ = taint.RevokeBriefReaderTokens(vaultDir, callerConv, now)
 	var ids []string
 	for _, it := range committed {
 		ids = append(ids, it.ID)

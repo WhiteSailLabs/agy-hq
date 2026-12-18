@@ -14,6 +14,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/gchat"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/rsi"
+	"github.com/zjshen14/agy-hq/internal/taint"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/webui"
 )
@@ -401,8 +402,26 @@ func runGChatCLI(rootDir, vaultDir string, args []string) {
 		spaceID := fs.String("space", "", "Space name or ID to read in quarantined mode (e.g. spaces/AAAA123)")
 		threadID := fs.String("thread", "", "Optional thread ID filter")
 		maxRes := fs.Int("max", 20, "Maximum messages to read")
+		readerTok := fs.String("reader-token", "", "Optional single-use offline reader token for a fresh chat (RFC-0040)")
 		convID := fs.String("conv", "", "Optional conversation ID (defaults to ANTIGRAVITY_CONVERSATION_ID)")
 		_ = fs.Parse(rest)
+		targetKey := ""
+		resolvedAlias := strings.TrimSpace(*account)
+		if preConv, cErr := taint.ResolveCallerConvID(vaultDir, *convID); cErr == nil {
+			if _, alreadyTainted := taint.Check(vaultDir, preConv); !alreadyTainted {
+				alias, resolvedSpace, rErr := gchat.ResolveReadTarget(vaultDir, *account, *spaceID)
+				if rErr != nil {
+					fmt.Fprintf(os.Stderr, "hq gchat read-quarantined failed: %v\n", rErr)
+					os.Exit(1)
+				}
+				resolvedAlias = alias
+				targetKey = taint.CanonicalGChatAnchor(alias, resolvedSpace, *threadID)
+			}
+		}
+		if _, _, authErr := authorizeSelfTaintRead(vaultDir, *convID, "gchat", "gchat", resolvedAlias, targetKey, "", 0, nil, "", "", *readerTok); authErr != nil {
+			fmt.Fprintf(os.Stderr, "hq gchat read-quarantined failed: %v\n", authErr)
+			os.Exit(1)
+		}
 		_, formatted, err := gchat.ReadQuarantinedThread(vaultDir, *account, *spaceID, *threadID, *convID, *maxRes)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq gchat read-quarantined failed: %v\n", err)

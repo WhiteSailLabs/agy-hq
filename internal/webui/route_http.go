@@ -1,0 +1,361 @@
+package webui
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/zjshen14/agy-hq/internal/approvals"
+	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/needsme"
+	"github.com/zjshen14/agy-hq/internal/outbox"
+	"github.com/zjshen14/agy-hq/internal/taint"
+	"github.com/zjshen14/agy-hq/internal/workspace"
+)
+
+const (
+	maxRouteNoteRunes    = 500
+	routeDeliveryTimeout = 10 * time.Second
+)
+
+// routeMessageDeliverer allows unit tests to intercept RFC-0040 Phase B delivery calls without live LS.
+var routeMessageDeliverer = func(vaultDir, sessionID, title, text string, opts kernel.DeliverMessageOptions) (string, error) {
+	return kernel.DeliverMessageToSessionWithOptions(vaultDir, sessionID, title, text, false, opts)
+}
+
+func sanitizeRouteNote(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f:
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func loadPendingSetAndForwards(vaultDir string, now time.Time) (map[string]bool, map[string]string) {
+	pending, newlyExp, err := approvals.ListReadOnly(vaultDir, now)
+	if err != nil || len(pending) == 0 {
+		return nil, nil
+	}
+	pendSet := make(map[string]bool, len(pending))
+	for _, p := range pending {
+		if pid := strings.TrimSpace(p.ID); pid != "" {
+			pendSet[pid] = true
+		}
+	}
+	expWin := time.Duration(outbox.ExpiredProposalLookbackDays) * 24 * time.Hour
+	sum, sErr := approvals.SummarizeInterventions(vaultDir, pending, newlyExp, expWin, now)
+	if sErr != nil {
+		return pendSet, nil
+	}
+	return pendSet, sum.ForwardedTo
+}
+
+func loadRoutingInputs(vaultDir string, now time.Time) ([]kernel.ActiveTask, []workspace.SurfaceEntry, []kernel.Goal, kernel.TaskLinks, []needsme.TopicHint) {
+	var tasks []kernel.ActiveTask
+	if _, err := os.Stat(filepath.Join(vaultDir, "memory", "tasks.json")); err == nil {
+		tasks, _ = kernel.ListTasks(vaultDir)
+	}
+	var wsEntries []workspace.SurfaceEntry
+	if _, err := os.Stat(filepath.Join(vaultDir, "memory", "workspaces.json")); err == nil {
+		wsEntries = kernel.UnifiedSurfaceEntries(vaultDir, now)
+	}
+	var goals []kernel.Goal
+	if _, err := os.Stat(filepath.Join(vaultDir, "memory", "goals.json")); err == nil {
+		goals, _ = kernel.ListGoals(vaultDir)
+	}
+	tl, _ := kernel.LoadTaskLinks(vaultDir)
+	hints := loadTopicHints(vaultDir)
+	return tasks, wsEntries, goals, tl, hints
+}
+
+func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken string) {
+	// POST /api/needs-me/route: RFC-0040 §3.4 taint-safe two-phase routing endpoint.
+	mux.HandleFunc("/api/needs-me/route", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID           string `json:"id"`
+			ItemRevision int    `json:"itemRevision"`
+			Verb         string `json:"verb"`
+			TaskSlug     string `json:"taskSlug"`
+			Note         string `json:"note,omitempty"`
+			ForceResend  bool   `json:"forceResend,omitempty"`
+		}
+		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		id := strings.TrimSpace(req.ID)
+		taskSlug := strings.TrimSpace(req.TaskSlug)
+		verb := strings.TrimSpace(req.Verb)
+		if id == "" || taskSlug == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "id and taskSlug are required"})
+			return
+		}
+		if verb != "route_to_task" && verb != "route_pick" {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "verb must be route_to_task or route_pick"})
+			return
+		}
+
+		// Step 1: pure-read snapshot & authoritative plan re-derivation (F12).
+		item, err := outbox.GetByID(vaultDir, id)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		now := time.Now().UTC()
+		rev := item.Revision
+		if rev < 1 {
+			rev = 1
+		}
+		pendSet, forwardedTo := loadPendingSetAndForwards(vaultDir, now)
+		if needsme.HasPendingProposalRef(item, pendSet, forwardedTo) {
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"code":     "has_pending_proposals",
+				"error":    "has_pending_proposals",
+				"message":  "This item has a live pending approval — approve or reject it first.",
+			})
+			return
+		}
+		if req.ItemRevision != rev {
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":           false,
+				"conflict":     true,
+				"code":         "stale_route",
+				"error":        "stale_route",
+				"itemRevision": rev,
+				"message":      "Item updated since last view — refreshed.",
+			})
+			return
+		}
+		tasks, wsEntries, goals, tl, hints := loadRoutingInputs(vaultDir, now)
+		plan := needsme.DeriveItemRoutePlan(vaultDir, item, "DECIDE", false, tasks, wsEntries, goals, pendSet, forwardedTo, tl, hints, now)
+		if plan.HasPending {
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"code":     "has_pending_proposals",
+				"error":    "has_pending_proposals",
+			})
+			return
+		}
+		dec, allowed := plan.AllowedTargets[taskSlug]
+		if !allowed {
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"code":     "stale_route",
+				"error":    "Target task is not eligible for this item.",
+			})
+			return
+		}
+		cleanNote := sanitizeRouteNote(req.Note)
+		noteRunes := utf8.RuneCountInString(cleanNote)
+		if dec.Mode == "popover_note" {
+			if noteRunes == 0 {
+				writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
+					"ok":       false,
+					"code":     "note_required",
+					"error":    "Please enter a short note (1–500 characters) before sending.",
+					"mode":     "popover_note",
+					"taskSlug": taskSlug,
+				})
+				return
+			}
+			if noteRunes > maxRouteNoteRunes {
+				writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
+					"ok":    false,
+					"code":  "note_too_long",
+					"error": fmt.Sprintf("Note must be %d characters or fewer.", maxRouteNoteRunes),
+				})
+				return
+			}
+		} else if noteRunes > maxRouteNoteRunes {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
+				"ok":    false,
+				"code":  "note_too_long",
+				"error": fmt.Sprintf("Note must be %d characters or fewer.", maxRouteNoteRunes),
+			})
+			return
+		}
+
+		// Step 2: reserve 30s pending lease under RankTasks = 75 (with atomic eligibility re-check).
+		res, rErr := kernel.ReserveRoute(vaultDir, id, rev, taskSlug, req.ForceResend, now)
+		if rErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": rErr.Error()})
+			return
+		}
+		switch res.Outcome {
+		case kernel.ReserveNotEligible:
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"code":     "stale_route",
+				"error":    "Target task is no longer eligible.",
+			})
+			return
+		case kernel.ReserveInFlight:
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"code":     "route_in_flight",
+				"error":    "A send to this task is already in progress.",
+				"sentAt":   res.SentAt,
+			})
+			return
+		case kernel.ReserveUnknownDelivery:
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"code":     "unknown_delivery",
+				"error":    "Previous delivery status is unknown — check the target task before sending again.",
+				"sentAt":   res.SentAt,
+			})
+			return
+		case kernel.ReserveAlreadyRouted:
+			writeJSON(w, http.StatusOK, map[string]interface{}{
+				"ok":            true,
+				"alreadyRouted": true,
+				"sentAt":        res.SentAt,
+				"taskSlug":      taskSlug,
+				"message":       "Already sent to " + taskSlug,
+			})
+			return
+		}
+
+		// Step 3: OUTSIDE ALL LOCKS — re-check target taint (F8), staged freshness, build fixed Go envelope (RT-1), deliver WhenIdle.
+		targetConv := strings.TrimSpace(res.Target.ConversationID)
+		tRec, nowTainted := taint.Check(vaultDir, targetConv)
+		if !dec.IsReader && (nowTainted || strings.TrimSpace(res.Target.ReaderFor) != "") {
+			_ = kernel.FinalizeRoute(vaultDir, id, rev, taskSlug, "aborted_taint_race", "target conversation became tainted before delivery", "", "", false, time.Now().UTC())
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"code":     "stale_route",
+				"error":    "Target task became tainted before delivery — aborted.",
+			})
+			return
+		}
+		if dec.IsReader {
+			if !taint.IsQualifyingQuarantinedReader(tRec, nowTainted, item.Connector, plan.ResolvedAccount, item.ThreadKey) {
+				_ = kernel.FinalizeRoute(vaultDir, id, rev, taskSlug, "aborted_taint_race", "reader no longer covers thread", "", "", false, time.Now().UTC())
+				writeJSON(w, http.StatusConflict, map[string]interface{}{
+					"ok":       false,
+					"conflict": true,
+					"code":     "stale_route",
+					"error":    "Review thread no longer matches this item — aborted.",
+				})
+				return
+			}
+			if dec.Mode == "direct" {
+				if fresh, _ := needsme.ResolveStagedReaderMode(vaultDir, item, time.Now().UTC()); !fresh {
+					_ = kernel.FinalizeRoute(vaultDir, id, rev, taskSlug, "failed", "staged thread stale or missing", "", "", false, time.Now().UTC())
+					writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
+						"ok":       false,
+						"code":     "note_required",
+						"error":    "Staged thread is stale or missing — write a short note to forward.",
+						"mode":     "popover_note",
+						"taskSlug": taskSlug,
+					})
+					return
+				}
+			}
+		}
+
+		// Fixed Go route envelope (RT-1): zero attacker-chosen bytes on popover_note or reader direct wake-up.
+		var envelope string
+		switch {
+		case dec.Mode == "popover_note":
+			envelope = "Owner note routed from HQ Console (no external content attached):\n\n" + cleanNote
+		case dec.IsReader:
+			envelope = fmt.Sprintf("New update on staged thread for item `%s` (rev %d). Run `hq watch read --outbox-id=%s` to inspect the latest staged thread in Ring-0 quarantined reader mode.", id, rev, id)
+			if cleanNote != "" {
+				envelope += "\n\nOwner note: " + cleanNote
+			}
+		default:
+			spec := buildOpenThreadSpec(vaultDir, item)
+			envelope = spec.Prompt
+			if cleanNote != "" {
+				envelope += "\n\nOwner note: " + cleanNote
+			}
+		}
+
+		_, dErr := routeMessageDeliverer(vaultDir, targetConv, res.Target.Title, envelope, kernel.DeliverMessageOptions{
+			DeliveryStrategy:       kernel.LSDeliveryStrategyWhenIdle,
+			StrictDeliveryStrategy: true,
+			Timeout:                routeDeliveryTimeout,
+		})
+
+		// Step 4: finalize ledger + monotonic readerSeen + 4-guard pin upsert under RankTasks = 75.
+		finNow := time.Now().UTC()
+		if dErr != nil {
+			if errors.Is(dErr, kernel.ErrDeliveryAmbiguous) {
+				_ = kernel.FinalizeRoute(vaultDir, id, rev, taskSlug, "unknown_delivery", dErr.Error(), "", "", false, finNow)
+				writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{
+					"ok":    false,
+					"code":  "unknown_delivery",
+					"error": "Delivery status is ambiguous — check the target task before sending again.",
+				})
+				return
+			}
+			_ = kernel.FinalizeRoute(vaultDir, id, rev, taskSlug, "failed", dErr.Error(), "", "", false, finNow)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{
+				"ok":    false,
+				"code":  "target_unreachable",
+				"error": "Target task is unreachable: " + dErr.Error(),
+			})
+			return
+		}
+
+		emitter := outbox.EffectiveEmitterClass(item)
+		canPin := !dec.IsReader &&
+			strings.TrimSpace(res.Target.ReaderFor) == "" &&
+			plan.ThreadAnchor != "" &&
+			(item.Tainted || emitter == "daemon")
+		readerConvID := ""
+		if dec.IsReader {
+			readerConvID = targetConv
+		}
+		_ = kernel.FinalizeRoute(vaultDir, id, rev, taskSlug, "accepted", "", readerConvID, plan.ThreadAnchor, canPin, finNow)
+
+		// Step 5: close card under RankOutbox = 60 only if Revision matches and no live pending proposal exists (F4).
+		pendNow, fwdNow := loadPendingSetAndForwards(vaultDir, finNow)
+		closed, _ := outbox.CloseIfRevision(vaultDir, id, rev, "routed_to_task", "Sent to "+taskSlug, func(cur outbox.OutboxItem) bool {
+			return needsme.HasPendingProposalRef(cur, pendNow, fwdNow)
+		}, finNow)
+		finishPreparedMutation(vaultDir, finNow)
+
+		prevStatus := item.Status
+		if outbox.IsDueWake(item, nil, now) {
+			prevStatus = outbox.StatusPending
+		}
+		msg := "Sent to " + taskSlug
+		if !closed {
+			msg = "Sent to " + taskSlug + " (card kept open — new update)"
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":             true,
+			"routed":         true,
+			"id":             id,
+			"taskSlug":       taskSlug,
+			"cardKept":       !closed,
+			"previousStatus": prevStatus,
+			"pinned":         canPin,
+			"mode":           dec.Mode,
+			"message":        msg,
+		})
+	})
+}

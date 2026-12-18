@@ -23,6 +23,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/store"
+	"github.com/zjshen14/agy-hq/internal/taint"
 )
 
 const (
@@ -170,7 +171,7 @@ func stageKeyHex(parts ...string) string {
 
 // StagedThreadPath returns the content-addressed path for a staged thread envelope.
 func StagedThreadPath(vaultDir, connID, account, threadKey string) string {
-	return filepath.Join(watchStageThreadsDir(vaultDir), stageKeyHex(connID, account, threadKey)+".json")
+	return filepath.Join(watchStageThreadsDir(vaultDir), stageKeyHex(connID, account, taint.NormThreadKey(connID, threadKey))+".json")
 }
 
 // StagedQueryPath returns the content-addressed path for a staged query envelope.
@@ -562,7 +563,7 @@ func threadRefFromEvent(ev events.Event) (ThreadRef, bool) {
 		if a := strings.TrimSpace(ev.Metadata["account"]); a != "" {
 			acct = a
 		}
-		tk = strings.TrimSpace(ev.Metadata["thread_key"])
+		tk = taint.NormThreadKey(connID, ev.Metadata["thread_key"])
 	}
 	if connID == "" || tk == "" {
 		return ThreadRef{}, false
@@ -681,7 +682,7 @@ func ensureStageByteBudget(vaultDir string, incomingBytes int, targetPath string
 func SaveStagedThread(vaultDir, connID, account, threadKey string, qt connector.QuarantinedThread, fetchStartedAt, now time.Time, stagedBy string) (StagedThreadEnvelope, error) {
 	connID = strings.TrimSpace(connID)
 	account = strings.TrimSpace(account)
-	threadKey = strings.TrimSpace(threadKey)
+	threadKey = taint.NormThreadKey(connID, threadKey)
 	if connID == "" || account == "" || threadKey == "" {
 		return StagedThreadEnvelope{}, errors.New("watch_stage: connector, account, and thread_key are required")
 	}
@@ -758,7 +759,7 @@ func SaveStagedThread(vaultDir, connID, account, threadKey string, qt connector.
 func LoadStagedThread(vaultDir, connID, account, threadKey string, now time.Time) (StagedThreadEnvelope, connector.QuarantinedThread, bool) {
 	connID = strings.TrimSpace(connID)
 	account = strings.TrimSpace(account)
-	threadKey = strings.TrimSpace(threadKey)
+	threadKey = taint.NormThreadKey(connID, threadKey)
 	if vaultDir == "" || connID == "" || account == "" || threadKey == "" {
 		return StagedThreadEnvelope{}, connector.QuarantinedThread{}, false
 	}
@@ -779,7 +780,7 @@ func LoadStagedThread(vaultDir, connID, account, threadKey string, now time.Time
 	if env.SchemaVersion != WatchStageSchemaVersion {
 		return StagedThreadEnvelope{}, connector.QuarantinedThread{}, false
 	}
-	if env.Connector != connID || env.Account != account || env.ThreadKey != threadKey {
+	if env.Connector != connID || env.Account != account || taint.NormThreadKey(connID, env.ThreadKey) != threadKey {
 		return StagedThreadEnvelope{}, connector.QuarantinedThread{}, false
 	}
 	stagedAt, err := parseStageTime(env.StagedAt)
@@ -805,6 +806,7 @@ func LoadStagedThread(vaultDir, connID, account, threadKey string, now time.Time
 // RemoveStagedThread unlinks the staged file for (connID, account, threadKey) if it is a regular
 // non-symlink file contained inside private/watch_stage/threads/.
 func RemoveStagedThread(vaultDir, connID, account, threadKey string) bool {
+	threadKey = taint.NormThreadKey(connID, threadKey)
 	if vaultDir == "" || connID == "" || account == "" || threadKey == "" {
 		return false
 	}
@@ -825,10 +827,11 @@ func IsStagedThreadFreshForEvents(env StagedThreadEnvelope, maxEvCreated time.Ti
 
 // MaxEventCreatedAtForThread returns the maximum CreatedAt timestamp across events matching (connID, acct, threadKey).
 func MaxEventCreatedAtForThread(evs []events.Event, connID, account, threadKey string) time.Time {
+	normTK := taint.NormThreadKey(connID, threadKey)
 	var maxTS time.Time
 	for _, ev := range evs {
 		ref, ok := threadRefFromEvent(ev)
-		if !ok || ref.Connector != connID || ref.ThreadKey != threadKey {
+		if !ok || ref.Connector != connID || taint.NormThreadKey(connID, ref.ThreadKey) != normTK {
 			continue
 		}
 		if account != "" && ref.Account != "" && ref.Account != account {
@@ -852,7 +855,7 @@ func CleanupUnreferencedStagedThreads(vaultDir string, refs []ThreadRef) int {
 	for _, r := range refs {
 		r.Connector = strings.TrimSpace(r.Connector)
 		r.Account = strings.TrimSpace(r.Account)
-		r.ThreadKey = strings.TrimSpace(r.ThreadKey)
+		r.ThreadKey = taint.NormThreadKey(r.Connector, r.ThreadKey)
 		if r.Connector == "" || r.Account == "" || r.ThreadKey == "" || seen[r] {
 			continue
 		}

@@ -1475,6 +1475,7 @@ func collectEventItemKeys(meta map[string]string) []string {
 }
 
 func itemAllowedByLeasedOrTaintedScope(connID, acct, targetKey string, leased []events.Event, rec taint.Record, alreadyTainted bool) error {
+	normTarget := taint.NormThreadKey(connID, targetKey)
 	if len(leased) > 0 {
 		hasWatcherLease := false
 		for _, ev := range leased {
@@ -1490,7 +1491,8 @@ func itemAllowedByLeasedOrTaintedScope(connID, acct, targetKey string, leased []
 			if evConn != connID || (evAcct != "" && acct != "" && evAcct != acct) {
 				continue
 			}
-			if metadataContainsItemID(ev.Metadata, targetKey) || ev.Metadata["thread_key"] == targetKey {
+			if metadataContainsItemID(ev.Metadata, targetKey) || metadataContainsItemID(ev.Metadata, normTarget) ||
+				(normTarget != "" && taint.NormThreadKey(connID, ev.Metadata["thread_key"]) == normTarget) {
 				return nil
 			}
 		}
@@ -1509,7 +1511,7 @@ func itemAllowedByLeasedOrTaintedScope(connID, acct, targetKey string, leased []
 			return fmt.Errorf("quarantined session scope violation: locked to account %q (got %q)", rec.Account, acct)
 		}
 		for _, k := range rec.ItemKeys {
-			if k == targetKey || k == connID+":thread:"+targetKey || k == connID+":space:"+targetKey {
+			if k == targetKey || (normTarget != "" && taint.NormThreadKey(connID, k) == normTarget) {
 				return nil
 			}
 		}
@@ -1554,10 +1556,22 @@ func renderQuarantinedThreadFence(qt connector.QuarantinedThread, stagedEnv *Sta
 	return sb.String()
 }
 
+// ReadItemsOptions extends ReadItems with RFC-0040 batch-key seeding (for --brief-reader-token)
+// and staged freshness watermark enforcement (for --outbox-id).
+type ReadItemsOptions struct {
+	BatchKeys  []string
+	MinFetchAt time.Time
+}
+
 // ReadItems (`hq watch read --thread=t1,t2,...`) CAS-binds optional spawnToken, verifies batch scope
 // for all requested thread/item keys, deduplicates resolved thread keys, persists monotonic taint
 // BEFORE reading any untrusted content, and renders each thread inside an independent nonce fence.
 func ReadItems(ctx context.Context, vaultDir, connID, account string, threadOrItemKeys []string, rawSpawnToken, flagConv string) (string, []connector.QuarantinedThread, error) {
+	return ReadItemsWithOptions(ctx, vaultDir, connID, account, threadOrItemKeys, rawSpawnToken, flagConv, ReadItemsOptions{})
+}
+
+// ReadItemsWithOptions is ReadItems with explicit RFC-0040 options.
+func ReadItemsWithOptions(ctx context.Context, vaultDir, connID, account string, threadOrItemKeys []string, rawSpawnToken, flagConv string, opts ReadItemsOptions) (string, []connector.QuarantinedThread, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1597,17 +1611,7 @@ func ReadItems(ctx context.Context, vaultDir, connID, account string, threadOrIt
 		return "", nil, err
 	}
 	connID = rc.ID
-	if account == "" {
-		if rc.Instance.DefaultAccount != "" {
-			account = rc.Instance.DefaultAccount
-		} else if len(rc.Instance.Accounts) == 1 {
-			for k := range rc.Instance.Accounts {
-				account = k
-			}
-		} else {
-			account = "default"
-		}
-	}
+	account = resolveConnectorDefaultAccount(rc, account)
 
 	leased, _ := events.ListLeasedByConversation(vaultDir, convID)
 	taintRec, alreadyTainted := taint.Check(vaultDir, convID)
@@ -1665,6 +1669,11 @@ func ReadItems(ctx context.Context, vaultDir, connID, account string, threadOrIt
 	if len(batchKeys) == 0 {
 		batchKeys = append([]string{}, resolvedThreads...)
 	}
+	for _, bk := range opts.BatchKeys {
+		if nbk := taint.NormThreadKey(connID, bk); nbk != "" {
+			batchKeys = append(batchKeys, nbk)
+		}
+	}
 
 	// CRITICAL INVARIANT: Persist fsynced taint marker BEFORE reading any untrusted payload!
 	if _, mErr := taint.Mark(ctx, vaultDir, taint.Record{
@@ -1685,6 +1694,9 @@ func ReadItems(ctx context.Context, vaultDir, connID, account string, threadOrIt
 	fences := make([]string, 0, len(resolvedThreads))
 	for _, tk := range resolvedThreads {
 		maxEvCreated := MaxEventCreatedAtForThread(leased, connID, account, tk)
+		if !opts.MinFetchAt.IsZero() && opts.MinFetchAt.After(maxEvCreated) {
+			maxEvCreated = opts.MinFetchAt
+		}
 		tryLoadStaged := func() (StagedThreadEnvelope, connector.QuarantinedThread, bool) {
 			if missingInLease[tk] {
 				return StagedThreadEnvelope{}, connector.QuarantinedThread{}, false

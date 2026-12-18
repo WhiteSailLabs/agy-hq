@@ -22,6 +22,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/channels"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/gchat"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/rsi"
@@ -1874,9 +1875,24 @@ func TestCUJ16_GoogleChatQuarantineAndApproval(t *testing.T) {
 		t.Fatalf("expected GCHAT_OK on second precheck, got:\n%s (%v)", pre2, err)
 	}
 
-	// 4. Quarantined read strips hidden HTML, defangs URLs to hxxps://, and taints the session
+	// 4. Quarantined read blocks bare untainted callers without tainting (RFC-0040 F8),
+	//    then strips hidden HTML, defangs URLs to hxxps://, and taints the session via --reader-token.
 	triageConv := "conv-gchat-triage"
-	readOut, err := env.run("", "gchat", "read-quarantined", "--space=spaces/AAA111", "--thread=spaces/AAA111/threads/thr-1", "--conv="+triageConv)
+	if bareOut, bareErr := env.run("", "gchat", "read-quarantined", "--space=spaces/AAA111", "--thread=spaces/AAA111/threads/thr-1", "--conv="+triageConv); bareErr == nil {
+		t.Fatalf("expected bare untainted gchat read-quarantined to be rejected, got:\n%s", bareOut)
+	}
+	if _, tainted := taint.Check(env.vaultDir, triageConv); tainted {
+		t.Fatalf("expected rejected gchat read-quarantined NOT to taint %s", triageConv)
+	}
+	gcAlias, gcSpace, err := gchat.ResolveReadTarget(env.vaultDir, "", "spaces/AAA111")
+	if err != nil {
+		t.Fatalf("ResolveReadTarget: %v", err)
+	}
+	gchatTok, _, err := taint.MintReaderToken(env.vaultDir, "gchat", taint.CanonicalGChatAnchor(gcAlias, gcSpace, "spaces/AAA111/threads/thr-1"), "", time.Now().UTC())
+	if err != nil {
+		t.Fatalf("MintReaderToken(gchat): %v", err)
+	}
+	readOut, err := env.run("", "gchat", "read-quarantined", "--space=spaces/AAA111", "--thread=spaces/AAA111/threads/thr-1", "--reader-token="+gchatTok, "--conv="+triageConv)
 	if err != nil {
 		t.Fatalf("hq gchat read-quarantined failed: %v (%s)", err, readOut)
 	}
@@ -4278,8 +4294,23 @@ EOF
 		t.Fatalf("ApplyTrustBundle: %v", err)
 	}
 
-	// Verify `hq gchat read` works via CLI transport without browser/CDP
-	gchatReadOut, err := env.run("", "gchat", "read", "--account=corp", "--space=spaces/AAA", "--thread=spaces/AAA/threads/T1", "--conv=00000000-0000-0000-0000-000000003099")
+	// Verify `hq gchat read` blocks bare untainted callers (RFC-0040 F8) and works via CLI transport with --reader-token
+	cuj30Conv := "00000000-0000-0000-0000-000000003099"
+	if bareOut, bareErr := env.run("", "gchat", "read", "--account=corp", "--space=spaces/AAA", "--thread=spaces/AAA/threads/T1", "--conv="+cuj30Conv); bareErr == nil {
+		t.Fatalf("expected bare untainted gchat read to be rejected, got: %s", bareOut)
+	}
+	if _, tainted := taint.Check(env.vaultDir, cuj30Conv); tainted {
+		t.Fatalf("expected rejected gchat read NOT to taint %s", cuj30Conv)
+	}
+	c30Alias, c30Space, err := gchat.ResolveReadTarget(env.vaultDir, "corp", "spaces/AAA")
+	if err != nil {
+		t.Fatalf("ResolveReadTarget(corp): %v", err)
+	}
+	c30Tok, _, err := taint.MintReaderToken(env.vaultDir, "gchat", taint.CanonicalGChatAnchor(c30Alias, c30Space, "spaces/AAA/threads/T1"), "", time.Now().UTC())
+	if err != nil {
+		t.Fatalf("MintReaderToken(cuj30): %v", err)
+	}
+	gchatReadOut, err := env.run("", "gchat", "read", "--account=corp", "--space=spaces/AAA", "--thread=spaces/AAA/threads/T1", "--reader-token="+c30Tok, "--conv="+cuj30Conv)
 	if err != nil || !strings.Contains(gchatReadOut, "Headless CLI chat message") {
 		t.Fatalf("hq gchat read via CLI transport failed: err=%v out=%s", err, gchatReadOut)
 	}

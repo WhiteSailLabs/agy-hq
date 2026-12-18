@@ -235,3 +235,160 @@ func TestPhaseA_SignConstantLabelAndOpenTaskAndResumeReview(t *testing.T) {
 		}
 	}
 }
+
+func TestPhaseB_TierMatrixDecayTiesAndLater(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
+
+	_ = kernel.RegisterTask(vaultDir, kernel.ActiveTask{
+		TaskSlug:       "task-pinned",
+		Title:          "[Task:core] Pinned",
+		Kind:           "task",
+		Scope:          "core",
+		ConversationID: "conv-pin",
+		Status:         "active",
+		LastUpdatedAt:  now.Format(time.RFC3339),
+	})
+	_ = kernel.RegisterTask(vaultDir, kernel.ActiveTask{
+		TaskSlug:       "task-idle-4d",
+		Title:          "[Task:core] Idle 4d",
+		Kind:           "task",
+		Scope:          "core",
+		ConversationID: "conv-idle4",
+		Status:         "idle",
+		LastUpdatedAt:  now.Add(-96 * time.Hour).Format(time.RFC3339),
+	})
+	_ = kernel.RegisterTask(vaultDir, kernel.ActiveTask{
+		TaskSlug:       "task-tie-a",
+		Title:          "[Task:core] Tie A",
+		Kind:           "task",
+		Scope:          "core",
+		ConversationID: "conv-tie-a",
+		Status:         "active",
+		LastUpdatedAt:  now.Add(-time.Hour).Format(time.RFC3339),
+	})
+	_ = kernel.RegisterTask(vaultDir, kernel.ActiveTask{
+		TaskSlug:       "task-tie-b",
+		Title:          "[Task:core] Tie B",
+		Kind:           "task",
+		Scope:          "core",
+		ConversationID: "conv-tie-b",
+		Status:         "active",
+		LastUpdatedAt:  now.Add(-2 * time.Hour).Format(time.RFC3339),
+	})
+
+	pinAnchor := taint.CanonicalThreadAnchor("gmail", "work", "thr-pin")
+	fyiAnchor := taint.CanonicalThreadAnchor("gmail", "work", "thr-pin-fyi")
+	tl := kernel.TaskLinks{
+		SchemaVersion: 1,
+		Pins: map[string]kernel.TaskPin{
+			pinAnchor: {TaskSlug: "task-pinned", At: now.Format(time.RFC3339)},
+			fyiAnchor: {TaskSlug: "task-pinned", At: now.Format(time.RFC3339)},
+		},
+		Suppress:   map[string]kernel.TaskSuppress{},
+		ReaderSeen: map[string]kernel.ReaderSeenEntry{},
+	}
+
+	ws := []workspace.SurfaceEntry{
+		{
+			Key: "core/git:/tmp/a", Name: "wt-a", WriterTask: "task-tie-a",
+			Changes: []workspace.SurfaceChange{{ID: "acme/repo#10", State: workspace.ChangeInReview}},
+		},
+		{
+			Key: "core/git:/tmp/b", Name: "wt-b", WriterTask: "task-tie-b",
+			Changes: []workspace.SurfaceChange{{ID: "acme/repo#10", State: workspace.ChangeInReview}},
+		},
+		{
+			Key: "core/git:/tmp/idle", Name: "wt-idle", WriterTask: "task-idle-4d",
+			Changes: []workspace.SurfaceChange{{ID: "acme/repo#20", State: workspace.ChangeInReview}},
+		},
+	}
+
+	// 1. Pinned tainted card with no stored decision promotes route_to_task to primary, moves open_thread to secondary as "Review separately".
+	_, _, _ = outbox.Add(vaultDir, outbox.OutboxItem{
+		ID: "pin-1", Tier: outbox.TierInterrupt, Tainted: true, EmitterClass: "tainted", PrepCompleted: true,
+		Connector: "gmail", Account: "work", ThreadKey: "thr-pin", Title: "Pinned mail",
+		SuggestedSlug: "task-tie-a", // RT-2: must be ignored
+	}, now)
+	// 2. Hard tie (2 tasks share acme/repo#10) -> promotes route_pick to secondary, NOT duplicated in overflow.
+	_, _, _ = outbox.Add(vaultDir, outbox.OutboxItem{
+		ID: "tie-1", Tier: outbox.TierInterrupt, Tainted: true, EmitterClass: "tainted", PrepCompleted: true,
+		Connector: "github", Account: "work", ThreadKey: "pr-10", Title: "PR 10 review",
+		ConnectorAnchors: []string{"change:github:acme/repo#10", "change:github:42", "change:github:acme/repo#999"},
+	}, now)
+	// 3. Idle >72h hard match decays to soft (no visible route_to_task on card; goes to overflow).
+	_, _, _ = outbox.Add(vaultDir, outbox.OutboxItem{
+		ID: "idle-1", Tier: outbox.TierInterrupt, Tainted: true, EmitterClass: "tainted", PrepCompleted: true,
+		Connector: "github", Account: "work", ThreadKey: "pr-20", Title: "PR 20 review",
+		ConnectorAnchors: []string{"change:github:acme/repo#20"},
+	}, now)
+	// 4. LATER briefing pinned to task-pinned gets quiet `→ task-pinned` without increasing N (P7).
+	if _, _, err := outbox.Add(vaultDir, outbox.OutboxItem{
+		ID: "later-1", Tier: outbox.TierBriefRollup, Tainted: true, EmitterClass: "tainted",
+		PrepCompleted: true, BodyMarkdown: "## FYI\nDetails on pinned thread.", BriefRelPath: "later-1.html",
+		InShort:   "Short FYI",
+		Connector: "gmail", Account: "work", ThreadKey: "thr-pin-fyi", Title: "FYI on pinned thread",
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	v, err := LoadView(vaultDir, now, ViewOptions{
+		DeriveActions: true,
+		TaskLinks:     &tl,
+		Snapshot:      &Snapshot{Workspaces: ws, WorkspacesLoaded: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Counts.N != 3 {
+		t.Fatalf("P7: expected N=3 (LATER row not promoted), got %d", v.Counts.N)
+	}
+	// Check unmatched change recorded (acme/repo#999) and bare digits (42) skipped.
+	if len(v.UnmatchedChanges) != 1 || v.UnmatchedChanges[0] != "change:github:acme/repo#999" {
+		t.Fatalf("unexpected UnmatchedChanges: %+v", v.UnmatchedChanges)
+	}
+	byID := map[string]Card{}
+	for _, c := range v.Decide {
+		byID[c.ID] = c
+	}
+	// pin-1
+	p1 := byID["pin-1"]
+	var gotPrimRoute, gotRevSep bool
+	for _, a := range p1.Actions {
+		if a.Slot == "primary" && a.Verb == "route_to_task" && a.TargetSlug == "task-pinned" && a.Mode == "popover_note" {
+			gotPrimRoute = true
+		}
+		if a.Slot == "secondary" && a.Verb == "open_thread" && a.Label == "Review separately" {
+			gotRevSep = true
+		}
+	}
+	if !gotPrimRoute || !gotRevSep {
+		t.Fatalf("pin-1 expected primary route_to_task + secondary Review separately, got %+v", p1.Actions)
+	}
+	// tie-1
+	t1 := byID["tie-1"]
+	pickSec, pickOvf := 0, 0
+	for _, a := range t1.Actions {
+		if a.Verb == "route_pick" {
+			if a.Slot == "secondary" {
+				pickSec++
+			} else if a.Slot == "overflow" {
+				pickOvf++
+			}
+		}
+	}
+	if pickSec != 1 || pickOvf != 0 {
+		t.Fatalf("tie-1 expected exactly 1 promoted route_pick in secondary and 0 in overflow, got sec=%d ovf=%d actions=%+v", pickSec, pickOvf, t1.Actions)
+	}
+	// idle-1
+	i1 := byID["idle-1"]
+	for _, a := range i1.Actions {
+		if a.Verb == "route_to_task" && (a.Slot == "primary" || a.Slot == "secondary") {
+			t.Fatalf("idle-1 (>72h) should decay hard -> soft, got visible action %+v", a)
+		}
+	}
+	// later-1
+	if len(v.Briefings) != 1 || v.Briefings[0].RouteAction == nil || v.Briefings[0].RouteAction.TargetSlug != "task-pinned" || !strings.HasPrefix(v.Briefings[0].RouteAction.Label, "→ ") {
+		t.Fatalf("expected LATER briefing quiet route action -> task-pinned, got %+v", v.Briefings)
+	}
+}

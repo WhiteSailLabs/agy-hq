@@ -262,9 +262,22 @@ func TestCUJ60_VoiceCallApprovalGateBargeInAndTransportParity(t *testing.T) {
 		t.Fatalf("expected `hq call summarize` NOT to taint caller session %s", sumConv)
 	}
 
-	// Reading scrubbed transcript must scrub SSN and taint the caller LLM conversation (VC-5).
+	// Reading scrubbed transcript rejects bare untainted LLM sessions without tainting (RFC-0040 F8),
+	// then scrubs SSN and taints the fresh reader conversation via --reader-token (VC-5).
 	readerConv := "00000000-0000-4000-8000-0000000060b2"
-	trCmd := exec.Command(env.binPath, "call", "transcript", "--call="+started.CallID)
+	bareTr := exec.Command(env.binPath, "call", "transcript", "--call="+started.CallID)
+	bareTr.Env = append(append([]string(nil), baseEnv...), "ANTIGRAVITY_CONVERSATION_ID="+readerConv)
+	if bareOut, bareErr := bareTr.CombinedOutput(); bareErr == nil {
+		t.Fatalf("expected bare untainted call transcript read to be rejected, got:\n%s", string(bareOut))
+	}
+	if _, tainted := taint.IsTainted(env.vaultDir, readerConv); tainted {
+		t.Fatalf("expected rejected call transcript read NOT to taint %s", readerConv)
+	}
+	callTok, _, err := taint.MintReaderToken(env.vaultDir, "call", "call:"+started.CallID, "", time.Now().UTC())
+	if err != nil {
+		t.Fatalf("MintReaderToken(call): %v", err)
+	}
+	trCmd := exec.Command(env.binPath, "call", "transcript", "--call="+started.CallID, "--reader-token="+callTok)
 	trCmd.Env = append(append([]string(nil), baseEnv...), "ANTIGRAVITY_CONVERSATION_ID="+readerConv)
 	trOut, err := trCmd.CombinedOutput()
 	if err != nil {

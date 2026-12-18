@@ -319,9 +319,14 @@
   .evidence-link { font-size: 11px; color: var(--hq-accent); background: var(--accent-glow); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 4px; padding: 2px 6px; cursor: pointer; }
   .updates-box { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: var(--hq-card-alt); border: 1px solid var(--hq-border); font-size: 11px; }
   .hq-popover { margin-top: 8px; padding: 10px; border-radius: 8px; background: var(--hq-card); border: 1px solid rgba(56, 189, 248, 0.45); color: var(--hq-text); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-size: 12px; }
-  .hq-popover input[type="text"], .hq-popover input[type="datetime-local"], .hq-popover select { width: 100%; margin-top: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--hq-border); background: var(--hq-card-alt); color: var(--hq-text); font-size: 12px; }
+  .hq-popover input[type="text"], .hq-popover input[type="datetime-local"], .hq-popover select, .hq-popover textarea { width: 100%; margin-top: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--hq-border); background: var(--hq-card-alt); color: var(--hq-text); font-size: 12px; font-family: inherit; box-sizing: border-box; }
+  .hq-popover textarea { min-height: 70px; resize: vertical; }
   .hq-popover select option { background: var(--hq-card); color: var(--hq-text); }
-  .mem-search::placeholder, .hq-popover input::placeholder { color: var(--hq-muted); opacity: 0.85; }
+  .mem-search::placeholder, .hq-popover input::placeholder, .hq-popover textarea::placeholder { color: var(--hq-muted); opacity: 0.85; }
+  .nm-route-unverified { margin: 6px 0 8px; padding: 6px 8px; border-radius: 6px; border: 1px dashed var(--hq-border); background: var(--hq-card-alt); color: var(--hq-muted); font-size: 11.5px; }
+  .nm-route-hint { font-size: 11px; color: var(--hq-muted); margin-top: 4px; display: flex; justify-content: space-between; gap: 8px; }
+  .nm-route-opt { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; text-align: left; }
+  .nm-route-section { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--hq-muted); padding: 4px 8px 2px; }
   .hq-popover .pop-actions { display: flex; gap: 6px; justify-content: flex-end; margin-top: 8px; flex-wrap: wrap; }
   .hq-popover-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
   .undo-toast { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: 8px; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.4); color: var(--hq-ok-fg); font-size: 12px; }
@@ -1340,9 +1345,10 @@ function closeInlinePopover() {
 }
 
 function mountInlinePopover(anchorBtn, buildFn) {
-  closeInlinePopover();
   const card = anchorBtn && anchorBtn.closest ? anchorBtn.closest('[data-card-id], .card') : null;
-  const host = card || (anchorBtn && anchorBtn.parentElement) || document.body;
+  const fallbackParent = anchorBtn && anchorBtn.parentElement;
+  closeInlinePopover();
+  const host = (card && card.isConnected ? card : null) || (fallbackParent && fallbackParent.isConnected ? fallbackParent : null) || document.body;
   const pop = document.createElement('div');
   pop.className = 'hq-popover';
   pop.setAttribute('role', 'dialog');
@@ -1350,7 +1356,7 @@ function mountInlinePopover(anchorBtn, buildFn) {
   host.appendChild(pop);
   activeInlinePopover = pop;
   activePopoverCard = card;
-  const focusable = pop.querySelector('input, select, button');
+  const focusable = pop.querySelector('textarea, input, select, button');
   if (focusable) focusable.focus();
   return pop;
 }
@@ -2019,6 +2025,238 @@ function getNeedsMeMeta(id) {
   return (byId && byId[id]) ? byId[id] : {};
 }
 
+async function ensureNeedsMeLoaded() {
+  if (!latestState || !latestState.needsMe) {
+    await refreshState();
+  }
+  return (latestState && latestState.needsMe) ? latestState.needsMe : {};
+}
+
+function showReaderUnavailablePopover(anchorBtn, data) {
+  mountInlinePopover(anchorBtn, (pop) => {
+    const cmd = String((data && data.command) || '');
+    const exp = String((data && data.expiresAt) || '');
+    pop.innerHTML = '<div><strong>Live side reader unavailable (503)</strong></div>' +
+      '<div class="muted" style="margin-top:4px">' + escapeHTML((data && data.error) || 'Run the command below in a fresh, unopened chat.') + '</div>' +
+      (cmd ? ('<pre class="code-block" style="margin-top:6px;white-space:pre-wrap;word-break:break-all">' + escapeHTML(cmd) + '</pre>') : '') +
+      '<div class="muted" style="font-size:11px;margin-top:4px">Paste into a fresh, unopened chat.' + (exp ? (' Expires <code>' + escapeHTML(exp) + '</code>.') : '') + '</div>' +
+      '<div class="pop-actions">' +
+      (cmd ? '<button type="button" class="btn btn-approve btn-sm" data-pop-copy="1">Copy command</button>' : '') +
+      '<button type="button" class="btn btn-secondary btn-sm" data-pop-close="1">Close</button>' +
+      '</div>';
+    const cp = pop.querySelector('[data-pop-copy]');
+    if (cp) cp.addEventListener('click', () => copyTextWithFlash(cmd, 'Copied reader command — paste into a fresh, unopened chat'));
+    pop.querySelector('[data-pop-close]').addEventListener('click', closeInlinePopover);
+  });
+}
+
+async function postRouteJSON(payload) {
+  const res = await hqFetch('/api/needs-me/route', {
+    method: 'POST',
+    headers: postHeaders(),
+    body: JSON.stringify(Object.assign({}, payload || {}, { csrf_token: CSRF_TOKEN }))
+  });
+  let data = null;
+  try { data = await res.json(); } catch (e) { data = { ok: false, error: 'Invalid response' }; }
+  return { status: res.status, data: data || { ok: false } };
+}
+
+async function openPreparedOpenThread(anchorBtn, id) {
+  closeInlinePopover();
+  try {
+    const res = await hqFetch('/api/prepared/open-thread', {
+      method: 'POST',
+      headers: postHeaders(),
+      body: JSON.stringify({ id: id, csrf_token: CSRF_TOKEN })
+    });
+    const data = await res.json();
+    if (res.status === 503 && data && data.code === 'reader_unavailable') {
+      showReaderUnavailablePopover(anchorBtn, data);
+      return;
+    }
+    const msg = data.ok ? ((data.reused ? 'Resumed review thread ' : 'Opened thread ') + (data.conversationId || '')) : (data.error || 'Open thread failed');
+    showFlash(msg, !data.ok);
+    await refreshState();
+    if (data && data.ok && data.conversationId && window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function') {
+      window.sidecar.ui.toggleConversation(data.conversationId, { split: 'right' });
+    }
+  } catch (err) {
+    showFlash('Error: ' + (err && err.message ? err.message : 'Open thread failed'), true);
+  }
+}
+
+async function submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, forceResend) {
+  try {
+    const r = await postRouteJSON({
+      id: id,
+      itemRevision: Number(itemRev) || 1,
+      verb: verb || 'route_to_task',
+      taskSlug: taskSlug,
+      note: note || '',
+      forceResend: Boolean(forceResend)
+    });
+    const d = r.data || {};
+    if (r.status === 422 && d.code === 'note_required') {
+      openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb);
+      return;
+    }
+    if ((r.status === 409 || r.status === 503) && d.code === 'unknown_delivery') {
+      await refreshState();
+      hqInlineConfirm(anchorBtn, 'Previous delivery to ' + taskSlug + ' had an unknown outcome. Check the target task before sending again.', 'Send again', () => {
+        submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, true);
+      });
+      return;
+    }
+    if (r.status === 409 || d.conflict) {
+      closeInlinePopover();
+      showFlash(d.message || ('Card updated since last view — refreshed (' + (d.error || '409') + ')'), true);
+      await refreshState();
+      return;
+    }
+    if (!d.ok) {
+      showFlash(d.message || d.error || 'Route failed', true);
+      return;
+    }
+    closeInlinePopover();
+    if (d.alreadyRouted) {
+      showFlash('Already sent to ' + taskSlug, false);
+      await refreshState();
+      return;
+    }
+    const msg = d.cardKept ? ('Sent to ' + taskSlug + ' (card kept open — new update)') : ('Sent to ' + taskSlug);
+    await refreshState();
+    if (!d.cardKept) {
+      showUndoToast(
+        msg,
+        () => hqPost('/api/prepared/undo', { id: id, previousStatus: d.previousStatus || 'delivered' }, 'Reopened card'),
+        { durationMs: 8000, label: 'Reopen card (message stays sent)' }
+      );
+    } else {
+      showFlash(msg, false);
+    }
+  } catch (err) {
+    showFlash('Error: ' + (err && err.message ? err.message : 'Route failed'), true);
+  }
+}
+
+function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb) {
+  const meta = getNeedsMeMeta(id);
+  const summary = String(meta.summary || '').trim();
+  const rev = Number(itemRev) || Number(meta.itemRev) || 1;
+  mountInlinePopover(anchorBtn, (pop) => {
+    const hdr = '<div><strong>Send note to <code>' + escapeHTML(taskSlug) + '</code></strong></div>';
+    const refBox = summary
+      ? ('<div class="nm-route-unverified"><div><strong>' + (meta.tainted ? 'Unverified external summary (not sent)' : 'Card summary (not sent)') + '</strong></div><div>' + escapeHTML(summary) + '</div></div>')
+      : '';
+    // Strictly empty textarea — never prefill from untrusted item content (RFC-0040 RT-1).
+    pop.innerHTML = hdr + refBox +
+      '<textarea maxlength="500" data-route-note="1" placeholder="Write the note you want sent to ' + escapeHTML(taskSlug) + '…"></textarea>' +
+      '<div class="nm-route-hint"><span>Only your note is sent (max 500 chars). Queued strictly WhenIdle.</span><span data-route-count="1">0/500</span></div>' +
+      '<div class="pop-actions">' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-route-side="1">Open side review</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-route-cancel="1">Cancel</button>' +
+      '<button type="button" class="btn btn-approve btn-sm" data-route-send="1">Send to ' + escapeHTML(taskSlug) + '</button>' +
+      '</div>';
+    const ta = pop.querySelector('[data-route-note]');
+    const cnt = pop.querySelector('[data-route-count]');
+    const updateCnt = () => {
+      const n = ta ? Array.from(ta.value).length : 0;
+      if (cnt) cnt.textContent = n + '/500';
+    };
+    if (ta) {
+      ta.value = '';
+      ta.addEventListener('input', updateCnt);
+      ta.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeInlinePopover();
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          const v = ta.value.trim();
+          if (!v) { showFlash('Write a short note before sending.', true); ta.focus(); return; }
+          submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, false);
+        }
+      });
+    }
+    pop.querySelector('[data-route-cancel]').addEventListener('click', closeInlinePopover);
+    pop.querySelector('[data-route-side]').addEventListener('click', () => openPreparedOpenThread(anchorBtn, id));
+    pop.querySelector('[data-route-send]').addEventListener('click', () => {
+      const v = ta ? ta.value.trim() : '';
+      if (!v) { showFlash('Write a short note before sending.', true); if (ta) ta.focus(); return; }
+      submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, false);
+    });
+  });
+}
+
+async function openRoutePickerPopover(anchorBtn, id, itemRev) {
+  const nm = await ensureNeedsMeLoaded();
+  const meta = getNeedsMeMeta(id);
+  const rev = Number(itemRev) || Number(meta.itemRev) || 1;
+  const cands = Array.isArray(meta.candidates) ? meta.candidates.slice(0, 3) : [];
+  const eligible = Array.isArray(nm.eligibleTasks) ? nm.eligibleTasks : [];
+  const isTainted = Boolean(meta.tainted);
+  const threadAnchor = String(meta.threadAnchor || '');
+  const filtered = eligible.filter(t => {
+    if (!t.isReader) return true;
+    return isTainted && threadAnchor !== '' && String(t.readerFor || '').toLowerCase() === threadAnchor.toLowerCase();
+  });
+  const candMode = {};
+  cands.forEach(c => { candMode[c.taskSlug] = c.mode || 'popover_note'; });
+  mountInlinePopover(anchorBtn, (pop) => {
+    const list = document.createElement('div');
+    list.className = 'nm-menu-list';
+    const mkRow = (slug, label, sub, tier, mode) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'nm-menu-item nm-route-opt';
+      b.innerHTML = '<span><strong>' + escapeHTML(label || slug) + '</strong>' + (sub ? (' <span class="muted">· ' + escapeHTML(sub) + '</span>') : '') + '</span>' +
+        (tier ? ('<span class="badge ' + ((tier === 'pinned' || tier === 'hard') ? 'badge-info' : 'badge-warn') + '">' + escapeHTML(tier) + '</span>') : '');
+      b.addEventListener('click', () => {
+        if (mode === 'direct') {
+          submitRouteRequest(anchorBtn, id, rev, slug, 'route_pick', '', false);
+        } else {
+          openRouteNotePopover(anchorBtn, id, rev, slug, 'route_pick');
+        }
+      });
+      return b;
+    };
+    const seen = new Set();
+    if (cands.length > 0) {
+      const sh = document.createElement('div');
+      sh.className = 'nm-route-section';
+      sh.textContent = 'Suggested';
+      list.appendChild(sh);
+      cands.forEach(c => {
+        seen.add(c.taskSlug);
+        list.appendChild(mkRow(c.taskSlug, c.label || c.taskSlug, c.reason || '', c.tier, c.mode || 'popover_note'));
+      });
+    }
+    const rest = filtered.filter(t => !seen.has(t.taskSlug));
+    if (rest.length > 0) {
+      const sh = document.createElement('div');
+      sh.className = 'nm-route-section';
+      sh.textContent = 'All eligible tasks';
+      list.appendChild(sh);
+      rest.forEach(t => {
+        const defaultMode = candMode[t.taskSlug] || (isTainted ? 'popover_note' : 'popover_note');
+        list.appendChild(mkRow(t.taskSlug, t.label || t.taskSlug, (t.scope || 'general') + (t.idleOver14d ? ' · idle >14d' : ''), t.isReader ? 'reader' : '', defaultMode));
+      });
+    }
+    if (seen.size === 0 && rest.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.style.padding = '6px 8px';
+      empty.textContent = 'No eligible tasks available.';
+      list.appendChild(empty);
+    }
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'nm-menu-item muted';
+    cancel.textContent = 'Close';
+    cancel.addEventListener('click', closeInlinePopover);
+    list.appendChild(cancel);
+    pop.appendChild(list);
+  });
+}
+
 async function togglePreparedBrief(btn, id, rev) {
   const card = btn && btn.closest ? btn.closest('[data-card-id], .card') : null;
   const host = (card && card.querySelector('.nm-brief-host[data-brief-host="' + CSS.escape(id) + '"]')) || document.querySelector('.nm-brief-host[data-brief-host="' + CSS.escape(id) + '"]');
@@ -2682,13 +2920,23 @@ document.addEventListener('click', function(ev) {
         }
       });
     });
+  } else if (act === 'route-to-task' && id) {
+    const slug = btn.getAttribute('data-slug') || '';
+    const mode = btn.getAttribute('data-mode') || 'popover_note';
+    const rev = Number(btn.getAttribute('data-rev')) || 1;
+    const hostAnchor = btn.closest('[data-card-id], .card') || btn;
+    if (!slug) return;
+    if (mode === 'direct') {
+      submitRouteRequest(hostAnchor, id, rev, slug, 'route_to_task', '', false);
+    } else {
+      openRouteNotePopover(hostAnchor, id, rev, slug, 'route_to_task');
+    }
+  } else if (act === 'route-pick' && id) {
+    const rev = Number(btn.getAttribute('data-rev')) || 1;
+    const hostAnchor = btn.closest('[data-card-id], .card') || btn;
+    openRoutePickerPopover(hostAnchor, id, rev);
   } else if (act === 'prepared-open-thread' && id) {
-    closeInlinePopover();
-    hqPost('/api/prepared/open-thread', { id: id }, 'Opened thread', d => d.ok ? ((d.reused ? 'Resumed review thread ' : 'Opened thread ') + (d.conversationId || '')) : (d.error || 'Open thread failed')).then(r => {
-      if (r && r.data && r.data.ok && r.data.conversationId && window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function') {
-        window.sidecar.ui.toggleConversation(r.data.conversationId, { split: 'right' });
-      }
-    });
+    openPreparedOpenThread(btn, id);
   } else if (act === 'restage-proposal' && id) {
     hqPost('/api/approvals/restage', { id: id }, 'Restage failed', d => d.ok ? ('Restaged as ' + (d.proposal && d.proposal.id)) : (d.error || 'Restage failed'));
   } else if (act === 'dismiss-expired' && id) {

@@ -5,13 +5,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
@@ -24,12 +27,35 @@ import (
 	"github.com/zjshen14/agy-hq/internal/watcher"
 )
 
+var (
+	// ErrDeliveryRejected indicates confirmed non-delivery (no LS creds, dial refused, or explicit non-2xx).
+	ErrDeliveryRejected = errors.New("delivery rejected")
+	// ErrDeliveryAmbiguous indicates post-write timeout/EOF where LS may have already queued the message.
+	ErrDeliveryAmbiguous = errors.New("delivery outcome ambiguous")
+)
+
+func isPreWriteDialError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
+	return false
+}
+
 // DeliverMessageOptions controls gated pre-run compaction and LS delivery strategy for session wakeups.
 type DeliverMessageOptions struct {
 	CompactBeforeRun       bool
 	CompactContextTokens   int64
 	CompactMinPlannerSteps int
 	DeliveryStrategy       string
+	StrictDeliveryStrategy bool
+	Timeout                time.Duration
 }
 
 // DeliverMessageToSession injects a user/system message into an existing Antigravity conversation
@@ -70,12 +96,17 @@ func DeliverMessageToSessionWithOptions(vaultDir, sessionID, title, text string,
 		return fmt.Sprintf("[dry-run] send-message --title=%q %s", title, sessionID), nil
 	}
 
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
 	if creds, ok := discoverLSCredentials(vaultDir); ok {
 		lsOpts := sendCascadeMessageOptions{
-			CompactFirst:     gate.ShouldCompact,
-			DeliveryStrategy: opts.DeliveryStrategy,
+			CompactFirst:           gate.ShouldCompact,
+			DeliveryStrategy:       opts.DeliveryStrategy,
+			StrictDeliveryStrategy: opts.StrictDeliveryStrategy,
 		}
-		if outcome, sendErr := sendUserCascadeMessageWithOptions(creds.BaseURL, creds.CSRFToken, sessionID, text, lsOpts, 3*time.Second); sendErr == nil {
+		if outcome, sendErr := sendUserCascadeMessageWithOptions(creds.BaseURL, creds.CSRFToken, sessionID, text, lsOpts, timeout); sendErr == nil {
 			switch {
 			case outcome.Compacted:
 				return fmt.Sprintf("delivered via LanguageServerService (compact+when_idle, %s, %s)", gate.Reason, sessionID), nil
@@ -88,9 +119,11 @@ func DeliverMessageToSessionWithOptions(vaultDir, sessionID, title, text string,
 			default:
 				return fmt.Sprintf("delivered via LanguageServerService (%s)", sessionID), nil
 			}
-		} else if !isAgentAPIFallbackAllowed(vaultDir) {
+		} else if opts.StrictDeliveryStrategy || !isAgentAPIFallbackAllowed(vaultDir) {
 			return "", sendErr
 		}
+	} else if opts.StrictDeliveryStrategy {
+		return "", fmt.Errorf("%w: Language Server credentials unavailable", ErrDeliveryRejected)
 	} else if isoReason := LSEnvIsolationReason(vaultDir); isoReason != "" && !isAgentAPIFallbackAllowed(vaultDir) {
 		return "", fmt.Errorf("DeliverMessageToSession: Language Server discovery isolated in sandboxed vault (%s); set HQ_ALLOW_LIVE_LS_DISCOVERY=1 to opt in", isoReason)
 	}

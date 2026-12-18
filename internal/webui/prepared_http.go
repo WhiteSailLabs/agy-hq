@@ -36,8 +36,9 @@ var (
 )
 
 // preparedThreadSpawner allows unit tests to intercept PR-2b Open Thread spawns without touching live LS.
-var preparedThreadSpawner = func(vaultDir, title, prompt, modelID string, onCreated func(string)) (string, error) {
+var preparedThreadSpawner = func(vaultDir, title, prompt, modelID string, requireLS bool, onCreated func(string)) (string, error) {
 	return kernel.SpawnTaskWithOptions(vaultDir, "console-open-thread", "prepared-review", title, prompt, modelID, false, kernel.SpawnTaskOptions{
+		RequireLS:        requireLS,
 		OnCascadeCreated: onCreated,
 	})
 }
@@ -342,9 +343,14 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 			writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
 		}
+		itemRev := item.Revision
+		if itemRev < 1 {
+			itemRev = 1
+		}
 		if item.Tainted && strings.TrimSpace(item.Connector) != "" && taint.NormThreadKey(item.Connector, item.ThreadKey) != "" {
 			if existingTasks, lErr := kernel.ListTasks(vaultDir); lErr == nil {
 				if reader, ok := needsme.FindReusableThreadReader(vaultDir, existingTasks, item.Connector, item.Account, item.ThreadKey, time.Now()); ok {
+					_ = kernel.RecordReaderSeen(vaultDir, reader.ConversationID, id, itemRev, time.Now().UTC())
 					writeJSON(w, http.StatusOK, map[string]interface{}{
 						"ok":             true,
 						"reused":         true,
@@ -407,13 +413,38 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 				registeredSlug = slug
 			}
 		}
-		convID, err := preparedThreadSpawner(vaultDir, spec.Title, spec.Prompt, modelID, register)
+		convID, err := preparedThreadSpawner(vaultDir, spec.Title, spec.Prompt, modelID, item.Tainted, register)
 		if err != nil {
+			if item.Tainted && errors.Is(err, kernel.ErrLSUnavailable) {
+				resolvedAcct := watcher.ResolveDefaultAccount(vaultDir, item.Connector, item.Account)
+				readerFor := needsme.CanonicalThreadAnchor(item.Connector, resolvedAcct, item.ThreadKey)
+				if readerFor == "" {
+					readerFor = "item:" + id
+				}
+				payload := map[string]interface{}{
+					"ok":    false,
+					"code":  "reader_unavailable",
+					"error": "Live language server is unavailable; run the command below in a fresh, unopened chat.",
+				}
+				if tok, exp, mErr := taint.MintReaderToken(vaultDir, "item", readerFor, id, time.Now().UTC()); mErr == nil {
+					payload["command"] = "hq watch read --outbox-id=" + id + " --reader-token=" + tok
+					payload["expiresAt"] = exp
+				}
+				writeJSON(w, http.StatusServiceUnavailable, payload)
+				return
+			}
 			writeJSON(w, http.StatusBadGateway, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
 		}
 		register(convID)
 		now := time.Now()
+		if item.Tainted {
+			cid := strings.TrimSpace(kernel.ExtractUUID(convID))
+			if cid == "" {
+				cid = strings.TrimSpace(convID)
+			}
+			_ = kernel.RecordReaderSeen(vaultDir, cid, id, itemRev, now.UTC())
+		}
 		finishPreparedMutation(vaultDir, now)
 		regMu.Lock()
 		slugOut := registeredSlug

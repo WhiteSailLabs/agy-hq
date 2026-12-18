@@ -107,6 +107,7 @@ type ViewOptions struct {
 	DeriveActions      bool
 	Snapshot           *Snapshot
 	Hints              []TopicHint
+	TaskLinks          *kernel.TaskLinks
 	IsConnectorHealthy outbox.ConnectorHealthFunc
 	EnrichProposal     func(*approvals.Proposal)
 }
@@ -717,7 +718,13 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 		} else if _, sErr := os.Stat(filepath.Join(vaultDir, "memory", "tasks.json")); sErr == nil {
 			tasks, _ = kernel.ListTasks(vaultDir)
 		}
-		deriveViewRouting(vaultDir, &view, tasks, wsEntries, allGoals, pendingSet, opts, now)
+		var tl kernel.TaskLinks
+		if opts.TaskLinks != nil {
+			tl = *opts.TaskLinks
+		} else if _, sErr := os.Stat(filepath.Join(vaultDir, "memory", "task_links.json")); sErr == nil {
+			tl, _ = kernel.LoadTaskLinks(vaultDir)
+		}
+		deriveViewRouting(vaultDir, &view, tasks, wsEntries, allGoals, pendingSet, intSum.ForwardedTo, tl, opts, now)
 	}
 	return view, nil
 }

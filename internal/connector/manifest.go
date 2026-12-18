@@ -200,6 +200,7 @@ type ConnectorManifest struct {
 	Description            string               `json:"description,omitempty"`
 	ParticipantLock        *bool                `json:"participant_lock,omitempty"`     // fail-closed default: true
 	AllowTaintedCreate     *bool                `json:"allow_tainted_create,omitempty"` // fail-closed default: false
+	AnchorAuthenticity     string               `json:"anchor_authenticity,omitempty"`  // "provider_api" | "" (default soft, RFC-0040 F1)
 	RequiresDesktopSession bool                 `json:"requires_desktop_session,omitempty"`
 	EnvAllow               []string             `json:"env_allow,omitempty"`
 	Driver                 DriverSpec           `json:"driver"`

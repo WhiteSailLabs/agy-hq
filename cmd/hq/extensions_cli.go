@@ -21,6 +21,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/offer"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/radar"
+	"github.com/zjshen14/agy-hq/internal/taint"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/watcher"
 	"github.com/zjshen14/agy-hq/internal/webui"
@@ -545,6 +546,8 @@ func runWatchCLI(vaultDir string, args []string) {
 		fs.Var(&threadFlags, "thread", "Thread or item key(s) (repeatable or comma-separated)")
 		fs.Var(&itemFlags, "item", "Alias for --thread (repeatable or comma-separated)")
 		spawnTok := fs.String("spawn-token", "", "Optional single-use [hq-spawn:<token>]")
+		briefTok := fs.String("brief-reader-token", "", "Optional single-use Morning Brief batch reader token (RFC-0040)")
+		readerTok := fs.String("reader-token", "", "Optional single-use offline/503 reader token for a fresh chat (RFC-0040)")
 		convFlag := fs.String("conv", "", "Test-only conversation ID")
 		asJSON := fs.Bool("json", false, "Output JSON")
 		_ = fs.Parse(rest)
@@ -552,6 +555,11 @@ func runWatchCLI(vaultDir string, args []string) {
 		for _, raw := range append([]string(threadFlags), itemFlags...) {
 			keys = append(keys, splitCSV(raw)...)
 		}
+		var (
+			outboxItemID  string
+			outboxItemRev int
+			minFetchAt    time.Time
+		)
 		if oid := strings.TrimSpace(*outboxIDFlag); oid != "" {
 			if strings.TrimSpace(*connFlag) != "" || len(keys) > 0 {
 				fmt.Fprintln(os.Stderr, "hq watch read: --outbox-id cannot be combined with --connector or --thread/--item")
@@ -568,13 +576,41 @@ func runWatchCLI(vaultDir string, args []string) {
 			}
 			*connFlag = strings.TrimSpace(item.Connector)
 			*acctFlag = strings.TrimSpace(item.Account)
-			keys = []string{strings.TrimSpace(item.ThreadKey)}
+			keys = []string{taint.NormThreadKey(*connFlag, item.ThreadKey)}
+			outboxItemID = oid
+			outboxItemRev = item.Revision
+			if outboxItemRev < 1 {
+				outboxItemRev = 1
+			}
+			tsRaw := strings.TrimSpace(item.SourceEventAt)
+			if tsRaw == "" {
+				tsRaw = strings.TrimSpace(item.UpdatedAt)
+			}
+			if ts, pErr := time.Parse(time.RFC3339, tsRaw); pErr == nil {
+				minFetchAt = ts
+			} else if ts, pErr := time.Parse(time.RFC3339Nano, tsRaw); pErr == nil {
+				minFetchAt = ts
+			}
 		}
 		if strings.TrimSpace(*connFlag) == "" || len(keys) == 0 {
-			fmt.Fprintln(os.Stderr, "usage: hq watch read (--outbox-id=<id> | --connector=<id> [--account=<acct>] --thread=<t1>[,<t2>...]) [--spawn-token=...]")
+			fmt.Fprintln(os.Stderr, "usage: hq watch read (--outbox-id=<id> | --connector=<id> [--account=<acct>] --thread=<t1>[,<t2>...]) [--spawn-token=...] [--brief-reader-token=...] [--reader-token=...]")
 			os.Exit(1)
 		}
-		fenced, threads, err := watcher.ReadItems(context.Background(), vaultDir, *connFlag, *acctFlag, keys, *spawnTok, *convFlag)
+		resolvedConn := resolveConnectorID(vaultDir, *connFlag)
+		resolvedAcct := watcher.ResolveDefaultAccount(vaultDir, resolvedConn, *acctFlag)
+		targetKey := ""
+		if len(keys) == 1 {
+			targetKey = taint.CanonicalThreadAnchor(resolvedConn, resolvedAcct, keys[0])
+		}
+		extraBatchKeys, resolvedConv, authErr := authorizeSelfTaintRead(vaultDir, *convFlag, "watch", resolvedConn, resolvedAcct, targetKey, outboxItemID, outboxItemRev, keys, *spawnTok, *briefTok, *readerTok)
+		if authErr != nil {
+			fmt.Fprintf(os.Stderr, "hq watch read failed: %v\n", authErr)
+			os.Exit(1)
+		}
+		fenced, threads, err := watcher.ReadItemsWithOptions(context.Background(), vaultDir, *connFlag, *acctFlag, keys, *spawnTok, *convFlag, watcher.ReadItemsOptions{
+			BatchKeys:  extraBatchKeys,
+			MinFetchAt: minFetchAt,
+		})
 		if err != nil {
 			var unavail *watcher.WatchStageUnavailableError
 			if errors.As(err, &unavail) {
@@ -583,6 +619,9 @@ func runWatchCLI(vaultDir string, args []string) {
 			}
 			fmt.Fprintf(os.Stderr, "hq watch read failed: %v\n", err)
 			os.Exit(1)
+		}
+		if outboxItemID != "" && resolvedConv != "" {
+			_ = kernel.RecordReaderSeen(vaultDir, resolvedConv, outboxItemID, outboxItemRev, time.Now().UTC())
 		}
 		if *asJSON {
 			payload := map[string]interface{}{

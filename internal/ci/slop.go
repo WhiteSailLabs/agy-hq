@@ -23,6 +23,9 @@ const defaultModulePath = "github.com/zjshen14/agy-hq"
 // and store.WriteAtomic; raw os.WriteFile calls targeting them in production code are forbidden.
 var lockRankedVaultJSONFiles = []string{
 	"tasks.json",
+	"task_links.json",
+	"brief_reader_tokens.json",
+	"reader_tokens.json",
 	"quota_state.json",
 	"events.json",
 	"calls.json",
@@ -281,6 +284,7 @@ func checkGateH5Slop(rootDir string) []HarnessCheckResult {
 	h5eOK, h5eDetail := checkGateH5ECUJDocParity(rootDir)
 	h5fOK, h5fDetail := checkGateH5FMonolithLOCCeilings(rootDir)
 	h5gOK, h5gDetail := checkGateH5GNeedsMeImportDirection(ws)
+	h5hOK, h5hDetail := checkGateH5HTaintMarkAllowlist(ws)
 
 	return []HarnessCheckResult{
 		{Gate: "H5-A", Name: `Zero Production "testing" Imports`, Passed: h5aOK, Detail: h5aDetail},
@@ -290,7 +294,69 @@ func checkGateH5Slop(rootDir string) []HarnessCheckResult {
 		{Gate: "H5-E", Name: "CUJ E2E-to-Doc Parity (0003-critical-user-journeys)", Passed: h5eOK, Detail: h5eDetail},
 		{Gate: "H5-F", Name: "Monolith File LOC Ceiling Ratchet", Passed: h5fOK, Detail: h5fDetail},
 		{Gate: "H5-G", Name: "Neutral Package Import Direction (needsme)", Passed: h5gOK, Detail: h5gDetail},
+		{Gate: "H5-H", Name: "taint.Mark* Call-Site Allowlist (RFC-0040 F8)", Passed: h5hOK, Detail: h5hDetail},
 	}
+}
+
+func checkGateH5HTaintMarkAllowlist(ws *slopWorkspace) (bool, string) {
+	if ws.loadErr != nil {
+		return false, fmt.Sprintf("Go workspace load failed: %v", ws.loadErr)
+	}
+	allowed := map[string]bool{
+		// 4 interactive self-taint sites (guarded by cmd/hq reader allowlist, RFC-0040 §3.3).
+		"internal/watcher/watcher.go": true,
+		"internal/gchat/gchat.go":     true,
+		"cmd/hq/call_cli.go":          true,
+		// 3 Ring-0/system taint sites + 1 CI harness probe fixture.
+		"internal/authz/authz.go":         true,
+		"internal/kernel/fence.go":        true,
+		"internal/hooks/session_start.go": true,
+		"internal/ci/harness.go":          true,
+		// Package internal definition & wrappers.
+		"internal/taint/taint.go": true,
+	}
+	var violations []string
+	count := 0
+	for _, sp := range ws.packages {
+		for _, f := range sp.allFiles {
+			pos := ws.fset.Position(f.Pos())
+			rel, err := filepath.Rel(ws.rootDir, pos.Filename)
+			if err != nil {
+				continue
+			}
+			rel = filepath.ToSlash(rel)
+			if strings.HasSuffix(rel, "_test.go") {
+				continue
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				ident, ok := sel.X.(*ast.Ident)
+				if !ok || ident.Name != "taint" {
+					return true
+				}
+				if sel.Sel.Name == "Mark" || sel.Sel.Name == "MarkSession" {
+					count++
+					if !allowed[rel] {
+						lp := ws.fset.Position(call.Pos())
+						violations = append(violations, fmt.Sprintf("%s:%d (taint.%s)", rel, lp.Line, sel.Sel.Name))
+					}
+				}
+				return true
+			})
+		}
+	}
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		return false, fmt.Sprintf("unauthorized taint.Mark* call site(s): %s", strings.Join(violations, ", "))
+	}
+	return true, fmt.Sprintf("%d production taint.Mark* call site(s) all within RFC-0040 allowlist", count)
 }
 
 func checkGateH5GNeedsMeImportDirection(ws *slopWorkspace) (bool, string) {

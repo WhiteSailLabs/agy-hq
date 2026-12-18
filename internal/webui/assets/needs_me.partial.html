@@ -167,6 +167,7 @@
               <button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-open-thread" data-id="{{.Item.ID}}">Open thread</button>
             </div>
             <div class="nm-actions-right">
+              {{- if .RouteAction}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="route-to-task" data-id="{{.RouteAction.TargetKey}}" data-slug="{{.RouteAction.TargetSlug}}" data-mode="{{.RouteAction.Mode}}" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">{{.RouteAction.Label}}</button>{{end}}
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{.Item.ID}}">Done</button>
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-not-useful" data-id="{{.Item.ID}}">Not useful</button>
             </div>
@@ -191,6 +192,7 @@
           <div class="nm-actions nm-actions-compact">
             <div class="nm-actions-left"></div>
             <div class="nm-actions-right">
+              {{- if .RouteAction}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="route-to-task" data-id="{{.RouteAction.TargetKey}}" data-slug="{{.RouteAction.TargetSlug}}" data-mode="{{.RouteAction.Mode}}" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">{{.RouteAction.Label}}</button>{{end}}
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{.Item.ID}}">Done</button>
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-not-useful" data-id="{{.Item.ID}}">Not useful</button>
             </div>
@@ -217,6 +219,7 @@
               <button type="button" class="btn btn-secondary btn-sm" data-hq-action="idea-action" data-id="{{.Item.ID}}" data-idea-op="snooze">Snooze 24h</button>
             </div>
             <div class="nm-actions-right">
+              {{- if .RouteAction}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="route-to-task" data-id="{{.RouteAction.TargetKey}}" data-slug="{{.RouteAction.TargetSlug}}" data-mode="{{.RouteAction.Mode}}" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">{{.RouteAction.Label}}</button>{{end}}
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="idea-action" data-id="{{.Item.ID}}" data-idea-op="dismiss">Dismiss</button>
             </div>
           </div>
@@ -464,6 +467,10 @@
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="open-task" data-conv="{{.TargetKey}}">{{.Label}}</button>
           {{- else if or (eq .Verb "open_thread") (eq .Verb "resume_review")}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>
+          {{- else if eq .Verb "route_to_task"}}
+            <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="route-to-task" data-id="{{.TargetKey}}" data-slug="{{.TargetSlug}}" data-mode="{{.Mode}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
+          {{- else if eq .Verb "route_pick"}}
+            <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="route-pick" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
           {{- else if eq .Verb "outbox_act"}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="outbox-act" data-id="{{.TargetKey}}" data-opt="{{.OptionID}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}{{$card.Rev}}{{end}}">{{.Label}}</button>
           {{- else if eq .Verb "restage_proposal"}}
@@ -498,6 +505,8 @@
       {{- if eq .Slot "overflow"}}
         {{- if eq .Verb "outbox_act"}}<button type="button" class="nm-menu-item" data-hq-action="outbox-act" data-id="{{.TargetKey}}" data-opt="{{.OptionID}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}{{$card.Rev}}{{end}}">{{.Label}}</button>
         {{- else if eq .Verb "open_task"}}<button type="button" class="nm-menu-item" data-hq-action="open-task" data-conv="{{.TargetKey}}">{{.Label}}</button>
+        {{- else if eq .Verb "route_to_task"}}<button type="button" class="nm-menu-item" data-hq-action="route-to-task" data-id="{{.TargetKey}}" data-slug="{{.TargetSlug}}" data-mode="{{.Mode}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
+        {{- else if eq .Verb "route_pick"}}<button type="button" class="nm-menu-item" data-hq-action="route-pick" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
         {{- else if or (eq .Verb "open_thread") (eq .Verb "resume_review")}}<button type="button" class="nm-menu-item" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>
         {{- else if eq .Verb "open_source"}}<button type="button" class="nm-menu-item" data-hq-action="open-external" data-url="{{.TargetKey}}">↗ {{.Label}}</button>
         {{- else if eq .Verb "open_in_work"}}<button type="button" class="nm-menu-item" data-hq-action="open-in-work" data-target="{{.TargetKey}}">{{.Label}}</button>

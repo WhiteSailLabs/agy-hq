@@ -105,7 +105,9 @@ func verifyTaintedOfferScope(connID, acct, threadKey string, leased []events.Eve
 			if evConn != connID || (evAcct != "" && acct != "" && evAcct != acct) {
 				continue
 			}
-			if ev.Metadata["thread_key"] == threadKey || ev.Metadata["item_id"] == threadKey || ev.Metadata["item_key"] == threadKey {
+			normTK := taint.NormThreadKey(connID, threadKey)
+			if ev.Metadata["thread_key"] == threadKey || (normTK != "" && taint.NormThreadKey(connID, ev.Metadata["thread_key"]) == normTK) ||
+				ev.Metadata["item_id"] == threadKey || ev.Metadata["item_key"] == threadKey {
 				return nil
 			}
 		}
@@ -120,8 +122,9 @@ func verifyTaintedOfferScope(connID, acct, threadKey string, leased []events.Eve
 		return fmt.Errorf("quarantined offer scope violation: locked to account %q (got %q)", rec.Account, acct)
 	}
 	if len(rec.ItemKeys) > 0 {
+		normTK := taint.NormThreadKey(connID, threadKey)
 		for _, k := range rec.ItemKeys {
-			if k == threadKey || k == connID+":thread:"+threadKey || k == connID+":space:"+threadKey {
+			if k == threadKey || (normTK != "" && taint.NormThreadKey(connID, k) == normTK) {
 				return nil
 			}
 		}

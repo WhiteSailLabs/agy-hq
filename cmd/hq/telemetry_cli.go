@@ -28,7 +28,7 @@ var knownCLICommands = map[string]bool{
 	"progress": true, "exec-sandboxed": true, "ideas": true, "goals": true,
 	"spaces": true, "obs": true, "rsi": true, "ci": true,
 	"triggers": true, "dispatch": true, "extension": true, "connector": true,
-	"connector-driver": true, "watch": true, "offer": true, "brief": true,
+	"connector-driver": true, "watch": true, "reader": true, "offer": true, "brief": true,
 	"sidecar": true, "delegate": true, "pulse": true, "space": true,
 	"cancel": true, "approvals": true, "tz": true, "monitor": true,
 	"models": true, "call": true, "completion": true,

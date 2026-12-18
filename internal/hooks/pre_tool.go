@@ -40,6 +40,7 @@ var (
 		"delegates_state.json",
 		".delegates.lock",
 		"delegates_audit.jsonl",
+		"task_links.json",
 	}
 	protectedBareShellPatterns = []string{
 		`calls\.json`,
@@ -50,6 +51,7 @@ var (
 		`delegates_state\.json`,
 		`\.delegates\.lock`,
 		`delegates_audit\.jsonl`,
+		`task_links\.json`,
 		`c\.sock`,
 	}
 
@@ -720,6 +722,9 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 	if isBlockedEventsTokenShell(cmdLine) {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Daemon Auth policy: `hq events token` exposes or rotates the raw daemon bearer token and may never be invoked directly by an LLM session.")
 	}
+	if isBlockedReaderMintTokenShell(cmdLine) {
+		return true, writePreToolDeny(w, "Blocked by agy-hq Reader Token policy (RFC-0040): `hq reader mint-token` is host-terminal-only and may never be invoked directly by an LLM session.")
+	}
 	if isBlockedSidecarShell(cmdLine) {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Console Sidecar policy (RFC-0038): `hq sidecar` is host-managed and may never be invoked directly by an LLM session.")
 	}
@@ -730,6 +735,12 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 	_, isTaintedForTamper := ctx.tainted()
 	if (ctx.isSubagent() || isUnattended || isTaintedForTamper) && isBlockedOutboxActShell(cmdLine) {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Human-Presence Decision policy: subagents, autonomous [Auto] workers, and quarantined sessions cannot execute `hq outbox act`.")
+	}
+	if (ctx.isSubagent() || isUnattended || isTaintedForTamper) && isBlockedReaderOpenShell(cmdLine) {
+		return true, writePreToolDeny(w, "Blocked by agy-hq Reader Isolation policy (RFC-0040): subagents, autonomous [Auto] workers, and quarantined sessions cannot invoke `hq reader open`.")
+	}
+	if (ctx.isSubagent() || isUnattended) && strings.Contains(cmdLine, "--reader-token") {
+		return true, writePreToolDeny(w, "Blocked by agy-hq Reader Token policy (RFC-0040): `--reader-token` is restricted to a fresh, manually opened interactive chat (not subagents or [Auto] workers).")
 	}
 	if (ctx.isSubagent() || isUnattended || isTaintedForTamper) && isBlockedRulesExplicitShell(cmdLine) {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Split Rule Authority policy (PR-4): only untainted interactive sessions may run `hq rules add|remove` on memory/rules/explicit.md.")
@@ -762,8 +773,8 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 		if hqVerb == "approve" && (ctx.isSubagent() || isUnattended || isTaintedForTamper) {
 			return true, writePreToolDeny(w, "Blocked by agy-hq Human-Presence Approval policy: subagents, autonomous [Auto] runs, and quarantined sessions may never execute `hq approve`.")
 		}
-		if !isTaintedForTamper && isBriefQuarantinedReadArgv(strictParsedArgv) && outbox.HasActiveBriefLease(vaultDir, payload.ConversationID, time.Now()) {
-			return true, writePreToolDeny(w, "Blocked by agy-hq Morning Brief taint boundary: this session holds an active brief lease and must stay untainted to write brief-YYYY-MM-DD.md and run `hq brief commit`. Delegate reading unurged_quarantined_ids to an isolated child subagent via invoke_subagent (Role=\"[quick] brief: Quarantined Digest Reader\", Model=\"flash_lite\") that runs `hq watch read` + `hq brief format-quarantined` and returns only the strict JSON digest.")
+		if !isTaintedForTamper && isBriefQuarantinedReadArgv(strictParsedArgv) && (outbox.HasActiveBriefLease(vaultDir, payload.ConversationID, time.Now()) || taint.HasActiveBriefReaderIssuer(vaultDir, payload.ConversationID, time.Now())) {
+			return true, writePreToolDeny(w, "Blocked by agy-hq Morning Brief taint boundary: this session holds an active brief lease or issued brief reader batch tokens and must stay untainted to write brief-YYYY-MM-DD.md and run `hq brief commit`. Delegate reading unurged_quarantined_ids to an isolated child subagent per batch in `brief_reader_batches` via invoke_subagent (Role=\"[quick] brief: Quarantined Digest Reader\", Model=\"flash_lite\") that runs `hq watch read --brief-reader-token=<token>` + `hq brief format-quarantined` and returns only the strict JSON digest.")
 		}
 	} else {
 		if reHQClaimDesk.MatchString(cmdLine) && (ctx.isSubagent() || isUnattended || isTaintedForTamper) {
@@ -1099,7 +1110,8 @@ func isBriefQuarantinedReadArgv(argv []string) bool {
 	top := strings.ToLower(strings.TrimSpace(argv[1]))
 	sub := strings.ToLower(strings.TrimSpace(argv[2]))
 	return (top == "watch" && sub == "read") ||
-		(top == "gchat" && sub == "read-quarantined")
+		(top == "gchat" && (sub == "read-quarantined" || sub == "read")) ||
+		(top == "call" && sub == "transcript")
 }
 
 // clampNativeSubagentModel prevents deep/heavy/standard parent conversations from accidentally

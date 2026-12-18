@@ -192,8 +192,23 @@ func TestPreToolHookConcurrencyAndWatchPruneCLI(t *testing.T) {
 		t.Fatalf("unexpected prune-backlog counts: %+v (%s)", pruneRep, string(pruneOut))
 	}
 
-	// 3. Multi-thread `hq watch read --connector=gmail --thread=th-human-1,th-human-2 --json`
-	readCmd := exec.Command(binPath, "watch", "read", "--connector=gmail", "--thread=th-human-1,th-human-2", "--conv=00000000-0000-0000-0000-000000000222", "--json")
+	// 3. Multi-thread `hq watch read` blocks bare untainted conversations without tainting them (RFC-0040 F8),
+	//    then succeeds when authorized via a per-batch `--brief-reader-token`.
+	readerConv := "00000000-0000-0000-0000-000000000222"
+	bareCmd := exec.Command(binPath, "watch", "read", "--connector=gmail", "--thread=th-human-1,th-human-2", "--conv="+readerConv, "--json")
+	bareCmd.Dir = wsRoot
+	bareCmd.Env = append(os.Environ(), "HQ_VAULT_DIR="+vaultDir)
+	if bareOut, bareErr := bareCmd.CombinedOutput(); bareErr == nil {
+		t.Fatalf("expected bare untainted multi-thread watch read to be rejected, got: %s", string(bareOut))
+	}
+	if _, tainted := taint.Check(vaultDir, readerConv); tainted {
+		t.Fatalf("rejected bare watch read must not taint conversation %s", readerConv)
+	}
+	briefTok, _, err := taint.MintBriefReaderToken(vaultDir, "00000000-0000-0000-0000-000000000999", "gmail", "default", []string{"th-human-1", "th-human-2"}, 10*time.Minute, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("MintBriefReaderToken: %v", err)
+	}
+	readCmd := exec.Command(binPath, "watch", "read", "--connector=gmail", "--thread=th-human-1,th-human-2", "--conv="+readerConv, "--brief-reader-token="+briefTok, "--json")
 	readCmd.Dir = wsRoot
 	readCmd.Env = append(os.Environ(), "HQ_VAULT_DIR="+vaultDir)
 	readOut, err := readCmd.CombinedOutput()

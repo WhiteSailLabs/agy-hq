@@ -30,6 +30,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/pulse"
 	"github.com/zjshen14/agy-hq/internal/routing"
 	"github.com/zjshen14/agy-hq/internal/sandbox"
+	"github.com/zjshen14/agy-hq/internal/taint"
 	"github.com/zjshen14/agy-hq/internal/timers"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/webui"
@@ -210,6 +211,16 @@ func runOutboxCLI(vaultDir string, args []string) {
 		if !isTainted && strings.TrimSpace(callerConv) != "" {
 			obItem.SourceConvID = strings.TrimSpace(callerConv)
 		}
+		switch {
+		case isTainted:
+			obItem.EmitterClass = "tainted"
+		case isAuto:
+			obItem.EmitterClass = "auto"
+		case isSubagent:
+			obItem.EmitterClass = "subagent"
+		default:
+			obItem.EmitterClass = "interactive"
+		}
 		if isTainted {
 			obItem.Critical = false
 			obItem.Force = false
@@ -227,21 +238,32 @@ func runOutboxCLI(vaultDir string, args []string) {
 				fmt.Fprintf(os.Stderr, "hq outbox add blocked: %v\n", sErr)
 				os.Exit(1)
 			}
+			if obItem.Connector != "" && obItem.ThreadKey != "" {
+				obItem.ThreadKey = taint.NormThreadKey(obItem.Connector, obItem.ThreadKey)
+			}
 			if pinned := resolvePinnedCallerSkill(vaultDir, callerConv); pinned != "" {
 				obItem.SourceSkill = pinned
 			} else {
 				obItem.SourceSkill = "inbox-triage"
 			}
-			// Copy Ring-0-computed Stage A score & urgency flags from the caller's leased event (never worker-supplied).
+			// Copy Ring-0-computed Stage A score, urgency flags, SourceEventAt, and verified ConnectorAnchors
+			// from the caller's leased event (never worker-supplied).
 			if leased, lErr := events.ListLeasedByConversation(vaultDir, callerConv); lErr == nil {
+				normOutboxTK := taint.NormThreadKey(obItem.Connector, obItem.ThreadKey)
+				var maxEvTS time.Time
 				for _, ev := range leased {
 					if ev.Metadata == nil {
 						continue
 					}
 					if !strings.EqualFold(ev.Metadata["connector"], obItem.Connector) ||
 						!strings.EqualFold(ev.Metadata["account"], obItem.Account) ||
-						strings.TrimSpace(ev.Metadata["thread_key"]) != strings.TrimSpace(obItem.ThreadKey) {
+						taint.NormThreadKey(obItem.Connector, ev.Metadata["thread_key"]) != normOutboxTK {
 						continue
+					}
+					if evTS, tErr := time.Parse(time.RFC3339, strings.TrimSpace(ev.CreatedAt)); tErr == nil && evTS.After(maxEvTS) {
+						maxEvTS = evTS
+					} else if evTS, tErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(ev.CreatedAt)); tErr == nil && evTS.After(maxEvTS) {
+						maxEvTS = evTS
 					}
 					if sc, pErr := strconv.Atoi(strings.TrimSpace(ev.Metadata["relevance_score"])); pErr == nil && sc > obItem.RelevanceScore {
 						obItem.RelevanceScore = sc
@@ -254,11 +276,20 @@ func runOutboxCLI(vaultDir string, args []string) {
 							}
 						}
 					}
+					obItem.ConnectorAnchors = extractVerifiedConnectorAnchors(vaultDir, obItem.Connector, ev.Metadata, obItem.ConnectorAnchors)
+				}
+				if !maxEvTS.IsZero() {
+					obItem.SourceEventAt = maxEvTS.UTC().Format(time.RFC3339)
 				}
 			}
-		} else if isAuto || isSubagent {
-			if pinned := resolvePinnedCallerSkill(vaultDir, callerConv); pinned != "" {
-				obItem.SourceSkill = pinned
+		} else {
+			if obItem.Connector != "" && obItem.ThreadKey != "" {
+				obItem.ThreadKey = taint.NormThreadKey(obItem.Connector, obItem.ThreadKey)
+			}
+			if isAuto || isSubagent {
+				if pinned := resolvePinnedCallerSkill(vaultDir, callerConv); pinned != "" {
+					obItem.SourceSkill = pinned
+				}
 			}
 		}
 		if isRestricted && len(obItem.ProposalIDs) > 0 {
@@ -290,7 +321,7 @@ func runOutboxCLI(vaultDir string, args []string) {
 						fmt.Fprintf(os.Stderr, "hq outbox add blocked: proposal %q account %q mismatches outbox account %q\n", pid, ta, obItem.Account)
 						os.Exit(1)
 					}
-					if tt := strings.TrimSpace(prop.TargetThreadKey); tt != "" && tt != obItem.ThreadKey && obItem.ThreadKey != obItem.Connector+":thread:"+tt && obItem.ThreadKey != obItem.Connector+":space:"+tt {
+					if tt := strings.TrimSpace(prop.TargetThreadKey); tt != "" && taint.NormThreadKey(obItem.Connector, tt) != taint.NormThreadKey(obItem.Connector, obItem.ThreadKey) {
 						fmt.Fprintf(os.Stderr, "hq outbox add blocked: proposal %q thread %q mismatches outbox thread %q\n", pid, tt, obItem.ThreadKey)
 						os.Exit(1)
 					}

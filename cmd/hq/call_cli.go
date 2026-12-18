@@ -1056,15 +1056,20 @@ func runCallSummarizeCLI(vaultDir string, args []string) {
 func runCallTranscriptCLI(vaultDir string, args []string) {
 	fs := flag.NewFlagSet("call transcript", flag.ExitOnError)
 	callID := fs.String("call", "", "Call ID")
+	readerTok := fs.String("reader-token", "", "Optional single-use offline reader token for a fresh chat (RFC-0040)")
 	asJSON := fs.Bool("json", false, "Output JSON")
 	_ = fs.Parse(args)
 
 	rec, err := voice.GetCallRecord(vaultDir, *callID)
 	dieIfErr("hq call transcript lookup", err)
 
-	// VC-5: Reading raw external counterparty speech transcripts taints the caller LLM session.
-	if convID := vault.ResolveConversationID(); convID != "" {
-		_ = taint.MarkSession(vaultDir, convID, "voice_transcript:"+rec.CallID)
+	// VC-5 / RFC-0040: Reading raw external counterparty speech transcripts taints the caller LLM session.
+	if convID := vault.ResolveConversationID(); convID != "" || strings.TrimSpace(*readerTok) != "" {
+		_, resolvedConv, authErr := authorizeSelfTaintRead(vaultDir, convID, "call", "voice", "", "call:"+rec.CallID, "", 0, nil, "", "", *readerTok)
+		if authErr != nil {
+			fatalf("hq call transcript failed: %v", authErr)
+		}
+		_ = taint.MarkSession(vaultDir, resolvedConv, "voice_transcript:"+rec.CallID)
 	}
 
 	entries, err := voice.ReadTranscriptEntries(vaultDir, rec.CallID)

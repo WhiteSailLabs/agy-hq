@@ -3,6 +3,7 @@ package kernel
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -213,9 +214,12 @@ func isAgentAPIFallbackAllowed(vaultDir string) bool {
 	return true
 }
 
-func spawnTaskViaLS(vaultDir, title, prompt, modelID, workDir, projectID string, onCascadeCreated func(cascadeID string)) (cascadeID string, usedModel string, fallbackToAgentAPI bool, fallbackReason string, err error) {
+func spawnTaskViaLS(vaultDir, title, prompt, modelID, workDir, projectID string, requireLS bool, onCascadeCreated func(cascadeID string)) (cascadeID string, usedModel string, fallbackToAgentAPI bool, fallbackReason string, err error) {
 	_, regAvail := ValidateProjectMatchesWorkspace(vaultDir, projectID, workDir)
 	canFallbackSafely := func(requireVerifiedProj bool) bool {
+		if requireLS {
+			return false
+		}
 		if !isAgentAPIFallbackAllowed(vaultDir) {
 			return false
 		}
@@ -234,16 +238,16 @@ func spawnTaskViaLS(vaultDir, title, prompt, modelID, workDir, projectID string,
 			return "", "", true, "Language Server credentials unavailable", nil
 		}
 		if isoReason := LSEnvIsolationReason(vaultDir); isoReason != "" {
-			return "", "", false, "", fmt.Errorf("spawnTaskViaLS: Language Server discovery isolated in sandboxed vault (%s); set HQ_ALLOW_LIVE_LS_DISCOVERY=1 to opt in", isoReason)
+			return "", "", false, "", fmt.Errorf("spawnTaskViaLS: %w: Language Server discovery isolated in sandboxed vault (%s); set HQ_ALLOW_LIVE_LS_DISCOVERY=1 to opt in", ErrLSUnavailable, isoReason)
 		}
-		return "", "", false, "", fmt.Errorf("spawnTaskViaLS: Language Server credentials unavailable and no verified projectId for workspace %s (refusing unverified agentapi fallback)", workDir)
+		return "", "", false, "", fmt.Errorf("spawnTaskViaLS: %w: Language Server credentials unavailable and no verified projectId for workspace %s (refusing unverified agentapi fallback)", ErrLSUnavailable, workDir)
 	}
 	modelEnum, resolvedModelID, fellBack, enumErr := resolveModelEnumLive(vaultDir, creds.BaseURL, creds.CSRFToken, modelID)
 	if enumErr != nil {
 		if canFallbackSafely(true) {
 			return "", "", true, fmt.Sprintf("ResolveModelEnum(%q) failed: %v", modelID, enumErr), nil
 		}
-		return "", "", false, "", fmt.Errorf("spawnTaskViaLS: %w (refusing unverified agentapi fallback without projectId for workspace %s)", enumErr, workDir)
+		return "", "", false, "", fmt.Errorf("spawnTaskViaLS: %w: %v (refusing unverified agentapi fallback without projectId for workspace %s)", ErrLSUnavailable, enumErr, workDir)
 	}
 
 	usedModel = modelID
@@ -258,7 +262,7 @@ func spawnTaskViaLS(vaultDir, title, prompt, modelID, workDir, projectID string,
 		if canFallbackSafely(true) {
 			return "", "", true, fmt.Sprintf("StartCascade failed: %v", err), nil
 		}
-		return "", usedModel, false, "", err
+		return "", usedModel, false, "", fmt.Errorf("spawnTaskViaLS: %w: %v", ErrLSUnavailable, err)
 	}
 
 	// The conversation exists but has not received its first prompt yet: let the caller link it to pre-registered
@@ -295,10 +299,16 @@ func SpawnTask(vaultDir, trigger, skill, title, prompt, modelID string, dryRun b
 	return SpawnTaskWithOptions(vaultDir, trigger, skill, title, prompt, modelID, dryRun, SpawnTaskOptions{Force: len(force) > 0 && force[0]})
 }
 
+// ErrLSUnavailable indicates Language Server spawning failed and agentapi fallback was refused (RFC-0040 F17, R3-D4).
+var ErrLSUnavailable = errors.New("language server unavailable")
+
 // SpawnTaskOptions configures SpawnTaskWithOptions.
 type SpawnTaskOptions struct {
 	// Force bypasses the daily auto-spawn budget and circuit breaker (SpawnTask's variadic force flag).
 	Force bool
+	// RequireLS forbids falling back to `agentapi new-conversation` so callers that depend on
+	// synchronous OnCascadeCreated before Turn 1 (e.g. tainted ReaderFor stamps) fail closed with ErrLSUnavailable.
+	RequireLS bool
 	// OnCascadeCreated, when set, receives the new conversation ID on the Language Server path after StartCascade
 	// succeeds and before the first prompt is delivered (SendUserCascadeMessage), so the caller can link the ID to
 	// pre-registered Vault state before the child's first turn can act on it. It runs synchronously, at most once,
@@ -375,7 +385,10 @@ func SpawnTaskWithOptions(vaultDir, trigger, skill, title, prompt, modelID strin
 	} else {
 		workDir, projectID := resolveSpawnTarget(vaultDir, trigger)
 		tLS := time.Now()
-		lsOut, lsModel, useAgentAPI, fbReason, lsErr := spawnTaskViaLS(vaultDir, title, prompt, modelID, workDir, projectID, opts.OnCascadeCreated)
+		lsOut, lsModel, useAgentAPI, fbReason, lsErr := spawnTaskViaLS(vaultDir, title, prompt, modelID, workDir, projectID, opts.RequireLS, opts.OnCascadeCreated)
+		if useAgentAPI && opts.RequireLS {
+			return "", fmt.Errorf("%w: %s", ErrLSUnavailable, fbReason)
+		}
 		if !useAgentAPI {
 			span.Attr("path", "ls")
 			span.MarkSince("ls_rpc_ms", tLS)

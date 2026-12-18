@@ -96,6 +96,20 @@ func isBlockedEventsTokenShell(cmdLine string) bool {
 	})
 }
 
+// isBlockedReaderMintTokenShell detects quote/env/`go run`-wrapped invocations of `hq reader mint-token`.
+func isBlockedReaderMintTokenShell(cmdLine string) bool {
+	return hasBlockedHQSubcommandPair(cmdLine, "reader", map[string]bool{
+		"mint-token": true,
+	})
+}
+
+// isBlockedReaderOpenShell detects quote/env/`go run`-wrapped invocations of `hq reader open`.
+func isBlockedReaderOpenShell(cmdLine string) bool {
+	return hasBlockedHQSubcommandPair(cmdLine, "reader", map[string]bool{
+		"open": true,
+	})
+}
+
 // isBlockedSidecarShell detects quote/env/`go run`-wrapped invocations of `hq sidecar` (RFC-0038 §4.7).
 func isBlockedSidecarShell(cmdLine string) bool {
 	for _, seg := range obs.SplitShellSegmentsUnquoted(cmdLine) {

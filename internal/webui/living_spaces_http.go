@@ -148,6 +148,7 @@ func registerProactiveV3Routes(mux *http.ServeMux, vaultDir, csrfToken string) {
 	})
 	registerPreparedRoutes(mux, vaultDir, csrfToken)
 	registerNeedsMeRoutes(mux, vaultDir, csrfToken)
+	registerNeedsMeRouteEndpoints(mux, vaultDir, csrfToken)
 
 	registerCSRFPost(mux, vaultDir, csrfToken, "/api/approvals/restage", true, func(p postActionPayload) csrfPostResult {
 		now := time.Now()

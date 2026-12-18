@@ -817,6 +817,23 @@ func SearchMessages(vaultDir, accountAlias, spaceID, query string, maxResults in
 	return nil, fmt.Errorf("unable to search Google Chat messages for %q (%s, transport=%s)", cfg.Alias, cfg.Email, cfg.Transport)
 }
 
+// ResolveReadTarget resolves accountAlias (defaulting to defaultAccount) and an optional
+// human space name into (resolvedAlias, resolvedSpaceID) without marking session taint.
+func ResolveReadTarget(vaultDir, accountAlias, spaceID string) (string, string, error) {
+	cfg, err := ResolveAccount(vaultDir, accountAlias)
+	if err != nil {
+		return "", "", err
+	}
+	spaceID = strings.TrimSpace(spaceID)
+	if spaceID == "" {
+		return "", "", fmt.Errorf("--space=<spaceId> is required")
+	}
+	if resolvedID, _, rErr := ResolveSpaceTarget(vaultDir, cfg.Alias, spaceID); rErr == nil && resolvedID != "" {
+		spaceID = resolvedID
+	}
+	return strings.TrimSpace(cfg.Alias), spaceID, nil
+}
+
 // ReadQuarantinedThread fetches messages in spaceID (and optional threadID), marks the calling conversation
 // as tainted in <vault>/private/taint/<sha256(convID)>.json and <vault>/private/taint/ledger.jsonl, records space access for same-space draft lockdown,
 // and returns the structured ThreadDetail and sanitized nonce-wrapped string.
@@ -848,8 +865,9 @@ func ReadQuarantinedThread(vaultDir, accountAlias, spaceID, threadID, convID str
 			return ThreadDetail{}, "", fmt.Errorf("quarantined session scope violation: locked to account %q (got %q)", rec.Account, cfg.Alias)
 		}
 		allowed := false
+		normSpace := taint.NormThreadKey("gchat", spaceID)
 		for _, k := range rec.ItemKeys {
-			if k == spaceID || k == "gchat:space:"+spaceID {
+			if k == spaceID || (normSpace != "" && taint.NormThreadKey("gchat", k) == normSpace) {
 				allowed = true
 				break
 			}
@@ -862,7 +880,13 @@ func ReadQuarantinedThread(vaultDir, accountAlias, spaceID, threadID, convID str
 			spaceID = resolvedID
 		}
 	}
-	if err := taint.MarkSession(vaultDir, convID, "gchat:space:"+spaceID); err != nil {
+	if _, err := taint.Mark(context.Background(), vaultDir, taint.Record{
+		ConvID:    convID,
+		Source:    "gchat:space:" + spaceID,
+		Connector: "gchat",
+		Account:   strings.TrimSpace(cfg.Alias),
+		ItemKeys:  []string{"gchat:space:" + spaceID},
+	}); err != nil {
 		return ThreadDetail{}, "", fmt.Errorf("persist provenance taint before read: %w", err)
 	}
 
@@ -1717,7 +1741,15 @@ func readThreadViaGmailBridge(vaultDir string, cfg AccountConfig, spaceID, threa
 		return ThreadDetail{}, fmt.Errorf("gmail-bridge cannot read native Google Chat space %q (use transport=cdp or oauth)", spaceID)
 	}
 	if convID != "" {
-		if err := taint.MarkSession(vaultDir, convID, "gmail:thread:"+gmailThreadID); err != nil {
+		// Note: taint.Mark is first-write-wins on Connector/Account when called after ReadQuarantinedThread (R3-D7);
+		// we still populate gmailAlias explicitly for direct gmail-bridge reads.
+		if _, err := taint.Mark(context.Background(), vaultDir, taint.Record{
+			ConvID:    convID,
+			Source:    "gmail:thread:" + gmailThreadID,
+			Connector: "gmail",
+			Account:   strings.TrimSpace(gmailAlias),
+			ItemKeys:  []string{"gmail:thread:" + gmailThreadID},
+		}); err != nil {
 			return ThreadDetail{}, err
 		}
 	}
