@@ -1112,6 +1112,23 @@ func extractTypedFreebusySlots(data map[string]interface{}) ([]FreebusySlot, err
 	return slots, nil
 }
 
+// ResolveDefaultAccount returns the requested account alias when non-empty, or resolves the
+// connector's configured DefaultAccount / sole Accounts entry (falling back to "default").
+func ResolveDefaultAccount(vaultDir, connID, requested string) string {
+	if acct := strings.TrimSpace(requested); acct != "" {
+		return acct
+	}
+	connID = strings.TrimSpace(connID)
+	if vaultDir == "" || connID == "" {
+		return "default"
+	}
+	rc, err := connector.Resolve(vaultDir, connID)
+	if err != nil {
+		return "default"
+	}
+	return resolveConnectorDefaultAccount(rc, "")
+}
+
 func resolveConnectorDefaultAccount(rc connector.ResolvedConnector, requested string) string {
 	acct := strings.TrimSpace(requested)
 	if acct != "" {

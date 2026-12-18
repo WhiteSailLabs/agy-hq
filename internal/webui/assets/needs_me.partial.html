@@ -449,6 +449,9 @@
     {{- end}}
     {{- if $card.HasBrief}}<div class="nm-brief-host" data-brief-host="{{$card.BriefItemID}}"></div>{{end}}
   {{- end}}
+  {{- if $card.MatchSummary}}
+  <div class="nm-match-line muted">Matched: {{$card.MatchSummary}}</div>
+  {{- end}}
 
   <div class="nm-actions">
     <div class="nm-actions-left">
@@ -457,10 +460,12 @@
           {{- $cls := "btn-secondary"}}{{if eq .Slot "primary"}}{{$cls = "btn-primary-nm"}}{{end}}
           {{- if eq .Verb "open_in_work"}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="open-in-work" data-target="{{.TargetKey}}">{{.Label}}</button>
-          {{- else if eq .Verb "open_thread"}}
+          {{- else if eq .Verb "open_task"}}
+            <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="open-task" data-conv="{{.TargetKey}}">{{.Label}}</button>
+          {{- else if or (eq .Verb "open_thread") (eq .Verb "resume_review")}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>
           {{- else if eq .Verb "outbox_act"}}
-            <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="outbox-act" data-id="{{.TargetKey}}" data-opt="{{.OptionID}}" data-rev="{{$card.Rev}}">{{.Label}}</button>
+            <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="outbox-act" data-id="{{.TargetKey}}" data-opt="{{.OptionID}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}{{$card.Rev}}{{end}}">{{.Label}}</button>
           {{- else if eq .Verb "restage_proposal"}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="restage-proposal" data-id="{{.ProposalID}}">{{.Label}}</button>
           {{- end}}
@@ -491,8 +496,9 @@
   <div class="nm-overflow-items" hidden>
     {{- range $card.Actions}}
       {{- if eq .Slot "overflow"}}
-        {{- if eq .Verb "outbox_act"}}<button type="button" class="nm-menu-item" data-hq-action="outbox-act" data-id="{{.TargetKey}}" data-opt="{{.OptionID}}" data-rev="{{$card.Rev}}">{{.Label}}</button>
-        {{- else if eq .Verb "open_thread"}}<button type="button" class="nm-menu-item" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>
+        {{- if eq .Verb "outbox_act"}}<button type="button" class="nm-menu-item" data-hq-action="outbox-act" data-id="{{.TargetKey}}" data-opt="{{.OptionID}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}{{$card.Rev}}{{end}}">{{.Label}}</button>
+        {{- else if eq .Verb "open_task"}}<button type="button" class="nm-menu-item" data-hq-action="open-task" data-conv="{{.TargetKey}}">{{.Label}}</button>
+        {{- else if or (eq .Verb "open_thread") (eq .Verb "resume_review")}}<button type="button" class="nm-menu-item" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>
         {{- else if eq .Verb "open_source"}}<button type="button" class="nm-menu-item" data-hq-action="open-external" data-url="{{.TargetKey}}">↗ {{.Label}}</button>
         {{- else if eq .Verb "open_in_work"}}<button type="button" class="nm-menu-item" data-hq-action="open-in-work" data-target="{{.TargetKey}}">{{.Label}}</button>
         {{- else if eq .Verb "mute_pulse"}}<button type="button" class="nm-menu-item" data-hq-action="mute-menu" data-id="{{$card.ID}}">{{.Label}}</button>

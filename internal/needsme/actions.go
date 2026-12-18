@@ -440,6 +440,7 @@ func buildAskCard(entry ItemEntry, _ pulse.MuteStore, now time.Time) Card {
 		ID:             it.ID,
 		Kind:           "ask",
 		Rev:            entry.Rev,
+		ItemRev:        it.Revision,
 		Title:          strings.TrimSpace(it.Title),
 		Body:           body,
 		WhyNow:         entry.CleanWhyNow,
@@ -823,8 +824,10 @@ func buildAskMeta(entry ItemEntry, card Card, kind string) ItemMeta {
 	return ItemMeta{
 		ID:        it.ID,
 		Rev:       card.Rev,
+		ItemRev:   it.Revision,
 		Kind:      kind,
 		Title:     card.Title,
+		Summary:   card.Body,
 		Status:    it.Status,
 		Tainted:   it.Tainted,
 		Mutable:   card.Mutable,
@@ -839,11 +842,20 @@ func buildAskMeta(entry ItemEntry, card Card, kind string) ItemMeta {
 
 func buildItemMeta(entry ItemEntry, kind string) ItemMeta {
 	it := entry.Item
+	body := strings.TrimSpace(it.InShort)
+	if body == "" {
+		body = strings.TrimSpace(it.PrepSummary)
+	}
+	if body == "" {
+		body = store.TruncateRunesWithSuffix(strings.TrimSpace(it.Summary), 280, "...")
+	}
 	return ItemMeta{
 		ID:        it.ID,
 		Rev:       entry.Rev,
+		ItemRev:   it.Revision,
 		Kind:      kind,
 		Title:     strings.TrimSpace(it.Title),
+		Summary:   body,
 		Status:    it.Status,
 		Tainted:   it.Tainted,
 		Connector: it.Connector,

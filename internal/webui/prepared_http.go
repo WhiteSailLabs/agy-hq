@@ -22,6 +22,8 @@ import (
 	"github.com/zjshen14/agy-hq/internal/radar"
 	"github.com/zjshen14/agy-hq/internal/routing"
 	"github.com/zjshen14/agy-hq/internal/store"
+	"github.com/zjshen14/agy-hq/internal/taint"
+	"github.com/zjshen14/agy-hq/internal/watcher"
 )
 
 const (
@@ -340,6 +342,21 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 			writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
 		}
+		if item.Tainted && strings.TrimSpace(item.Connector) != "" && taint.NormThreadKey(item.Connector, item.ThreadKey) != "" {
+			if existingTasks, lErr := kernel.ListTasks(vaultDir); lErr == nil {
+				if reader, ok := needsme.FindReusableThreadReader(vaultDir, existingTasks, item.Connector, item.Account, item.ThreadKey, time.Now()); ok {
+					writeJSON(w, http.StatusOK, map[string]interface{}{
+						"ok":             true,
+						"reused":         true,
+						"conversationId": reader.ConversationID,
+						"taskSlug":       reader.TaskSlug,
+						"title":          reader.Title,
+						"tainted":        true,
+					})
+					return
+				}
+			}
+		}
 		spec := buildOpenThreadSpec(vaultDir, item)
 		const tier = "standard"
 		modelID := routing.Resolve(vaultDir, routing.Request{ExplicitTier: tier, Prompt: spec.Prompt}).ModelID
@@ -365,7 +382,8 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 			slug := uniquePreparedTaskSlug(vaultDir, spec.Slug, cid)
 			readerFor := ""
 			if item.Tainted {
-				if anchor := needsme.CanonicalThreadAnchor(item.Connector, item.Account, item.ThreadKey); anchor != "" {
+				resolvedAcct := watcher.ResolveDefaultAccount(vaultDir, item.Connector, item.Account)
+				if anchor := needsme.CanonicalThreadAnchor(item.Connector, resolvedAcct, item.ThreadKey); anchor != "" {
 					readerFor = anchor
 				} else {
 					readerFor = "item:" + id

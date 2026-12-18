@@ -375,6 +375,7 @@
   .nm-inline-details { font-size: 11px; color: var(--hq-muted); }
   .nm-inline-details summary { cursor: pointer; user-select: none; }
   .nm-rel-row { font-size: 11px; margin-top: 3px; padding-left: 8px; }
+  .nm-match-line { font-size: 11.5px; margin-top: 5px; }
   .nm-ws-changes { margin: 4px 0 2px 16px; padding: 0; font-size: 12px; color: var(--hq-text-secondary); }
   .nm-ws-changes li { margin: 2px 0; }
   .nm-preview-scroll .preview-quote { max-height: 160px; overflow-y: auto; }
@@ -1216,6 +1217,30 @@
   </div>
   {{end}}
   {{end}}
+
+  <div id="ops-would-route-section">
+    <h2><span>Routing Dry-Run (<span id="ops-would-route-count">{{len .NeedsMeView.WouldRoute}}</span>)</span><span class="muted h2-sub">Read-Time Anchor Projection · RFC-0040</span></h2>
+    <div id="ops-would-route-body">
+      {{if .NeedsMeView.WouldRoute}}
+      <div class="tok-table-wrap"><table class="tok-table"><thead><tr><th>Card</th><th>Tier</th><th>Target</th><th>Reason</th><th>Action</th></tr></thead><tbody>
+        {{range .NeedsMeView.WouldRoute}}
+        <tr>
+          <td><strong>{{.Title}}</strong><div class="muted" style="font-size:10.5px"><code>{{.CardID}}</code> · {{.Lane}}{{if .Tainted}} · EXTERNAL{{end}}</div></td>
+          <td><span class="badge {{if or (eq .Tier "pinned") (eq .Tier "hard")}}badge-info{{else}}badge-warn{{end}}">{{.Tier}}</span></td>
+          <td><code>{{.TaskSlug}}</code></td>
+          <td>{{.Reason}}</td>
+          <td><code>{{.Verb}}</code>{{if .Mode}} <span class="muted">({{.Mode}})</span>{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody></table></div>
+      {{else}}
+      <div class="card muted">No routing matches right now.</div>
+      {{end}}
+      {{if .NeedsMeView.UnmatchedChanges}}
+      <div class="muted" style="font-size:11px;margin-top:6px">Unmatched connector changes: {{range $i, $c := .NeedsMeView.UnmatchedChanges}}{{if $i}}, {{end}}<code>{{$c}}</code>{{end}}</div>
+      {{end}}
+    </div>
+  </div>
 
   <div id="ops-mutes-section">
     <h2><span>Muted &amp; Snoozed Nudges (<span id="ops-mutes-count">{{len .NeedsMeView.ActiveMutes}}</span>)</span><span class="muted h2-sub">Deterministic TTL Rules · pulse/mutes.json</span></h2>
@@ -2361,6 +2386,25 @@ function renderOpsNeedsMe(nm) {
   }
   setText('ops-sweep-count', String(nm.wouldAutoClose || 0));
   setText('ops-ledger-count', String((nm.counts && nm.counts.ledger) || 0));
+  const wr = Array.isArray(nm.wouldRoute) ? nm.wouldRoute : [];
+  setText('ops-would-route-count', String(wr.length));
+  const wrBody = document.getElementById('ops-would-route-body');
+  if (wrBody) {
+    let html = wr.length === 0
+      ? '<div class="card muted">No routing matches right now.</div>'
+      : '<div class="tok-table-wrap"><table class="tok-table"><thead><tr><th>Card</th><th>Tier</th><th>Target</th><th>Reason</th><th>Action</th></tr></thead><tbody>' +
+        wr.map(r => '<tr><td><strong>' + escapeHTML(r.title || r.cardId) + '</strong><div class="muted" style="font-size:10.5px"><code>' + escapeHTML(r.cardId) + '</code> · ' + escapeHTML(r.lane || '') + (r.tainted ? ' · EXTERNAL' : '') + '</div></td>' +
+          '<td><span class="badge ' + ((r.tier === 'pinned' || r.tier === 'hard') ? 'badge-info' : 'badge-warn') + '">' + escapeHTML(r.tier) + '</span></td>' +
+          '<td><code>' + escapeHTML(r.taskSlug) + '</code></td>' +
+          '<td>' + escapeHTML(r.reason || '') + '</td>' +
+          '<td><code>' + escapeHTML(r.verb || '') + '</code>' + (r.mode ? ' <span class="muted">(' + escapeHTML(r.mode) + ')</span>' : '') + '</td></tr>').join('') +
+        '</tbody></table></div>';
+    const um = Array.isArray(nm.unmatchedChanges) ? nm.unmatchedChanges : [];
+    if (um.length > 0) {
+      html += '<div class="muted" style="font-size:11px;margin-top:6px">Unmatched connector changes: ' + um.map(c => '<code>' + escapeHTML(c) + '</code>').join(', ') + '</div>';
+    }
+    wrBody.innerHTML = html;
+  }
 }
 
 document.addEventListener('click', function(ev) {
@@ -2419,6 +2463,17 @@ document.addEventListener('click', function(ev) {
     const did = btn.getAttribute('data-drawer-target') || '';
     const d = did ? document.querySelector('details[data-drawer-id="' + CSS.escape(did) + '"]') : null;
     if (d) { d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
+    return;
+  }
+  if (act === 'open-task') {
+    closeInlinePopover();
+    const cid = btn.getAttribute('data-conv') || '';
+    if (!cid) return;
+    if (window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function') {
+      window.sidecar.ui.toggleConversation(cid, { split: 'right' });
+    } else {
+      copyTextWithFlash('conversation://' + cid, 'Copied conversation link: ' + cid);
+    }
     return;
   }
   if (act === 'open-in-work') {
@@ -2629,7 +2684,7 @@ document.addEventListener('click', function(ev) {
     });
   } else if (act === 'prepared-open-thread' && id) {
     closeInlinePopover();
-    hqPost('/api/prepared/open-thread', { id: id }, 'Opened thread', d => d.ok ? 'Opened thread ' + (d.conversationId || '') : (d.error || 'Open thread failed')).then(r => {
+    hqPost('/api/prepared/open-thread', { id: id }, 'Opened thread', d => d.ok ? ((d.reused ? 'Resumed review thread ' : 'Opened thread ') + (d.conversationId || '')) : (d.error || 'Open thread failed')).then(r => {
       if (r && r.data && r.data.ok && r.data.conversationId && window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function') {
         window.sidecar.ui.toggleConversation(r.data.conversationId, { split: 'right' });
       }

@@ -17,28 +17,56 @@ import (
 	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/pulse"
+	"github.com/zjshen14/agy-hq/internal/radar"
 	"github.com/zjshen14/agy-hq/internal/rsi"
 )
 
 // NeedsMeClientPayload is the compact JSON payload served on GET /api/state alongside needsMeHTML/needsMeHash.
 type NeedsMeClientPayload struct {
-	Counts         needsme.Counts              `json:"counts"`
-	ClearedToday   needsme.ClearedToday        `json:"clearedToday"`
-	MetaByID       map[string]needsme.ItemMeta `json:"metaById,omitempty"`
-	ActiveMutes    []pulse.Mute                `json:"activeMutes,omitempty"`
-	Hidden         map[string]int              `json:"hidden,omitempty"`
-	WouldAutoClose int                         `json:"wouldAutoClose"`
+	Counts           needsme.Counts               `json:"counts"`
+	ClearedToday     needsme.ClearedToday         `json:"clearedToday"`
+	MetaByID         map[string]needsme.ItemMeta  `json:"metaById,omitempty"`
+	ActiveMutes      []pulse.Mute                 `json:"activeMutes,omitempty"`
+	Hidden           map[string]int               `json:"hidden,omitempty"`
+	WouldAutoClose   int                          `json:"wouldAutoClose"`
+	EligibleTasks    []needsme.EligibleTaskOption `json:"eligibleTasks,omitempty"`
+	WouldRoute       []needsme.WouldRouteRow      `json:"wouldRoute,omitempty"`
+	UnmatchedChanges []string                     `json:"unmatchedChanges,omitempty"`
 }
 
 func buildNeedsMePayload(v needsme.View) *NeedsMeClientPayload {
 	return &NeedsMeClientPayload{
-		Counts:         v.Counts,
-		ClearedToday:   v.ClearedToday,
-		MetaByID:       v.MetaByID,
-		ActiveMutes:    v.ActiveMutes,
-		Hidden:         v.Hidden,
-		WouldAutoClose: v.WouldAutoClose,
+		Counts:           v.Counts,
+		ClearedToday:     v.ClearedToday,
+		MetaByID:         v.MetaByID,
+		ActiveMutes:      v.ActiveMutes,
+		Hidden:           v.Hidden,
+		WouldAutoClose:   v.WouldAutoClose,
+		EligibleTasks:    v.EligibleTasks,
+		WouldRoute:       v.WouldRoute,
+		UnmatchedChanges: v.UnmatchedChanges,
 	}
+}
+
+func loadTopicHints(vaultDir string) []needsme.TopicHint {
+	if _, err := os.Stat(filepath.Join(vaultDir, "memory", "radar", "top_of_mind.json")); err != nil {
+		return nil
+	}
+	tom := radar.LoadTopOfMind(vaultDir)
+	if len(tom.Topics) == 0 {
+		return nil
+	}
+	out := make([]needsme.TopicHint, 0, len(tom.Topics))
+	for _, t := range tom.Topics {
+		out = append(out, needsme.TopicHint{
+			ConversationID: t.ConversationID,
+			WorkspaceName:  t.WorkspaceName,
+			GoalSlug:       t.GoalSlug,
+			Tokens:         t.Tokens,
+			Weight:         t.Weight,
+		})
+	}
+	return out
 }
 
 func shortHTMLHash(rendered []byte) string {
@@ -57,7 +85,7 @@ func renderNeedsMeState(st *DashboardState) {
 	}
 }
 
-type vaultStateFingerprint [20]int64
+type vaultStateFingerprint [25]int64
 
 func computeVaultStateFingerprint(vaultDir string) vaultStateFingerprint {
 	var fp vaultStateFingerprint
@@ -90,8 +118,13 @@ func computeVaultStateFingerprint(vaultDir string) vaultStateFingerprint {
 	statAt(15, filepath.Join(mem, "pulse", "mutes.json"))
 	statAt(16, filepath.Join(mem, "pulse", "state.json"))
 	statAt(17, filepath.Join(mem, "interventions.jsonl"))
-	fp[18] = now.Unix() / 60
-	fp[19] = computeObsStateStamp(vaultDir) ^ computeMemoryStateStamp(vaultDir)
+	statAt(18, filepath.Join(mem, "task_links.json"))
+	statAt(19, filepath.Join(mem, "radar", "top_of_mind.json"))
+	statAt(20, filepath.Join(vaultDir, "private", "taint", "ledger.jsonl"))
+	statAt(21, filepath.Join(vaultDir, "private", "taint"))
+	statAt(22, filepath.Join(vaultDir, "private", "watch_stage", "threads"))
+	fp[23] = now.Unix() / 60
+	fp[24] = computeObsStateStamp(vaultDir) ^ computeMemoryStateStamp(vaultDir)
 	return fp
 }
 

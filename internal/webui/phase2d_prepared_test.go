@@ -188,10 +188,16 @@ func TestPhase2DPreparedFeedEndpointsAndSecurity(t *testing.T) {
 	if !strings.Contains(gotPrompt, "hq watch read --outbox-id=prep-1") {
 		t.Fatalf("expected opaque --outbox-id prompt, got %q", gotPrompt)
 	}
-	// Re-opening the same prepared item yields a distinct slug without overwriting the first task.
+	// Re-opening the same live tainted thread reuses the existing reader idempotently (RFC-0040 §2.3 resume_review).
 	nextConvID = "22222222-2222-4222-8222-222222222222"
+	if rr := postJSON("/api/prepared/open-thread", `{"id":"prep-1"}`); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"reused":true`) || !strings.Contains(rr.Body.String(), "11111111-1111-4111-8111-111111111111") {
+		t.Fatalf("expected idempotent reuse of live same-thread reader, got %d %s", rr.Code, rr.Body.String())
+	}
+	// Once the first reader is archived, re-opening spawns a new reader with a disambiguated slug.
+	taintedTask.Status = "archived"
+	_ = kernel.RegisterTask(vaultDir, taintedTask)
 	if rr := postJSON("/api/prepared/open-thread", `{"id":"prep-1"}`); rr.Code != http.StatusOK {
-		t.Fatalf("second open-thread tainted failed: %d %s", rr.Code, rr.Body.String())
+		t.Fatalf("second open-thread tainted after archive failed: %d %s", rr.Code, rr.Body.String())
 	}
 	secondTask, found := kernel.FindTaskByConversationID(vaultDir, nextConvID)
 	if !found || secondTask.TaskSlug != "prepared-prep-1-22222222" {

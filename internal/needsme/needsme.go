@@ -7,8 +7,6 @@
 package needsme
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,10 +19,11 @@ import (
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/pulse"
+	"github.com/zjshen14/agy-hq/internal/taint"
 	"github.com/zjshen14/agy-hq/internal/workspace"
 )
 
-// CardAction is the 9-field read-time action seam rendered by needs_me.partial.html.
+// CardAction is the read-time action seam rendered by needs_me.partial.html.
 // Endpoint resolution stays server-side; SHA and Revision stay card-level.
 type CardAction struct {
 	Verb       string `json:"verb"`
@@ -32,10 +31,63 @@ type CardAction struct {
 	Slot       string `json:"slot"`   // primary | secondary | quiet | overflow
 	Class      string `json:"class"`  // sign | nav | mutate
 	Origin     string `json:"origin"` // stored | builtin | derived
+	Mode       string `json:"mode,omitempty"`
+	Tier       string `json:"tier,omitempty"`
+	TargetSlug string `json:"targetSlug,omitempty"`
 	OptionID   string `json:"optionId,omitempty"`
 	ProposalID string `json:"proposalId,omitempty"`
 	StaticCLI  string `json:"staticCli,omitempty"`
 	TargetKey  string `json:"targetKey,omitempty"`
+}
+
+// TopicHint passes soft, recency-decayed focus signals from webui (radar.FocusTopic)
+// without creating a needsme -> radar import cycle (RFC-0040 §4.4).
+type TopicHint struct {
+	ConversationID string
+	WorkspaceName  string
+	GoalSlug       string
+	Tokens         []string
+	Weight         float64
+}
+
+// RouteCandidate summarizes a single ranked routing target for picker UI and Ops dry-run inspection.
+type RouteCandidate struct {
+	TaskSlug      string `json:"taskSlug"`
+	Label         string `json:"label"`
+	Tier          string `json:"tier"` // pinned | hard | soft | reader
+	Mode          string `json:"mode"` // direct | popover_note
+	Reason        string `json:"reason"`
+	Anchor        string `json:"anchor,omitempty"`
+	IsReader      bool   `json:"isReader,omitempty"`
+	IdleSinceAt   string `json:"idleSinceAt,omitempty"`
+	IdleDecayed   bool   `json:"idleDecayed,omitempty"`
+	LastUpdatedAt string `json:"lastUpdatedAt,omitempty"`
+}
+
+// EligibleTaskOption describes one eligible task row exposed to the Route to… picker.
+type EligibleTaskOption struct {
+	TaskSlug      string `json:"taskSlug"`
+	Label         string `json:"label"`
+	Scope         string `json:"scope,omitempty"`
+	Status        string `json:"status"`
+	IsReader      bool   `json:"isReader,omitempty"`
+	ReaderFor     string `json:"readerFor,omitempty"`
+	LastUpdatedAt string `json:"lastUpdatedAt,omitempty"`
+	IdleOver14d   bool   `json:"idleOver14d,omitempty"`
+}
+
+// WouldRouteRow records a dry-run routing match for the Ops "Would Route" table (RFC-0040 Phase A).
+type WouldRouteRow struct {
+	CardID   string `json:"cardId"`
+	Lane     string `json:"lane"`
+	Title    string `json:"title"`
+	Tainted  bool   `json:"tainted,omitempty"`
+	TaskSlug string `json:"taskSlug"`
+	Tier     string `json:"tier"`
+	Reason   string `json:"reason"`
+	Anchor   string `json:"anchor,omitempty"`
+	Verb     string `json:"verb"`
+	Mode     string `json:"mode,omitempty"`
 }
 
 // Snapshot carries optional pre-loaded read-only inputs so callers like
@@ -50,10 +102,11 @@ type Snapshot struct {
 }
 
 // ViewOptions configures LoadView. The zero value sets DeriveActions=false so
-// offline snapshots, CONSOLE.md, and LoadCounts never emit derived route targets.
+// LoadCounts and zero-value callers never emit derived route targets (RT-5).
 type ViewOptions struct {
 	DeriveActions      bool
 	Snapshot           *Snapshot
+	Hints              []TopicHint
 	IsConnectorHealthy outbox.ConnectorHealthFunc
 	EnrichProposal     func(*approvals.Proposal)
 }
@@ -104,6 +157,8 @@ type ItemEntry struct {
 	InNextBrief    bool                  `json:"inNextBrief,omitempty"`
 	InlineEvidence []outbox.EvidenceRef  `json:"inlineEvidence,omitempty"`
 	ExtraEvidence  []outbox.EvidenceRef  `json:"extraEvidence,omitempty"`
+	RouteAction    *CardAction           `json:"routeAction,omitempty"`
+	MatchedSlug    string                `json:"matchedSlug,omitempty"`
 }
 
 // SignCard represents one pending outbound proposal signing row in SIGN.
@@ -160,41 +215,47 @@ type TimedOutCard struct {
 
 // Card represents one counted row in the DECIDE lane (outbox ask, derived wait, or derived workspace).
 type Card struct {
-	ID             string                        `json:"id"`
-	Kind           string                        `json:"kind"` // ask | wait | workspace
-	Rev            string                        `json:"rev"`  // opaque string for keyed patching
-	Title          string                        `json:"title"`
-	Body           string                        `json:"body,omitempty"`
-	WhyNow         string                        `json:"whyNow,omitempty"`
-	SourceTag      string                        `json:"sourceTag,omitempty"`
-	Tainted        bool                          `json:"tainted,omitempty"`
-	Critical       bool                          `json:"critical,omitempty"`
-	RailTone       string                        `json:"railTone"` // danger | warn | neutral
-	Overdue        bool                          `json:"overdue,omitempty"`
-	DueSoon        bool                          `json:"dueSoon,omitempty"`
-	Urgent         bool                          `json:"urgent,omitempty"`
-	DeadlineAt     string                        `json:"deadlineAt,omitempty"`
-	DeadlineText   string                        `json:"deadlineText,omitempty"`
-	DeadlineChip   string                        `json:"deadlineChip,omitempty"` // overdue | due | claimed
-	MootHint       bool                          `json:"mootHint,omitempty"`
-	DraftDiscarded bool                          `json:"draftDiscarded,omitempty"`
-	AgeAt          string                        `json:"ageAt,omitempty"`
-	AgeFallback    string                        `json:"ageFallback,omitempty"`
-	HasBrief       bool                          `json:"hasBrief,omitempty"`
-	BriefItemID    string                        `json:"briefItemId,omitempty"`
-	SignalLabels   []string                      `json:"signalLabels,omitempty"`
-	InlineEvidence []outbox.EvidenceRef          `json:"inlineEvidence,omitempty"`
-	ExtraEvidence  []outbox.EvidenceRef          `json:"extraEvidence,omitempty"`
-	Updates        []outbox.ItemUpdate           `json:"updates,omitempty"`
-	Status         string                        `json:"status,omitempty"`
-	Mutable        bool                          `json:"mutable,omitempty"`
-	MuteKey        string                        `json:"muteKey,omitempty"`
-	AbsorbKey      string                        `json:"absorbKey,omitempty"`
-	Item           *outbox.OutboxItem            `json:"item,omitempty"`
-	Wait           *kernel.OverdueWaitingSummary `json:"wait,omitempty"`
-	Workspace      *workspace.SurfaceEntry       `json:"workspace,omitempty"`
-	Donor          *ItemEntry                    `json:"donor,omitempty"`
-	Actions        []CardAction                  `json:"actions,omitempty"`
+	ID              string                        `json:"id"`
+	Kind            string                        `json:"kind"` // ask | wait | workspace
+	Rev             string                        `json:"rev"`  // opaque string for keyed patching (<rev>.<ad>)
+	ItemRev         int                           `json:"itemRev,omitempty"`
+	Title           string                        `json:"title"`
+	Body            string                        `json:"body,omitempty"`
+	WhyNow          string                        `json:"whyNow,omitempty"`
+	SourceTag       string                        `json:"sourceTag,omitempty"`
+	Tainted         bool                          `json:"tainted,omitempty"`
+	Critical        bool                          `json:"critical,omitempty"`
+	RailTone        string                        `json:"railTone"` // danger | warn | neutral
+	Overdue         bool                          `json:"overdue,omitempty"`
+	DueSoon         bool                          `json:"dueSoon,omitempty"`
+	Urgent          bool                          `json:"urgent,omitempty"`
+	DeadlineAt      string                        `json:"deadlineAt,omitempty"`
+	DeadlineText    string                        `json:"deadlineText,omitempty"`
+	DeadlineChip    string                        `json:"deadlineChip,omitempty"` // overdue | due | claimed
+	MootHint        bool                          `json:"mootHint,omitempty"`
+	DraftDiscarded  bool                          `json:"draftDiscarded,omitempty"`
+	AgeAt           string                        `json:"ageAt,omitempty"`
+	AgeFallback     string                        `json:"ageFallback,omitempty"`
+	HasBrief        bool                          `json:"hasBrief,omitempty"`
+	BriefItemID     string                        `json:"briefItemId,omitempty"`
+	SignalLabels    []string                      `json:"signalLabels,omitempty"`
+	InlineEvidence  []outbox.EvidenceRef          `json:"inlineEvidence,omitempty"`
+	ExtraEvidence   []outbox.EvidenceRef          `json:"extraEvidence,omitempty"`
+	Updates         []outbox.ItemUpdate           `json:"updates,omitempty"`
+	Status          string                        `json:"status,omitempty"`
+	Mutable         bool                          `json:"mutable,omitempty"`
+	MuteKey         string                        `json:"muteKey,omitempty"`
+	AbsorbKey       string                        `json:"absorbKey,omitempty"`
+	Item            *outbox.OutboxItem            `json:"item,omitempty"`
+	Wait            *kernel.OverdueWaitingSummary `json:"wait,omitempty"`
+	Workspace       *workspace.SurfaceEntry       `json:"workspace,omitempty"`
+	Donor           *ItemEntry                    `json:"donor,omitempty"`
+	Actions         []CardAction                  `json:"actions,omitempty"`
+	MatchSummary    string                        `json:"matchSummary,omitempty"`
+	MatchedSlug     string                        `json:"matchedSlug,omitempty"`
+	MatchedAnchor   string                        `json:"matchedAnchor,omitempty"`
+	MatchTier       string                        `json:"matchTier,omitempty"`
+	RouteCandidates []RouteCandidate              `json:"routeCandidates,omitempty"`
 
 	// Sort keys (unexported).
 	sortOverdue   bool
@@ -207,25 +268,32 @@ type Card struct {
 
 // ItemMeta holds lightweight client-side popover metadata across all lanes.
 type ItemMeta struct {
-	ID             string   `json:"id"`
-	Rev            string   `json:"rev"`
-	Kind           string   `json:"kind"` // ask | wait | workspace | stale | fyi | notice | idea | snoozed
-	Title          string   `json:"title,omitempty"`
-	Status         string   `json:"status,omitempty"`
-	Tainted        bool     `json:"tainted,omitempty"`
-	Mutable        bool     `json:"mutable,omitempty"`
-	Connector      string   `json:"connector,omitempty"`
-	Account        string   `json:"account,omitempty"`
-	ThreadKey      string   `json:"threadKey,omitempty"`
-	EntityKey      string   `json:"entityKey,omitempty"`
-	GoalSlug       string   `json:"goalSlug,omitempty"`
-	WaitID         string   `json:"waitId,omitempty"`
-	WSKey          string   `json:"wsKey,omitempty"`
-	WSName         string   `json:"wsName,omitempty"`
-	WSCreatedAt    string   `json:"wsCreatedAt,omitempty"`
-	MuteKey        string   `json:"muteKey,omitempty"`
-	Detector       string   `json:"detector,omitempty"`
-	MutedChangeIDs []string `json:"mutedChangeIds,omitempty"`
+	ID             string           `json:"id"`
+	Rev            string           `json:"rev"`
+	ItemRev        int              `json:"itemRev,omitempty"`
+	Kind           string           `json:"kind"` // ask | wait | workspace | stale | fyi | notice | idea | snoozed
+	Title          string           `json:"title,omitempty"`
+	Summary        string           `json:"summary,omitempty"`
+	Status         string           `json:"status,omitempty"`
+	Tainted        bool             `json:"tainted,omitempty"`
+	Mutable        bool             `json:"mutable,omitempty"`
+	Connector      string           `json:"connector,omitempty"`
+	Account        string           `json:"account,omitempty"`
+	ThreadKey      string           `json:"threadKey,omitempty"`
+	EntityKey      string           `json:"entityKey,omitempty"`
+	GoalSlug       string           `json:"goalSlug,omitempty"`
+	WaitID         string           `json:"waitId,omitempty"`
+	WSKey          string           `json:"wsKey,omitempty"`
+	WSName         string           `json:"wsName,omitempty"`
+	WSCreatedAt    string           `json:"wsCreatedAt,omitempty"`
+	MuteKey        string           `json:"muteKey,omitempty"`
+	Detector       string           `json:"detector,omitempty"`
+	MutedChangeIDs []string         `json:"mutedChangeIds,omitempty"`
+	MatchSummary   string           `json:"matchSummary,omitempty"`
+	MatchedSlug    string           `json:"matchedSlug,omitempty"`
+	MatchedAnchor  string           `json:"matchedAnchor,omitempty"`
+	ThreadAnchor   string           `json:"threadAnchor,omitempty"`
+	Candidates     []RouteCandidate `json:"candidates,omitempty"`
 }
 
 // View is the complete pure-read Needs Me projection.
@@ -243,6 +311,9 @@ type View struct {
 	ActiveMutes       []pulse.Mute                   `json:"activeMutes,omitempty"`
 	Hidden            map[string]int                 `json:"hidden,omitempty"` // non-rendered dispositions only (PR-5)
 	MetaByID          map[string]ItemMeta            `json:"metaById,omitempty"`
+	EligibleTasks     []EligibleTaskOption           `json:"eligibleTasks,omitempty"`
+	WouldRoute        []WouldRouteRow                `json:"wouldRoute,omitempty"`
+	UnmatchedChanges  []string                       `json:"unmatchedChanges,omitempty"`
 	SweepEligible     map[string]string              `json:"-"`
 	NonClosedCount    int                            `json:"nonClosedCount"`
 	RenderedItemCount int                            `json:"renderedItemCount"`
@@ -639,6 +710,15 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 	counts.Ledger = view.Hidden["ledger"]
 	counts.Absorbed = view.Hidden["absorbed"]
 	view.Counts = finalizeCounts(counts, now)
+	if opts.DeriveActions {
+		var tasks []kernel.ActiveTask
+		if opts.Snapshot != nil && opts.Snapshot.TasksLoaded {
+			tasks = opts.Snapshot.Tasks
+		} else if _, sErr := os.Stat(filepath.Join(vaultDir, "memory", "tasks.json")); sErr == nil {
+			tasks, _ = kernel.ListTasks(vaultDir)
+		}
+		deriveViewRouting(vaultDir, &view, tasks, wsEntries, allGoals, pendingSet, opts, now)
+	}
 	return view, nil
 }
 
@@ -811,28 +891,7 @@ func buildLegacyCompatibilitySlices(items []outbox.OutboxItem, ctx outbox.Classi
 
 // CanonicalThreadAnchor returns `thread:<connector>:<24-hex>` for the RFC-0040 ReaderFor seam.
 func CanonicalThreadAnchor(conn, acct, threadKey string) string {
-	c := strings.ToLower(strings.TrimSpace(conn))
-	a := strings.ToLower(strings.TrimSpace(acct))
-	tk := normThreadKey(c, threadKey)
-	if c == "" || tk == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(c + "\x00" + a + "\x00" + tk))
-	return "thread:" + c + ":" + hex.EncodeToString(sum[:12])
-}
-
-func normThreadKey(conn, raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" || conn == "" {
-		return s
-	}
-	lower := strings.ToLower(s)
-	for _, pfx := range []string{conn + ":thread:", conn + ":space:"} {
-		if strings.HasPrefix(lower, pfx) {
-			return strings.TrimSpace(s[len(pfx):])
-		}
-	}
-	return s
+	return taint.CanonicalThreadAnchor(conn, acct, threadKey)
 }
 
 var (

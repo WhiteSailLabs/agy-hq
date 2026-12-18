@@ -767,6 +767,8 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		}
 	}
 	nmView, _ := needsme.LoadView(vaultDir, now, needsme.ViewOptions{
+		DeriveActions: true,
+		Hints:         loadTopicHints(vaultDir),
 		Snapshot: &needsme.Snapshot{
 			Workspaces:       wsEntries,
 			WorkspacesLoaded: true,
