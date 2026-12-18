@@ -1403,7 +1403,8 @@ function mountInlinePopover(anchorBtn, buildFn) {
   activeInlinePopover = pop;
   activePopoverCard = card;
   const focusable = pop.querySelector('textarea, input, select, button');
-  if (focusable) focusable.focus();
+  if (focusable) focusable.focus({ preventScroll: true });
+  if (typeof pop.scrollIntoView === 'function') pop.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   return pop;
 }
 
@@ -2087,7 +2088,7 @@ function showReaderUnavailablePopover(anchorBtn, data) {
       (cmd ? ('<pre class="code-block" style="margin-top:6px;white-space:pre-wrap;word-break:break-all">' + escapeHTML(cmd) + '</pre>') : '') +
       '<div class="muted" style="font-size:11px;margin-top:4px">Paste into a fresh, unopened chat.' + (exp ? (' Expires <code>' + escapeHTML(exp) + '</code>.') : '') + '</div>' +
       '<div class="pop-actions">' +
-      (cmd ? '<button type="button" class="btn btn-approve btn-sm" data-pop-copy="1">Copy command</button>' : '') +
+      (cmd ? '<button type="button" class="btn btn-primary-nm btn-sm" data-pop-copy="1">Copy command</button>' : '') +
       '<button type="button" class="btn btn-secondary btn-sm" data-pop-close="1">Close</button>' +
       '</div>';
     const cp = pop.querySelector('[data-pop-copy]');
@@ -2201,7 +2202,7 @@ function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb) {
       '<div class="pop-actions">' +
       '<button type="button" class="btn btn-ghost btn-sm" data-route-side="1">Open side review</button>' +
       '<button type="button" class="btn btn-secondary btn-sm" data-route-cancel="1">Cancel</button>' +
-      '<button type="button" class="btn btn-approve btn-sm" data-route-send="1">Send to ' + escapeHTML(taskSlug) + '</button>' +
+      '<button type="button" class="btn btn-primary-nm btn-sm" data-route-send="1">Send to ' + escapeHTML(taskSlug) + '</button>' +
       '</div>';
     const ta = pop.querySelector('[data-route-note]');
     const cnt = pop.querySelector('[data-route-count]');
@@ -3030,7 +3031,7 @@ document.addEventListener('click', function(ev) {
       pop.innerHTML = '<div><strong>File future LATER updates under <code>' + escapeHTML(slug) + '</code></strong></div>' +
         '<div class="muted" style="font-size:11px;margin-top:4px">Only non-critical LATER items on this thread are folded into the task\'s Updates drawer.</div>' +
         '<div class="pop-actions" style="justify-content:flex-start">' +
-        '<button type="button" class="btn btn-approve btn-sm" data-ttl="7">7 days</button>' +
+        '<button type="button" class="btn btn-primary-nm btn-sm" data-ttl="7">7 days</button>' +
         '<button type="button" class="btn btn-secondary btn-sm" data-ttl="14">14 days</button>' +
         '<button type="button" class="btn btn-secondary btn-sm" data-ttl="30">30 days</button>' +
         '<button type="button" class="btn btn-ghost btn-sm" data-pop-cancel="1">Cancel</button>' +
