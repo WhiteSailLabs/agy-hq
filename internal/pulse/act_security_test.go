@@ -83,10 +83,25 @@ func TestExecuteDecisionSecurityBoundariesPhase0a(t *testing.T) {
 	if _, err := ExecuteDecisionWithContext(vaultDir, item.ID, "app", DecisionExecContext{Source: DecisionSourceDaemonHTTP, ExpectedProposalSHA: "ffffffffffff"}, now); err == nil {
 		t.Fatalf("expected mismatched ExpectedProposalSHA to fail")
 	}
-	// S-1: Daemon HTTP succeeds with matching ExpectedProposalSHA prefix
-	res, err := ExecuteDecisionWithContext(vaultDir, item.ID, "app", DecisionExecContext{
+	// S-1 / RFC-0039: Daemon HTTP rejects missing revision and short SHA-256 prefix
+	if _, err := ExecuteDecisionWithContext(vaultDir, item.ID, "app", DecisionExecContext{
+		Source:              DecisionSourceDaemonHTTP,
+		ExpectedProposalSHA: prop.SHA256,
+	}, now); err == nil {
+		t.Fatalf("expected missing ExpectedRevision to fail")
+	}
+	if _, err := ExecuteDecisionWithContext(vaultDir, item.ID, "app", DecisionExecContext{
 		Source:              DecisionSourceDaemonHTTP,
 		ExpectedProposalSHA: prop.SHA256[:12],
+		ExpectedRevision:    1,
+	}, now); err == nil {
+		t.Fatalf("expected short ExpectedProposalSHA prefix to fail")
+	}
+	// S-1 / RFC-0039: Daemon HTTP succeeds with exact 64-hex ExpectedProposalSHA and ExpectedRevision
+	res, err := ExecuteDecisionWithContext(vaultDir, item.ID, "app", DecisionExecContext{
+		Source:              DecisionSourceDaemonHTTP,
+		ExpectedProposalSHA: prop.SHA256,
+		ExpectedRevision:    1,
 	}, now)
 	if err != nil || res.NewStatus != outbox.StatusActedHandled {
 		t.Fatalf("expected daemon HTTP approve_proposal to succeed, got %+v (%v)", res, err)

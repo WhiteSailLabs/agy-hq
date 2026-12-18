@@ -114,10 +114,30 @@ func TestWebUIServerAndApprovalFlow(t *testing.T) {
 		t.Fatalf("expected 403 Forbidden when Origin is non-loopback, got %d", recCrossOrigin.Code)
 	}
 
-	// 4. POST /api/approve with matching SHA-256 prefix & CSRF token via form should execute and clear the queue
+	// 4a. POST /api/approve rejects short 12-hex SHA-256 with 400 Bad Request and wrong 64-hex with 409 Conflict
+	shortForm := url.Values{"id": {prop.ID}, "sha256": {prop.SHA256[:12]}, "csrf_token": {csrfToken}}
+	reqShort := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4242/api/approve", strings.NewReader(shortForm.Encode()))
+	reqShort.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqShort.Header.Set("Accept", "application/json")
+	recShort := httptest.NewRecorder()
+	h.ServeHTTP(recShort, reqShort)
+	if recShort.Code != http.StatusBadRequest || !strings.Contains(recShort.Body.String(), `"error"`) {
+		t.Fatalf("expected 400 for short SHA-256, got (%d): %s", recShort.Code, recShort.Body.String())
+	}
+	wrongForm := url.Values{"id": {prop.ID}, "sha256": {strings.Repeat("0", 64)}, "csrf_token": {csrfToken}}
+	reqWrong := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4242/api/approve", strings.NewReader(wrongForm.Encode()))
+	reqWrong.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqWrong.Header.Set("Accept", "application/json")
+	recWrong := httptest.NewRecorder()
+	h.ServeHTTP(recWrong, reqWrong)
+	if recWrong.Code != http.StatusConflict || !strings.Contains(recWrong.Body.String(), `"error"`) {
+		t.Fatalf("expected 409 for mismatched 64-hex SHA-256, got (%d): %s", recWrong.Code, recWrong.Body.String())
+	}
+
+	// 4b. POST /api/approve with exact 64-hex SHA-256 & CSRF token via form should execute and clear the queue
 	form := url.Values{}
 	form.Set("id", prop.ID)
-	form.Set("sha256", prop.SHA256[:12])
+	form.Set("sha256", prop.SHA256)
 	form.Set("csrf_token", csrfToken)
 	reqApprove := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4242/api/approve", strings.NewReader(form.Encode()))
 	reqApprove.Header.Set("Content-Type", "application/x-www-form-urlencoded")

@@ -210,7 +210,6 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 			Source:              pulse.DecisionSourceDaemonHTTP,
 			ExpectedProposalSHA: strings.TrimSpace(req.RenderedProposalSHA256),
 			ExpectedRevision:    req.ItemRevision,
-			RequireExpectedSHA:  true,
 		}, now)
 		if err != nil {
 			if errors.Is(err, pulse.ErrDecisionConflict) {
@@ -548,12 +547,24 @@ func handleOutboxActWithConflict(w http.ResponseWriter, r *http.Request, vaultDi
 	if !decodePreparedJSONPost(w, r, csrfToken, &req) {
 		return
 	}
+	itemID := strings.TrimSpace(req.ID)
+	optID := strings.TrimSpace(req.Option)
+	if it, gErr := outbox.GetByID(vaultDir, itemID); gErr == nil {
+		if opt, found := outbox.FindDecisionOption(it, optID); found && opt.Kind == outbox.ActionApproveProposal {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"ok":      false,
+				"message": "Decision failed: use /api/approve",
+				"error":   "use /api/approve",
+			})
+			return
+		}
+	}
 	sha := strings.TrimSpace(req.RenderedProposalSHA256)
 	if sha == "" {
 		sha = strings.TrimSpace(req.SHA256)
 	}
 	now := time.Now()
-	res, err := pulse.ExecuteDecisionWithContext(vaultDir, strings.TrimSpace(req.ID), strings.TrimSpace(req.Option), pulse.DecisionExecContext{
+	res, err := pulse.ExecuteDecisionWithContext(vaultDir, itemID, optID, pulse.DecisionExecContext{
 		Source:              pulse.DecisionSourceDaemonHTTP,
 		ExpectedProposalSHA: sha,
 		ExpectedRevision:    req.ItemRevision,

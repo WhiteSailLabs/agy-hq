@@ -468,8 +468,9 @@ func VerifyAskAndMintCap(vaultDir, propID, shaPrefix, convID, transcriptPath str
 }
 
 // ApproveFromTrustedDaemon executes an approval verified by the local :4242 Web Console CSRF boundary.
-func ApproveFromTrustedDaemon(vaultDir, id, shaPrefix string) (string, error) {
-	return ApproveProposal(vaultDir, id, shaPrefix)
+// It enforces an exact 64-character lowercase hex SHA-256 digest via constant-time comparison.
+func ApproveFromTrustedDaemon(vaultDir, id, fullSHA string) (string, error) {
+	return approveProposalInternal(vaultDir, id, fullSHA, true)
 }
 
 func claimCapJSON(capPath, claimedPath string, dst interface{}) (bool, error) {

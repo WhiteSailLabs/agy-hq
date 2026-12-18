@@ -14,6 +14,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/living"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
+	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/timers"
 )
@@ -169,13 +170,47 @@ func syncMarkdownConsoleWithTrigger(vaultDir string, obsCacheMaxAge time.Duratio
 
 	if len(state.ProactiveV3.DecisionCards) > 0 {
 		fmt.Fprintf(&b, "## ⚡ Active Decision Cards (`%d`)\n", len(state.ProactiveV3.DecisionCards))
+		withheldExternal := 0
+		pendingSHAs := make(map[string]string, len(state.Pending))
+		pendingTrusted := make(map[string]bool, len(state.Pending))
+		for _, p := range state.Pending {
+			pendingSHAs[p.ID] = p.SHA256
+			pendingTrusted[p.ID] = !approvals.IsUntrustedProposal(vaultDir, p)
+		}
 		for _, dc := range state.ProactiveV3.DecisionCards {
+			if dc.Tainted {
+				withheldExternal++
+				continue
+			}
 			var opts []string
+			var approveHints []string
 			for _, d := range dc.Decisions {
+				if d.Kind == outbox.ActionApproveProposal {
+					pid := strings.TrimSpace(d.ProposalID)
+					if pid != "" && pendingTrusted[pid] {
+						sha := pendingSHAs[pid]
+						if len(sha) > 12 {
+							sha = sha[:12]
+						}
+						approveHints = append(approveHints, fmt.Sprintf("`hq approve %s --sha256=%s`", pid, sha))
+					} else if pid != "" {
+						approveHints = append(approveHints, "review & sign in Live HQ Console")
+					}
+					continue
+				}
 				opts = append(opts, fmt.Sprintf("`%s`: %s", d.ID, d.Label))
 			}
-			fmt.Fprintf(&b, "- **`%s`** (`%s`): **%s** — %s\n  - Options: %s *(run `./bin/hq outbox act %s --option=<id>`)*\n",
-				dc.ID, dc.SourceSkill, dc.Title, store.TruncateRunes(dc.Summary, 160), strings.Join(opts, " · "), dc.ID)
+			fmt.Fprintf(&b, "- **`%s`** (`%s`): **%s** — %s\n",
+				dc.ID, dc.SourceSkill, dc.Title, store.TruncateRunes(dc.Summary, 160))
+			if len(opts) > 0 {
+				fmt.Fprintf(&b, "  - Options: %s *(run `./bin/hq outbox act %s --option=<id>`)*\n", strings.Join(opts, " · "), dc.ID)
+			}
+			if len(approveHints) > 0 {
+				fmt.Fprintf(&b, "  - Approve: %s\n", strings.Join(approveHints, " · "))
+			}
+		}
+		if withheldExternal > 0 {
+			fmt.Fprintf(&b, "- %d external item(s) — open HQ Console\n", withheldExternal)
 		}
 		b.WriteString("\n---\n\n")
 	}

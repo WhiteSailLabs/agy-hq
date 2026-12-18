@@ -542,7 +542,7 @@
       {{end}}
       <pre class="code-block">{{displayCmd .}}</pre>
       <div class="actions">
-        <button type="button" class="btn btn-approve" data-hq-action="approve" data-id="{{.ID}}" data-sha="{{shortSHA .SHA256}}">
+        <button type="button" class="btn btn-approve" data-hq-action="approve" data-id="{{.ID}}" data-sha="{{.SHA256}}">
           ✓ Approve ({{shortSHA .SHA256}})
         </button>
         <button type="button" class="btn btn-reject" data-hq-action="reject" data-id="{{.ID}}">
@@ -2147,7 +2147,7 @@ document.addEventListener('click', function(ev) {
   }
   if (act === 'approve') {
     const sha = btn.getAttribute('data-sha') || '';
-    hqInlineConfirm(btn, 'Execute approved action for proposal ' + id + ' (sha256: ' + sha + ')?', 'Approve & Execute', () => {
+    hqInlineConfirm(btn, 'Execute approved action for proposal ' + id + ' (sha256: ' + sha.slice(0, 12) + ')?', 'Approve & Execute', () => {
       hqPost('/api/approve', { id: id, sha256: sha }, 'Approved ' + id);
     });
   } else if (act === 'reject') {
@@ -2800,7 +2800,7 @@ function renderAllFromState(state) {
           piiHtml + previewHtml +
           '<pre class="code-block">' + escapeHTML(dispCmd) + '</pre>' +
           '<div class="actions">' +
-          '<button type="button" class="btn btn-approve" data-hq-action="approve" data-id="' + escapeHTML(p.id) + '" data-sha="' + escapeHTML(shortSha) + '">✓ Approve (' + escapeHTML(shortSha) + ')</button>' +
+          '<button type="button" class="btn btn-approve" data-hq-action="approve" data-id="' + escapeHTML(p.id) + '" data-sha="' + escapeHTML(p.sha256 || '') + '">✓ Approve (' + escapeHTML(shortSha) + ')</button>' +
           '<button type="button" class="btn btn-reject" data-hq-action="reject" data-id="' + escapeHTML(p.id) + '">✕ Reject</button>' +
           '</div></div>';
       }

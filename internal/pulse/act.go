@@ -1,6 +1,7 @@
 package pulse
 
 import (
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"strings"
@@ -35,18 +36,23 @@ const (
 // ErrDecisionConflict indicates a stale itemRevision or mismatched proposal SHA-256 (mapped to HTTP 409 Conflict).
 var ErrDecisionConflict = errors.New("decision conflict")
 
-// DecisionExecContext carries caller provenance and optional digest/revision binding for ExecuteDecisionWithContext.
+// DecisionExecContext carries caller provenance and digest/revision binding for ExecuteDecisionWithContext.
 type DecisionExecContext struct {
 	Source              DecisionSource
 	ExpectedProposalSHA string
 	ExpectedRevision    int
-	RequireExpectedSHA  bool
 }
 
 func decisionSHAMatches(fullSHA, want string) bool {
 	f := strings.ToLower(strings.TrimSpace(fullSHA))
 	w := strings.ToLower(strings.TrimSpace(want))
 	return len(w) >= 12 && len(w) <= len(f) && strings.HasPrefix(f, w)
+}
+
+func decisionExactSHAMatches(fullSHA, want string) bool {
+	f := strings.ToLower(strings.TrimSpace(fullSHA))
+	w := strings.ToLower(strings.TrimSpace(want))
+	return len(f) == 64 && len(w) == 64 && subtle.ConstantTimeCompare([]byte(f), []byte(w)) == 1
 }
 
 // ExecuteDecision executes a validated DecisionOption on an OutboxItem in 0 LLM tokens
@@ -93,6 +99,13 @@ func ExecuteDecisionWithContext(vaultDir, itemID, optID string, ctx DecisionExec
 		if ctx.Source != DecisionSourceDaemonHTTP {
 			return res, fmt.Errorf("approve_proposal is not permitted via CLI `hq outbox act`; run `hq approve %s --sha256=<prefix>` or approve in HQ Console", opt.ProposalID)
 		}
+		if ctx.ExpectedRevision < 1 {
+			return res, fmt.Errorf("%w: proposal %q requires itemRevision >= 1", ErrDecisionConflict, opt.ProposalID)
+		}
+		wantSHA := strings.TrimSpace(ctx.ExpectedProposalSHA)
+		if wantSHA == "" {
+			return res, fmt.Errorf("%w: proposal %q requires renderedProposalSHA256", ErrDecisionConflict, opt.ProposalID)
+		}
 		var pendingSHA string
 		if pending, pErr := approvals.List(vaultDir); pErr == nil {
 			for _, p := range pending {
@@ -105,14 +118,11 @@ func ExecuteDecisionWithContext(vaultDir, itemID, optID string, ctx DecisionExec
 		if pendingSHA == "" {
 			return res, fmt.Errorf("proposal %q not pending or missing sha256", opt.ProposalID)
 		}
-		if ctx.RequireExpectedSHA && strings.TrimSpace(ctx.ExpectedProposalSHA) == "" {
-			return res, fmt.Errorf("%w: proposal %q requires renderedProposalSHA256", ErrDecisionConflict, opt.ProposalID)
-		}
 		if optSHA := strings.TrimSpace(opt.ProposalSHA); optSHA != "" && !decisionSHAMatches(pendingSHA, optSHA) {
 			return res, fmt.Errorf("%w: proposal %q sha256 mismatch against decision option", ErrDecisionConflict, opt.ProposalID)
 		}
-		if wantSHA := strings.TrimSpace(ctx.ExpectedProposalSHA); wantSHA != "" && !decisionSHAMatches(pendingSHA, wantSHA) {
-			return res, fmt.Errorf("%w: proposal %q sha256 mismatch against expected digest", ErrDecisionConflict, opt.ProposalID)
+		if !decisionExactSHAMatches(pendingSHA, wantSHA) {
+			return res, fmt.Errorf("%w: proposal %q requires exact 64-hex renderedProposalSHA256 match", ErrDecisionConflict, opt.ProposalID)
 		}
 		outStr, aErr := approvals.ApproveFromTrustedDaemon(vaultDir, opt.ProposalID, pendingSHA)
 		if aErr != nil {

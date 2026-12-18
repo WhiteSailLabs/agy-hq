@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1008,6 +1009,10 @@ func sanitizeEvidence(raw []EvidenceRef) []EvidenceRef {
 		}
 		u := strings.TrimSpace(ev.URL)
 		if !strings.HasPrefix(u, "https://") || len(u) > 512 || strings.ContainsAny(u, " \t\r\n<>\"'") {
+			continue
+		}
+		parsed, pErr := url.Parse(u)
+		if pErr != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
 			continue
 		}
 		lbl := SanitizeAntiCue(ev.Label, 100)

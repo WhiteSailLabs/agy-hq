@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -31,12 +32,19 @@ const DefaultRejectReason = "Rejected by user"
 var defaultApprovalExecTimeout = 120 * time.Second
 
 var (
-	reValidProposalID  = regexp.MustCompile(`^prop-[a-z0-9][a-z0-9\-]{3,63}$`)
-	reValidSHAPrefix   = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
-	reOutboundSSN      = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
-	reOutboundFinAcct  = regexp.MustCompile(`(?i)\b(?:acct|account|routing|iban)\s*[:#]?\s*[0-9]{6,}\b`)
-	reOutboundCardNum  = regexp.MustCompile(`\b(?:\d[ -]?){13,16}\b`)
-	reOutboundStreetAd = regexp.MustCompile(`\b\d{2,5}\s+[A-Z][a-zA-Z0-9.\s]{2,28}\s+(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Court|Ct|Way)\b`)
+	reValidProposalID = regexp.MustCompile(`^prop-[a-z0-9][a-z0-9\-]{3,63}$`)
+	reValidSHAPrefix  = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
+	reValidFullSHA    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// ErrInvalidApprovalRequest marks malformed proposal IDs or SHA-256 digests (HTTP 400).
+	ErrInvalidApprovalRequest = errors.New("invalid approval request")
+	// ErrApprovalConflict marks SHA mismatches, expired proposals, claim races, or precondition failures (HTTP 409).
+	ErrApprovalConflict = errors.New("approval conflict")
+	// ErrApprovalNotFound marks missing pending proposals (may already be approved or dismissed).
+	ErrApprovalNotFound = errors.New("approval not found")
+	reOutboundSSN       = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
+	reOutboundFinAcct   = regexp.MustCompile(`(?i)\b(?:acct|account|routing|iban)\s*[:#]?\s*[0-9]{6,}\b`)
+	reOutboundCardNum   = regexp.MustCompile(`\b(?:\d[ -]?){13,16}\b`)
+	reOutboundStreetAd  = regexp.MustCompile(`\b\d{2,5}\s+[A-Z][a-zA-Z0-9.\s]{2,28}\s+(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Court|Ct|Way)\b`)
 )
 
 // ValidateProposalID rejects path traversal, quotes, or malformed proposal identifiers.
@@ -668,19 +676,30 @@ func SanitizedApprovalEnv(vaultDir string) []string {
 // (using CommandArgv without sh -c when available and a scrubbed environment), logs to interventions.jsonl,
 // and enqueues a continuation event if ResumeOnDecide is enabled.
 func ApproveProposal(vaultDir, id, shaPrefix string) (string, error) {
+	return approveProposalInternal(vaultDir, id, shaPrefix, false)
+}
+
+func approveProposalInternal(vaultDir, id, shaInput string, requireExactFullSHA bool) (string, error) {
 	id = strings.TrimSpace(id)
 	if err := ValidateProposalID(id); err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %v", ErrInvalidApprovalRequest, err)
 	}
-	normPrefix := strings.ToLower(strings.TrimSpace(shaPrefix))
-	if !reValidSHAPrefix.MatchString(normPrefix) {
-		return "", fmt.Errorf("sha256 prefix required (minimum 8 lowercase hex characters, got %q)", shaPrefix)
+	normPrefix := strings.ToLower(strings.TrimSpace(shaInput))
+	if requireExactFullSHA {
+		if !reValidFullSHA.MatchString(normPrefix) {
+			return "", fmt.Errorf("%w: exact 64-character lowercase hex sha256 required", ErrInvalidApprovalRequest)
+		}
+	} else if !reValidSHAPrefix.MatchString(normPrefix) {
+		return "", fmt.Errorf("%w: sha256 prefix required (minimum 8 lowercase hex characters, got %q)", ErrInvalidApprovalRequest, shaInput)
 	}
 
 	pendingDir := filepath.Join(vaultDir, "memory", "pending")
 	pendingPath := filepath.Join(pendingDir, id+".json")
 	data, err := os.ReadFile(pendingPath)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("%w: read proposal %s: %v", ErrApprovalNotFound, id, err)
+		}
 		return "", fmt.Errorf("read proposal %s: %w", id, err)
 	}
 	var prop Proposal
@@ -688,7 +707,7 @@ func ApproveProposal(vaultDir, id, shaPrefix string) (string, error) {
 		return "", err
 	}
 	if prop.ID != id {
-		return "", fmt.Errorf("proposal ID mismatch: file=%s json=%s", id, prop.ID)
+		return "", fmt.Errorf("%w: proposal ID mismatch: file=%s json=%s", ErrApprovalConflict, id, prop.ID)
 	}
 	now := time.Now()
 	if prop.IsExpired(now) {
@@ -701,24 +720,29 @@ func ApproveProposal(vaultDir, id, shaPrefix string) (string, error) {
 			Proposal:  prop,
 			Error:     "attempted approval after TTL expiration",
 		})
-		return "", fmt.Errorf("proposal %s expired at %s; re-stage with ./bin/hq propose", id, prop.ExpiresAt)
+		return "", fmt.Errorf("%w: proposal %s expired at %s; re-stage with ./bin/hq propose", ErrApprovalConflict, id, prop.ExpiresAt)
 	}
 	if prop.ActionType == "voice_call" {
 		if err := validateVoiceCallCommandArgv(prop.CommandArgv, strings.TrimSpace(prop.PayloadSHA256) != ""); err != nil {
-			return "", fmt.Errorf("proposal %s rejected: %w", id, err)
+			return "", fmt.Errorf("%w: proposal %s rejected: %v", ErrApprovalConflict, id, err)
 		}
 	}
 	if err := VerifyProposalHash(prop); err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %v", ErrApprovalConflict, err)
 	}
-	if !strings.HasPrefix(strings.ToLower(prop.SHA256), normPrefix) {
-		return "", fmt.Errorf("sha256 prefix mismatch: got %s, expected prefix of %s", normPrefix, prop.SHA256)
+	propSHALow := strings.ToLower(strings.TrimSpace(prop.SHA256))
+	if requireExactFullSHA {
+		if len(propSHALow) != 64 || subtle.ConstantTimeCompare([]byte(propSHALow), []byte(normPrefix)) != 1 {
+			return "", fmt.Errorf("%w: sha256 mismatch for proposal %s", ErrApprovalConflict, id)
+		}
+	} else if !strings.HasPrefix(propSHALow, normPrefix) {
+		return "", fmt.Errorf("%w: sha256 prefix mismatch: got %s, expected prefix of %s", ErrApprovalConflict, normPrefix, prop.SHA256)
 	}
 
 	// Atomically claim the pending file prior to execution to prevent concurrent double-approval races.
 	claimPath := filepath.Join(pendingDir, ".executing-"+id+".json")
 	if err := os.Rename(pendingPath, claimPath); err != nil {
-		return "", fmt.Errorf("claim proposal %s (already approved or removed): %w", id, err)
+		return "", fmt.Errorf("%w: claim proposal %s (already approved or removed): %v", ErrApprovalConflict, id, err)
 	}
 	defer func() {
 		_ = os.Remove(claimPath)
@@ -765,7 +789,7 @@ func ApproveProposal(vaultDir, id, shaPrefix string) (string, error) {
 				Proposal:  prop,
 				Error:     preErr.Error(),
 			})
-			return "", fmt.Errorf("proposal %s blocked by apply precondition: %w", id, preErr)
+			return "", fmt.Errorf("%w: proposal %s blocked by apply precondition: %v", ErrApprovalConflict, id, preErr)
 		}
 	}
 
