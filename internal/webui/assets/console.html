@@ -397,7 +397,10 @@
   .nm-menu-item:hover { background: var(--hq-card-hover); }
   .nm-drawer { border: 1px solid var(--hq-border); border-radius: 8px; background: var(--hq-card-alt); padding: 7px 11px; margin: 8px 0; font-size: 12px; }
   .nm-drawer-warn { border-color: rgba(245, 158, 11, 0.4); }
-  .nm-drawer > summary { cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--hq-text-secondary); font-weight: 500; }
+  .nm-drawer > summary { cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--hq-text-secondary); font-weight: 500; list-style: none; }
+  .nm-drawer > summary::-webkit-details-marker { display: none; }
+  .nm-drawer > summary > span:first-child::before { content: "▸"; display: inline-block; margin-right: 6px; color: var(--hq-muted); }
+  .nm-drawer[open] > summary > span:first-child::before { content: "▾"; }
   .nm-drawer-hint { font-size: 11px; }
   .nm-drawer-body { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
   .nm-summary-btn { min-height: 24px; padding: 2px 8px; font-size: 11px; }

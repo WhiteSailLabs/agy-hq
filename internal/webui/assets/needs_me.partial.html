@@ -278,8 +278,7 @@
     <span>Cleared today: {{$v.ClearedToday.ByYou}} by you · {{$v.ClearedToday.Auto}} auto</span>
     {{- end}}
     {{- if $hasHidden}}
-    <span class="nm-footer-hidden">Hidden:
-      {{- $sep := false -}}
+    <span class="nm-footer-hidden">Hidden: {{$sep := false -}}
       {{- if gt $c.Stale 0}}{{if $sep}} · {{end}}{{$c.Stale}} stale{{$sep = true}}{{end -}}
       {{- if gt $c.Muted 0}}{{if $sep}} · {{end}}{{$c.Muted}} muted{{$sep = true}}{{end -}}
       {{- if gt $c.Snoozed 0}}{{if $sep}} · {{end}}{{$c.Snoozed}} snoozed{{$sep = true}}{{end -}}
