@@ -66,7 +66,7 @@ func RunPreCommit(rootDir string) error {
 	return nil
 }
 
-// RunPrePush executes the full tracked-tree PII scan, harness contract gates (H1-H3),
+// RunPrePush executes the full tracked-tree PII scan, harness contract gates (H1-H5-H),
 // and (unless skipTests is true) `go vet ./...` and `go test ./...`.
 func RunPrePush(rootDir string, skipTests bool) error {
 	fmt.Println("==> [pre-push 1/3] Auditing tracked repository tree for PII & Vault boundary leaks...")

@@ -283,7 +283,7 @@ func TestGateH5_MinimalSyntheticRepoDoesNotCrash(t *testing.T) {
 	}
 
 	// Verify full CheckHarness on a minimal synthetic repo (without cmd/, internal/, sidecars/, docs/, or cuj_e2e_test.go)
-	// fails only on H1/H2/H3/H4-B as expected and never panics or fails H5-A..H5-F unexpectedly.
+	// fails only on H1/H2/H3/H4-B as expected and never panics or fails H5-A..H5-H unexpectedly.
 	minRoot := seedSyntheticGoRepo(t, "example.com/min")
 	writeTestFile(t, minRoot, ".agents/plugins/agy-hq/hooks.json", `{"hooks":{}}`, 0o644)
 	results, _ := CheckHarness(minRoot)

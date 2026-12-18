@@ -359,7 +359,7 @@ func HandlePreToolUse(r io.Reader, w io.Writer, vaultDir string) error {
 }
 
 // HandlePreToolUseWithSync executes HandlePreToolUse and reports whether Front Desk console/taskboard/quota
-// state was mutated during the hook (so `hq hook pre-tool` only refreshes CONSOLE.md on rare state mutations
+// state was mutated during the hook (so `hq hook pre-tool` only refreshes live console state on rare mutations
 // rather than every read/command/edit tool call).
 func HandlePreToolUseWithSync(r io.Reader, w io.Writer, vaultDir string) (bool, error) {
 	mutatedConsole := false

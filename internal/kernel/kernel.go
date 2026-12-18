@@ -473,7 +473,7 @@ func SortTasksForBoard(tasks []ActiveTask, now time.Time) []ActiveTask {
 	return out
 }
 
-// ConsoleTaskSelection holds the tiered task slice and summary counters for hq_console.md.
+// ConsoleTaskSelection holds the tiered task slice and summary counters for the live HQ Console Task Board.
 type ConsoleTaskSelection struct {
 	VisibleRows          []ActiveTask
 	ActiveCount          int
@@ -485,7 +485,7 @@ type ConsoleTaskSelection struct {
 	HiddenCompletedCount int
 }
 
-// SelectConsoleTasks applies the RFC-0009 per-tier visibility policy for local/CONSOLE.md and hq_console.md:
+// SelectConsoleTasks applies the RFC-0009 per-tier visibility policy for the live HQ Console Task Board:
 // - Tier 1 (Active / Stalled): Show 100% (never truncate genuinely active work!).
 // - Tier 2 (Idle 6h..48h): Show up to MaxConsoleIdleTasks (5) newest.
 // - Tier 3 (Completed / Cancelled): Show up to MaxConsoleCompletedTasks (3) newest.

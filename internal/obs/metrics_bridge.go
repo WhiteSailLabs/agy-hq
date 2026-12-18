@@ -13,7 +13,7 @@ import (
 )
 
 // RuntimeMetricsSummary is the compact 24h runtime observability & SLO digest embedded in
-// obs.DashboardSummary (powering `hq doctor`, `hq_console.md`, and Console Ops tab in 0 extra scans).
+// obs.DashboardSummary (powering `hq doctor` and the Console Ops tab in 0 extra scans).
 type RuntimeMetricsSummary struct {
 	Window       string                  `json:"window"`
 	TotalRecords int                     `json:"totalRecords"`

@@ -131,9 +131,6 @@ func TruncateMarkdownRunes(s string, maxRunes int) string {
 		return TruncateRunesWithSuffix(s, maxRunes, suffix)
 	}
 	cut := budget
-	if cut > len(runes) {
-		cut = len(runes)
-	}
 	// Avoid splitting in the middle of a non-whitespace token (e.g. a URL or shortlink) when a
 	// nearby boundary exists within the trailing 80 runes.
 	if cut < len(runes) && !isSpaceRune(runes[cut]) {

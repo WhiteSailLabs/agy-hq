@@ -106,8 +106,8 @@ func readDaemonBearerTokenFast(vaultDir string) string {
 	return tok
 }
 
-// RequestDaemonConsoleSync asks a live loopback `hq daemon` to refresh CONSOLE.md and
-// hq_console_live.html asynchronously (debounced single-flight). Returns true when accepted
+// RequestDaemonConsoleSync asks a live loopback `hq daemon` to refresh live Console state,
+// reconcile approvals/Front Desk, and update cached Radar counts asynchronously (debounced single-flight). Returns true when accepted
 // (~1ms), letting hooks and fast CLI commands return without blocking on full console renders.
 func RequestDaemonConsoleSync(vaultDir string) bool {
 	if store.InGoTest() || strings.TrimSpace(vaultDir) == "" {

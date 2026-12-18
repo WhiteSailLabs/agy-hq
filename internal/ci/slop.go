@@ -273,7 +273,7 @@ func (ws *slopWorkspace) loadPackage(pkgPath, relDir string) (*slopPkg, error) {
 	return sp, nil
 }
 
-// checkGateH5Slop runs all Gate H5 anti-slop subchecks (H5-A .. H5-F).
+// checkGateH5Slop runs all Gate H5 anti-slop subchecks (H5-A .. H5-H).
 func checkGateH5Slop(rootDir string) []HarnessCheckResult {
 	ws := newSlopWorkspace(rootDir)
 
@@ -325,9 +325,6 @@ func checkGateH5HTaintMarkAllowlist(ws *slopWorkspace) (bool, string) {
 				continue
 			}
 			rel = filepath.ToSlash(rel)
-			if strings.HasSuffix(rel, "_test.go") {
-				continue
-			}
 			ast.Inspect(f, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if !ok {

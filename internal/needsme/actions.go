@@ -558,7 +558,7 @@ func buildAskActions(it outbox.OutboxItem, liveDecs []outbox.DecisionOption, ext
 			Class:     "mutate",
 			Origin:    "builtin",
 			TargetKey: muteKey,
-			// StaticCLI intentionally omitted per §5.3 / §7.3 (no mute-creating CLI in static mode).
+			// StaticCLI intentionally omitted per §5.3 (no mute-creating CLI; field retained for CLI JSON compatibility).
 		})
 	}
 	actions = append(actions, CardAction{
@@ -573,7 +573,8 @@ func buildAskActions(it outbox.OutboxItem, liveDecs []outbox.DecisionOption, ext
 }
 
 func decisionToCardAction(itemID string, d outbox.DecisionOption, slot string) CardAction {
-	// R3-3: promote_goal and spawn_investigation (plus approve_proposal) are live-Console-only in StaticMode.
+	// R3-3: promote_goal and spawn_investigation (plus approve_proposal) are live-Console-only
+	// (StaticCLI retained for `hq outbox list --needs-me --json` compatibility after Call #4 retired StaticMode).
 	staticCLI := fmt.Sprintf("hq outbox act %s --option=%s", itemID, d.ID)
 	switch d.Kind {
 	case outbox.ActionApproveProposal, outbox.ActionPromoteGoal, outbox.ActionSpawnInvestigation:

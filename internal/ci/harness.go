@@ -78,7 +78,7 @@ func CheckHarness(rootDir string) ([]HarnessCheckResult, bool) {
 	h4bOK, h4bDetail := checkGateH4BMarkdownAndDocsIntegrity(rootDir)
 	add("H4-B", "Markdown Code Fences, Relative Links & Docs Index", h4bOK, h4bDetail)
 
-	// Gate H5: Code Quality & Anti-Slop Static Gate (H5-A .. H5-F)
+	// Gate H5: Code Quality & Anti-Slop Static Gate (H5-A .. H5-H)
 	for _, r := range checkGateH5Slop(rootDir) {
 		add(r.Gate, r.Name, r.Passed, r.Detail)
 	}
@@ -309,11 +309,12 @@ var (
 		"tasks": true, "outbox": true, "ideas": true, "goals": true,
 		"events": true, "timers": true, "progress": true, "exec-sandboxed": true,
 		"spaces": true, "skill": true, "skills": true, "obs": true, "rsi": true, "ci": true,
-		"watch": true, "offer": true, "brief": true, "dispatch": true,
+		"watch": true, "reader": true, "offer": true, "brief": true, "dispatch": true,
 		"extension": true, "connector": true, "triggers": true, "sidecar": true,
 		"connector-driver": true, "channel": true, "delegate": true,
 		"pulse": true, "space": true, "cancel": true, "approvals": true,
 		"models": true, "tz": true, "monitor": true, "call": true,
+		"radar": true, "rules": true, "completion": true,
 		// Prose words that can follow `hq` in descriptive sentences
 		"daemon_gatekeeper": true, "binary": true, "cli": true, "microkernel": true,
 	}

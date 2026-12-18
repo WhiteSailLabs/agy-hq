@@ -528,7 +528,7 @@ func WorkspaceInventory(vaultDir string, opts WorkspaceInventoryOptions) ([]Work
 
 // UnifiedSurfaceEntries returns a single display-safe slice combining external provider ledger entries
 // (read-only cache; never calls external providers) and managed git worktrees (InspectWorktrees), sorted
-// deterministically by provider and display name. Used by CONSOLE.md, the WebUI, Console Spaces, and Brief.
+// deterministically by provider and display name. Used by the live WebUI, Console Spaces, and Brief.
 func UnifiedSurfaceEntries(vaultDir string, now time.Time) []workspace.SurfaceEntry {
 	if now.IsZero() {
 		now = time.Now()

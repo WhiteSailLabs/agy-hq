@@ -47,7 +47,7 @@ type PollReport struct {
 	Escalated        int `json:"escalated"`
 }
 
-// DashboardSummary is the read-only telemetry projection for :4242 WebUI & CONSOLE.md.
+// DashboardSummary is the read-only telemetry projection for the :4242 WebUI.
 type DashboardSummary struct {
 	PolicyConfigured   bool         `json:"policyConfigured"`
 	PolicyCount        int          `json:"policyCount"`
@@ -625,7 +625,7 @@ func SyncDueSnapshots(ctx context.Context, vaultDir string, now time.Time, dryRu
 	return published, nil
 }
 
-// LoadDashboardSummary builds the read-only summary for :4242 WebUI & CONSOLE.md.
+// LoadDashboardSummary builds the read-only summary for the :4242 WebUI.
 func LoadDashboardSummary(vaultDir string) DashboardSummary {
 	sum := DashboardSummary{
 		GlobalMaxPerHour: DefaultGlobalMaxRepliesPerHour,

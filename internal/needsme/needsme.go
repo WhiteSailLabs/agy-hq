@@ -1,6 +1,6 @@
 // Package needsme is the neutral, read-only aggregator backing RFC-0039's unified
-// `Needs Me` surface across Console SSR, live JSON, StaticMode, CONSOLE.md,
-// SessionStart radar, and `hq outbox list --needs-me`.
+// `Needs Me` surface across Console SSR, live JSON, SessionStart radar,
+// and `hq outbox list --needs-me`.
 //
 // It performs zero disk writes, acquires zero nested locks, and must never be
 // imported by outbox, kernel, pulse, or proactive (enforced by CI Gate H5-G).

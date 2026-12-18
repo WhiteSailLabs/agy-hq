@@ -205,7 +205,7 @@ func formatCompactClock(rfc3339 string, loc *time.Location) string {
 }
 
 // FormatLine renders a compact 1-line dead-man's-switch summary suitable for
-// both `hq status` and `CONSOLE.md`.
+// both `hq status` and the live HQ Console.
 func (s MonitorHealthSummary) FormatLine(now time.Time) string {
 	if now.IsZero() {
 		now = time.Now()

@@ -366,7 +366,7 @@ func RecordDreamSilentViolation(vaultDir, convID string) error {
 }
 
 // FormatDreamRunHealth renders the single-line nightly consolidation health summary directly from
-// DreamRun (single source of truth shared by Morning Brief, hq status, and CONSOLE.md).
+// DreamRun (single source of truth shared by Morning Brief, hq status, and the live Console).
 func FormatDreamRunHealth(vaultDir string, now time.Time) string {
 	run, ok := LoadDreamRun(vaultDir)
 	if !ok || strings.TrimSpace(run.State) == "" {

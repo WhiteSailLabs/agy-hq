@@ -501,7 +501,9 @@ Commands:
   tz <status|set|clear>               Inspect or override active travel/location timezone (RFC-0031)
   monitor <list|status|add|check|pause|resume|remove>  Deterministic 0-token live-state monitors & corroboration (RFC-0031)
   outbox <add|list|act|resolve|dismiss|snooze|reopen|sweep|eval>  4-tier attention outbox, Needs Me verbs & eval
-  pulse [run|status|reconcile|mutes]  Deterministic 0-token proactive pulse loop, mutes & decision execution
+  pulse <precheck|status|mutes>       Deterministic 0-token proactive pulse loop, mutes & decision execution
+  radar <status|refresh|sync-calendar|presence>  Intraday top-of-mind radar & calendar presence cache
+  rules <show|add|remove|set-learned> Manage explicit & learned proactive attention rules
   cancel <id-or-scope>                Reverse or undo a recent proactive action (RFC-0027)
   approvals <list|expired|restage|dismiss>  Inspect and restage pending or expired approval proposals
   events <enqueue|list|inspect|retry|drop|dispatch|token>  Durable crash-safe Event Inbox & webhook token
@@ -516,14 +518,14 @@ Commands:
   reader <open|mint-token>            Open a dedicated quarantined reader or mint a host-only offline token
   offer stage --connector=...         Stage taint-safe outbound offers with participant_lock & /dev/fd/3
   brief <collect|commit|format-quarantined>  Lease-based Morning Brief packet assembly & commit
-  console [sync|open]                 Sync or open the live HQ Console (Web UI / Artifact Pane)
+  console [sync|open]                 Sync or open the live HQ Console (Web UI / Sidecar)
   sidecar console                     Run native Go stdio JSON-RPC console sidecar
   progress <save|show|list|archive>   Structured cross-run & pre-compaction task checkpoints
   exec-sandboxed [--net-isolated] -- <cmd>  Execute subprocess inside OS credential sandbox
   ideas <list|promote|snooze|dismiss> Triage non-interrupting proactive suggestions
   spaces <list|active|pin|hide|auto>  Manage schedule-aware Console Spaces
   space <create|list|show|build|refresh|sync-goal|note|export-artifact|export>  Persistent interactive Living Spaces (RFC-0027)
-  obs <tokens|top|inspect|anomalies|budget|reconcile>  Token, prefix cache, latency & context observability
+  obs <tokens|top|inspect|anomalies|budget|reconcile|metrics|latency>  Token, prefix cache, latency & context observability
   models [list|pin|unpin] [--json]    Inspect live Antigravity models, 7d cache hit rates & Vault tier pins
   memory <status|topics|add-fact|prune-fact|forget|entities|add-entity|lookup|profile|dream|dream-plan|dream-stage|compact|verify-transcript|commit>  4-layer living memory engine
   rsi <mine|record-correction|hypothesize|verify|probes|record-probe|propose|apply|stage-nightly|eval|ablate|export|migrate-overlays|status>  Two-Tier 4-Stage Agent Recursive Self-Improvement engine
@@ -535,7 +537,7 @@ Commands:
   hook <session-start|pre-tool|stop>  Antigravity hooks.json handlers
   propose --type=... --summary=... --cmd=...  Stage an outbound action for 1-tap approval
   approve <id> [--sha256=<prefix>]    Verify SHA-256 and deterministically execute proposal
-  reject <id> [--reason=...]          Reject a pending proposal
+  reject <id> [--reason=...] [--dismiss] [--tombstone]  Reject (or dismiss/tombstone) a pending proposal
   worktree <add|list|attach|remove|prune>  Manage isolated git worktrees & prune merged orphans in <vault>/worktrees/
   workspace <providers|list|create|adopt|status|handoff|unbind|remove|own|prune>  Manage pluggable provider workspaces (RFC-0025)
   gchat <init|accounts|login|logout|restore-session|spaces|search|read-quarantined|draft|propose|send-draft|precheck|triage-result>  Layer 1 Google Chat primitives & sidecar precheck

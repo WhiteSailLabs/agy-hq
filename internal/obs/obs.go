@@ -269,7 +269,7 @@ type TierBurnPoint struct {
 	SharePct       float64 `json:"sharePct"`
 }
 
-// TaskTokenBadge provides compact token telemetry for Task Board rows in Web UI and hq_console.md.
+// TaskTokenBadge provides compact token telemetry for Task Board rows in the live Web UI.
 type TaskTokenBadge struct {
 	ConversationID       string  `json:"conversationId"`
 	UncachedTokens       int64   `json:"uncachedTokens"`
@@ -1776,7 +1776,7 @@ func applyBudgetPcts(sum *DashboardSummary, budget BudgetConfig) {
 	}
 }
 
-// BuildDashboardSummary computes the live observability payload for Web UI `/api/state`, `/api/obs`, and `hq_console.md`.
+// BuildDashboardSummary computes the live observability payload for Web UI `/api/state` and `/api/obs`.
 func BuildDashboardSummary(vaultDir string, now time.Time) DashboardSummary {
 	if now.IsZero() {
 		now = time.Now()

@@ -2244,8 +2244,6 @@ async function openRoutePickerPopover(anchorBtn, id, itemRev) {
     if (!t.isReader) return true;
     return isTainted && threadAnchor !== '' && String(t.readerFor || '').toLowerCase() === threadAnchor.toLowerCase();
   });
-  const candMode = {};
-  cands.forEach(c => { candMode[c.taskSlug] = c.mode || 'popover_note'; });
   mountInlinePopover(anchorBtn, (pop) => {
     const list = document.createElement('div');
     list.className = 'nm-menu-list';
@@ -2282,8 +2280,7 @@ async function openRoutePickerPopover(anchorBtn, id, itemRev) {
       sh.textContent = 'All eligible tasks';
       list.appendChild(sh);
       rest.forEach(t => {
-        const defaultMode = candMode[t.taskSlug] || (isTainted ? 'popover_note' : 'popover_note');
-        list.appendChild(mkRow(t.taskSlug, t.label || t.taskSlug, (t.scope || 'general') + (t.idleOver14d ? ' · idle >14d' : ''), t.isReader ? 'reader' : '', defaultMode));
+        list.appendChild(mkRow(t.taskSlug, t.label || t.taskSlug, (t.scope || 'general') + (t.idleOver14d ? ' · idle >14d' : ''), t.isReader ? 'reader' : '', 'popover_note'));
       });
     }
     if (seen.size === 0 && rest.length === 0) {

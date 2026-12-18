@@ -9,14 +9,14 @@ import (
 )
 
 // This file holds the read-only helpers shared by the RFC-0025 surfaces (Phase C): PreToolUse hygiene (W1/W3),
-// Stop auto-binding, SessionStart, CONSOLE.md, and the :4242 WebUI. Every function here reads the ledger cache
+// Stop auto-binding, SessionStart, and the :4242 WebUI. Every function here reads the ledger cache
 // and the trust-verified pack manifests only; none of them calls a provider or spawns a subprocess.
 
 // reSurfaceFQID matches well-formed provider FQIDs ("core/git-worktree", "<pack>/<id>").
 var reSurfaceFQID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // SurfaceChange is a display-safe change reference, re-sanitized at render time. Titles and URLs may appear on
-// CONSOLE.md / hq_console.md and the WebUI only; SessionStart renders IDs, states, and counts (RFC-0025 §11.3).
+// the live WebUI only; SessionStart renders IDs, states, and counts (RFC-0025 §11.3).
 type SurfaceChange struct {
 	ID         string      `json:"id"`
 	State      ChangeState `json:"state"`

@@ -15,8 +15,8 @@ import (
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
-// ConsoleLivingSpaceSlug is the reserved Living Space slug for the self-contained
-// mobile/artifact HTML snapshot rendered from the unified console.html template.
+// ConsoleLivingSpaceSlug is the reserved slug for the retired static console snapshot
+// (skipped during user Living Space mirroring and cleaned up on sync per RFC-0039 Call #4).
 const ConsoleLivingSpaceSlug = "hq-console"
 
 // ConsoleActionCount returns the total number of items awaiting user action in Needs Me.
