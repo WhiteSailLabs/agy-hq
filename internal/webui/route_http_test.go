@@ -367,4 +367,53 @@ func TestRFC0040_RouteEndpointSecurityAndLifecycle(t *testing.T) {
 	if !strings.Contains(consoleHTML, "Only your note is sent (max 500 chars)") {
 		t.Fatalf("expected popover_note disclosure in console.html")
 	}
+
+	// 14. Phase C: unlink/relink and LATER-only file-rule / unfile-rule endpoints.
+	if rr := post("/api/needs-me/unlink", map[string]interface{}{"anchor": anchor, "taskSlug": "payments-fix"}); rr.Code != http.StatusOK {
+		t.Fatalf("unlink failed: %d %s", rr.Code, rr.Body.String())
+	}
+	tl3, _ := kernel.LoadTaskLinks(vaultDir)
+	if _, pinned := tl3.Pins[anchor]; pinned {
+		t.Fatalf("expected unlink to clear matching pin")
+	}
+	if _, sup := tl3.Suppress[anchor+"|payments-fix"]; !sup {
+		t.Fatalf("expected unlink to record suppression")
+	}
+	if rr := post("/api/needs-me/relink", map[string]interface{}{"anchor": anchor, "taskSlug": "payments-fix"}); rr.Code != http.StatusOK {
+		t.Fatalf("relink failed: %d %s", rr.Code, rr.Body.String())
+	}
+	tl4, _ := kernel.LoadTaskLinks(vaultDir)
+	if _, sup := tl4.Suppress[anchor+"|payments-fix"]; sup {
+		t.Fatalf("expected relink to remove suppression")
+	}
+
+	// DECIDE and Critical items must be rejected by file-rule.
+	fyiAnchor := taint.CanonicalThreadAnchor("gmail", "work", "thr-later-c")
+	_, _, _ = outbox.Add(vaultDir, outbox.OutboxItem{
+		ID: "it-later-c", Tier: outbox.TierBriefRollup, Tainted: true, EmitterClass: "tainted",
+		PrepCompleted: true, BodyMarkdown: "Body", BriefRelPath: "it-later-c.html", InShort: "Short",
+		Connector: "gmail", Account: "work", ThreadKey: "thr-later-c", Title: "Digest thread",
+	}, now)
+	_, _, _ = outbox.Add(vaultDir, outbox.OutboxItem{
+		ID: "it-decide-c", Tier: outbox.TierInterrupt, Tainted: true, EmitterClass: "tainted", PrepCompleted: true,
+		Connector: "gmail", Account: "work", ThreadKey: "thr-later-c", Title: "Urgent ask",
+	}, now)
+	if rr := post("/api/needs-me/file-rule", map[string]interface{}{
+		"id": "it-decide-c", "anchor": fyiAnchor, "taskSlug": "payments-fix", "ttlDays": 7,
+	}); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting file-rule on DECIDE item, got %d %s", rr.Code, rr.Body.String())
+	}
+	rrFR := post("/api/needs-me/file-rule", map[string]interface{}{
+		"id": "it-later-c", "anchor": fyiAnchor, "taskSlug": "payments-fix", "ttlDays": 14,
+	})
+	if rrFR.Code != http.StatusOK || !strings.Contains(rrFR.Body.String(), `"taskSlug":"payments-fix"`) {
+		t.Fatalf("expected 200 creating LATER file-rule, got %d %s", rrFR.Code, rrFR.Body.String())
+	}
+	if rr := post("/api/needs-me/unfile-rule", map[string]interface{}{"id": fyiAnchor}); rr.Code != http.StatusOK {
+		t.Fatalf("unfile-rule failed: %d %s", rr.Code, rr.Body.String())
+	}
+	tl5, _ := kernel.LoadTaskLinks(vaultDir)
+	if len(tl5.FiledRules) != 0 {
+		t.Fatalf("expected FiledRules empty after unfile-rule, got %+v", tl5.FiledRules)
+	}
 }

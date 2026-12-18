@@ -131,6 +131,7 @@ type Counts struct {
 	Dwell       int    `json:"dwell"`      // hidden D9 rows below dwell threshold
 	Ledger      int    `json:"ledger"`     // hidden ledger rows (Ops only)
 	Absorbed    int    `json:"absorbed"`   // hidden rows absorbed into rendered cards
+	Filed       int    `json:"filed"`      // hidden LATER rows folded into task Updates (N) (RFC-0040 Phase C)
 	Subtitle    string `json:"subtitle"`   // compact <=3-segment KPI subtitle
 	Tone        string `json:"tone"`       // danger | warn | ok
 	SummaryBar  string `json:"summaryBar"` // in-panel bar string
@@ -160,6 +161,7 @@ type ItemEntry struct {
 	ExtraEvidence  []outbox.EvidenceRef  `json:"extraEvidence,omitempty"`
 	RouteAction    *CardAction           `json:"routeAction,omitempty"`
 	MatchedSlug    string                `json:"matchedSlug,omitempty"`
+	FileAnchor     string                `json:"fileAnchor,omitempty"`
 }
 
 // SignCard represents one pending outbound proposal signing row in SIGN.
@@ -315,6 +317,9 @@ type View struct {
 	EligibleTasks     []EligibleTaskOption           `json:"eligibleTasks,omitempty"`
 	WouldRoute        []WouldRouteRow                `json:"wouldRoute,omitempty"`
 	UnmatchedChanges  []string                       `json:"unmatchedChanges,omitempty"`
+	FiledUpdates      map[string][]ItemEntry         `json:"filedUpdates,omitempty"`
+	SuppressedLinks   []kernel.TaskSuppress          `json:"suppressedLinks,omitempty"`
+	FiledRules        []kernel.FiledRule             `json:"filedRules,omitempty"`
 	SweepEligible     map[string]string              `json:"-"`
 	NonClosedCount    int                            `json:"nonClosedCount"`
 	RenderedItemCount int                            `json:"renderedItemCount"`

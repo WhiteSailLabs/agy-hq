@@ -1186,6 +1186,18 @@ func deriveViewRouting(
 					Mode:     "client_nav",
 				})
 			}
+		case "wait":
+			if card.Wait != nil {
+				if g, ok := idx.goalBySlug[strings.TrimSpace(card.Wait.GoalSlug)]; ok {
+					if sp := strings.TrimSpace(g.SpaceSlug); sp != "" {
+						card.Actions = insertOverflowBeforeCopyID(card.Actions, []CardAction{{
+							Verb: "open_space", Label: "Open space", Slot: "overflow",
+							Class: "nav", Origin: "derived", Mode: "client_nav",
+							TargetKey: "/living-spaces/" + sp,
+						}})
+					}
+				}
+			}
 		case "ask":
 			if card.Item == nil {
 				continue
@@ -1292,6 +1304,27 @@ func deriveViewRouting(
 					card.Actions = append(card.Actions, sec)
 				}
 			}
+			// Phase C: unlink_task ("Not this task") in overflow for matched non-reader anchors, and open_space via Goal.SpaceSlug.
+			if card.MatchedAnchor != "" && card.MatchedSlug != "" && card.MatchTier != "" && card.MatchTier != "reader" {
+				plan.Overflow = append(plan.Overflow, CardAction{
+					Verb: "unlink_task", Label: "Not this task", Slot: "overflow",
+					Class: "mutate", Origin: "derived",
+					TargetKey: card.MatchedAnchor, TargetSlug: card.MatchedSlug,
+				})
+			}
+			for _, gCand := range []string{strings.TrimSpace(it.Scope), strings.TrimPrefix(strings.TrimSpace(it.EntityKey), "goal:")} {
+				if gCand == "" {
+					continue
+				}
+				if g, ok := idx.goalBySlug[gCand]; ok && strings.TrimSpace(g.SpaceSlug) != "" {
+					plan.Overflow = append(plan.Overflow, CardAction{
+						Verb: "open_space", Label: "Open space", Slot: "overflow",
+						Class: "nav", Origin: "derived", Mode: "client_nav",
+						TargetKey: "/living-spaces/" + strings.TrimSpace(g.SpaceSlug),
+					})
+					break
+				}
+			}
 			card.Actions = insertOverflowBeforeCopyID(card.Actions, plan.Overflow)
 			if plan.WouldRoute != nil {
 				view.WouldRoute = append(view.WouldRoute, *plan.WouldRoute)
@@ -1312,17 +1345,64 @@ func deriveViewRouting(
 		}
 	}
 
-	// 3. LATER drawers (Briefings, Notices, Ideas): quiet `→ <slug>` at pinned/hard only (P7: never moves lane or N).
-	applyLater := func(entries []ItemEntry) {
+	// Active unexpired LATER filing rules indexed by anchor (Phase C; never hides SIGN/Critical/DECIDE).
+	activeFiledByAnchor := make(map[string]kernel.FiledRule)
+	for _, r := range tl.FiledRules {
+		if r.ExpiresAt != "" {
+			if exp, okExp := parseTS(r.ExpiresAt); okExp && !now.Before(exp) {
+				continue
+			}
+		}
+		if a := strings.TrimSpace(r.Anchor); a != "" && strings.TrimSpace(r.TaskSlug) != "" {
+			activeFiledByAnchor[a] = r
+			view.FiledRules = append(view.FiledRules, r)
+		}
+	}
+	sort.SliceStable(view.FiledRules, func(i, j int) bool {
+		return view.FiledRules[i].CreatedAt > view.FiledRules[j].CreatedAt
+	})
+	for _, s := range tl.Suppress {
+		view.SuppressedLinks = append(view.SuppressedLinks, s)
+	}
+	sort.SliceStable(view.SuppressedLinks, func(i, j int) bool {
+		if view.SuppressedLinks[i].At != view.SuppressedLinks[j].At {
+			return view.SuppressedLinks[i].At > view.SuppressedLinks[j].At
+		}
+		return view.SuppressedLinks[i].Anchor < view.SuppressedLinks[j].Anchor
+	})
+
+	// 3. LATER drawers (Briefings, Notices, Ideas): quiet `→ <slug>` at pinned/hard only (P7: never moves lane or N),
+	//    and Phase C TTL-bounded filing of non-critical LATER items into Hidden["filed"] + Work tab Updates (N).
+	filedIDs := make(map[string]bool)
+	applyLater := func(entries []ItemEntry) []ItemEntry {
+		kept := entries[:0]
 		for i := range entries {
-			e := &entries[i]
+			e := entries[i]
 			plan := idx.planItem(e.Item, "LATER", false, pendingSet, forwardedTo, tl)
 			for _, u := range plan.UnmatchedChanges {
 				unmatchedSet[u] = true
 			}
+			if !e.Item.Critical && !plan.HasPending && plan.ThreadAnchor != "" {
+				if rule, ok := activeFiledByAnchor[plan.ThreadAnchor]; ok {
+					if et := idx.bySlug[rule.TaskSlug]; et != nil && !et.isReader {
+						if view.FiledUpdates == nil {
+							view.FiledUpdates = make(map[string][]ItemEntry)
+						}
+						view.FiledUpdates[rule.TaskSlug] = append(view.FiledUpdates[rule.TaskSlug], e)
+						view.Hidden["filed"]++
+						view.RenderedItemCount--
+						filedIDs[e.Item.ID] = true
+						delete(view.MetaByID, e.Item.ID)
+						continue
+					}
+				}
+			}
 			if plan.LaterRoute != nil {
 				e.RouteAction = plan.LaterRoute
 				e.MatchedSlug = plan.MatchedSlug
+				if !e.Item.Critical && strings.HasPrefix(plan.ThreadAnchor, "thread:") {
+					e.FileAnchor = plan.ThreadAnchor
+				}
 				e.Rev = appendDerivedDigest(e.Rev, []CardAction{*plan.LaterRoute})
 				if plan.WouldRoute != nil {
 					view.WouldRoute = append(view.WouldRoute, *plan.WouldRoute)
@@ -1336,11 +1416,30 @@ func deriveViewRouting(
 				m.Candidates = plan.Candidates
 				view.MetaByID[e.Item.ID] = m
 			}
+			kept = append(kept, e)
 		}
+		return kept
 	}
-	applyLater(view.Briefings)
-	applyLater(view.Notices)
-	applyLater(view.Ideas)
+	view.Briefings = applyLater(view.Briefings)
+	view.Notices = applyLater(view.Notices)
+	view.Ideas = applyLater(view.Ideas)
+	if len(filedIDs) > 0 {
+		if len(view.IdeaItems) > 0 {
+			keptIdeas := view.IdeaItems[:0]
+			for _, ii := range view.IdeaItems {
+				if !filedIDs[ii.ID] {
+					keptIdeas = append(keptIdeas, ii)
+				}
+			}
+			view.IdeaItems = keptIdeas
+		}
+		view.Counts.Briefings = len(view.Briefings)
+		view.Counts.Notices = len(view.Notices)
+		view.Counts.Ideas = len(view.Ideas)
+		view.Counts.L = view.Counts.Briefings + view.Counts.Notices + view.Counts.Ideas
+		view.Counts.Filed = view.Hidden["filed"]
+		view.Counts = finalizeCounts(view.Counts, now)
+	}
 
 	if len(unmatchedSet) > 0 {
 		for u := range unmatchedSet {

@@ -612,6 +612,18 @@
         Slug: <code>{{.TaskSlug}}</code> · Model: {{.Model}} · Conv: <a href="conversation://{{.ConversationID}}">{{.ConversationID}}</a>{{if taskBadge $.Observability.TaskBadges .ConversationID}} · Tokens: <code>{{taskBadge $.Observability.TaskBadges .ConversationID}}</code>{{end}}
       </div>
       {{if .LastSummary}}<div class="muted hq-md task-summary" data-hq-md="block">{{.LastSummary}}</div>{{end}}
+      {{$fu := index $.NeedsMeView.FiledUpdates .TaskSlug}}{{if $fu}}
+      <details class="nm-inline-details" style="margin-top:6px"><summary><span class="badge badge-info">Updates ({{len $fu}})</span> Filed LATER updates</summary>
+        <div class="updates-box">
+          {{- range $fu}}
+          <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;padding:3px 0">
+            <span><strong>{{.Item.Title}}</strong> <span class="muted">· {{.SourceTag}}</span></span>
+            <span><button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-open-thread" data-id="{{.Item.ID}}">Open</button> <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{.Item.ID}}">Done</button></span>
+          </div>
+          {{- end}}
+        </div>
+      </details>
+      {{end}}
       <div class="actions">
         {{if eq .Status "active"}}
         <button type="button" class="btn btn-approve btn-sm" data-hq-action="complete-task" data-slug="{{.TaskSlug}}">Complete</button>
@@ -1243,6 +1255,40 @@
       {{end}}
       {{if .NeedsMeView.UnmatchedChanges}}
       <div class="muted" style="font-size:11px;margin-top:6px">Unmatched connector changes: {{range $i, $c := .NeedsMeView.UnmatchedChanges}}{{if $i}}, {{end}}<code>{{$c}}</code>{{end}}</div>
+      {{end}}
+    </div>
+  </div>
+
+  <div id="ops-links-rules-section">
+    <h2><span>Suppressed Links &amp; Filed Rules (<span id="ops-links-rules-count">{{len .NeedsMeView.SuppressedLinks}}</span> / <span id="ops-filed-rules-count">{{len .NeedsMeView.FiledRules}}</span>)</span><span class="muted h2-sub">memory/task_links.json · RFC-0040</span></h2>
+    <div id="ops-links-rules-body">
+      {{if or .NeedsMeView.SuppressedLinks .NeedsMeView.FiledRules}}
+      {{if .NeedsMeView.SuppressedLinks}}
+      <div class="tok-table-wrap" style="margin-bottom:8px"><table class="tok-table"><thead><tr><th>Suppressed Anchor</th><th>Task</th><th>Since</th><th></th></tr></thead><tbody>
+        {{range .NeedsMeView.SuppressedLinks}}
+        <tr>
+          <td><code>{{.Anchor}}</code></td>
+          <td><code>{{.TaskSlug}}</code></td>
+          <td><code>{{.At}}</code></td>
+          <td><button type="button" class="btn btn-secondary btn-sm" data-hq-action="relink-task" data-anchor="{{.Anchor}}" data-slug="{{.TaskSlug}}">Relink</button></td>
+        </tr>
+        {{end}}
+      </tbody></table></div>
+      {{end}}
+      {{if .NeedsMeView.FiledRules}}
+      <div class="tok-table-wrap"><table class="tok-table"><thead><tr><th>Filed LATER Thread</th><th>Task</th><th>Expires</th><th></th></tr></thead><tbody>
+        {{range .NeedsMeView.FiledRules}}
+        <tr>
+          <td><strong>{{if .Label}}{{.Label}}{{else}}{{.Anchor}}{{end}}</strong><div class="muted" style="font-size:10.5px"><code>{{.Anchor}}</code></div></td>
+          <td><code>{{.TaskSlug}}</code></td>
+          <td><code>{{.ExpiresAt}}</code></td>
+          <td><button type="button" class="btn btn-secondary btn-sm" data-hq-action="unfile-rule" data-id="{{.ID}}">Remove</button></td>
+        </tr>
+        {{end}}
+      </tbody></table></div>
+      {{end}}
+      {{else}}
+      <div class="card muted">No suppressed links or active LATER filing rules.</div>
       {{end}}
     </div>
   </div>
@@ -2643,6 +2689,32 @@ function renderOpsNeedsMe(nm) {
     }
     wrBody.innerHTML = html;
   }
+  const sup = Array.isArray(nm.suppressedLinks) ? nm.suppressedLinks : [];
+  const fr = Array.isArray(nm.filedRules) ? nm.filedRules : [];
+  setText('ops-links-rules-count', String(sup.length));
+  setText('ops-filed-rules-count', String(fr.length));
+  const lrBody = document.getElementById('ops-links-rules-body');
+  if (lrBody) {
+    if (sup.length === 0 && fr.length === 0) {
+      lrBody.innerHTML = '<div class="card muted">No suppressed links or active LATER filing rules.</div>';
+    } else {
+      let lhtml = '';
+      if (sup.length > 0) {
+        lhtml += '<div class="tok-table-wrap" style="margin-bottom:8px"><table class="tok-table"><thead><tr><th>Suppressed Anchor</th><th>Task</th><th>Since</th><th></th></tr></thead><tbody>' +
+          sup.map(s => '<tr><td><code>' + escapeHTML(s.anchor) + '</code></td><td><code>' + escapeHTML(s.taskSlug) + '</code></td><td><code>' + escapeHTML(s.at || '') + '</code></td>' +
+            '<td><button type="button" class="btn btn-secondary btn-sm" data-hq-action="relink-task" data-anchor="' + escapeHTML(s.anchor) + '" data-slug="' + escapeHTML(s.taskSlug) + '">Relink</button></td></tr>').join('') +
+          '</tbody></table></div>';
+      }
+      if (fr.length > 0) {
+        lhtml += '<div class="tok-table-wrap"><table class="tok-table"><thead><tr><th>Filed LATER Thread</th><th>Task</th><th>Expires</th><th></th></tr></thead><tbody>' +
+          fr.map(r => '<tr><td><strong>' + escapeHTML(r.label || r.anchor) + '</strong><div class="muted" style="font-size:10.5px"><code>' + escapeHTML(r.anchor) + '</code></div></td>' +
+            '<td><code>' + escapeHTML(r.taskSlug) + '</code></td><td><code>' + escapeHTML(r.expiresAt || '') + '</code></td>' +
+            '<td><button type="button" class="btn btn-secondary btn-sm" data-hq-action="unfile-rule" data-id="' + escapeHTML(r.id) + '">Remove</button></td></tr>').join('') +
+          '</tbody></table></div>';
+      }
+      lrBody.innerHTML = lhtml;
+    }
+  }
 }
 
 document.addEventListener('click', function(ev) {
@@ -2935,6 +3007,51 @@ document.addEventListener('click', function(ev) {
     const rev = Number(btn.getAttribute('data-rev')) || 1;
     const hostAnchor = btn.closest('[data-card-id], .card') || btn;
     openRoutePickerPopover(hostAnchor, id, rev);
+  } else if (act === 'unlink-task') {
+    const anchor = btn.getAttribute('data-anchor') || '';
+    const slug = btn.getAttribute('data-slug') || '';
+    if (!anchor || !slug) return;
+    closeInlinePopover();
+    hqPost('/api/needs-me/unlink', { anchor: anchor, taskSlug: slug }, 'Unlinked from ' + slug).then(r => {
+      if (r && r.data && r.data.ok) {
+        showUndoToast('Unlinked from ' + slug, () => hqPost('/api/needs-me/relink', { anchor: anchor, taskSlug: slug }, 'Relinked ' + slug), { durationMs: 8000, label: 'Undo' });
+      }
+    });
+  } else if (act === 'relink-task') {
+    const anchor = btn.getAttribute('data-anchor') || '';
+    const slug = btn.getAttribute('data-slug') || '';
+    if (anchor && slug) hqPost('/api/needs-me/relink', { anchor: anchor, taskSlug: slug }, 'Relinked ' + slug);
+  } else if (act === 'file-rule' && id) {
+    const anchor = btn.getAttribute('data-anchor') || '';
+    const slug = btn.getAttribute('data-slug') || '';
+    if (!anchor || !slug) return;
+    const hostAnchor = btn.closest('[data-card-id], .card') || btn;
+    mountInlinePopover(hostAnchor, (pop) => {
+      pop.innerHTML = '<div><strong>File future LATER updates under <code>' + escapeHTML(slug) + '</code></strong></div>' +
+        '<div class="muted" style="font-size:11px;margin-top:4px">Only non-critical LATER items on this thread are folded into the task\'s Updates drawer.</div>' +
+        '<div class="pop-actions" style="justify-content:flex-start">' +
+        '<button type="button" class="btn btn-approve btn-sm" data-ttl="7">7 days</button>' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-ttl="14">14 days</button>' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-ttl="30">30 days</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-pop-cancel="1">Cancel</button>' +
+        '</div>';
+      pop.querySelector('[data-pop-cancel]').addEventListener('click', closeInlinePopover);
+      pop.querySelectorAll('[data-ttl]').forEach(tb => {
+        tb.addEventListener('click', () => {
+          const days = Number(tb.getAttribute('data-ttl')) || 7;
+          closeInlinePopover();
+          hqPost('/api/needs-me/file-rule', { id: id, anchor: anchor, taskSlug: slug, ttlDays: days }, 'Saved filing rule');
+        });
+      });
+    });
+  } else if (act === 'unfile-rule' && id) {
+    hqPost('/api/needs-me/unfile-rule', { id: id }, 'Removed filing rule');
+  } else if (act === 'open-space') {
+    const url = btn.getAttribute('data-url') || '';
+    if (url.startsWith('/living-spaces/')) {
+      closeInlinePopover();
+      window.location.assign(url);
+    }
   } else if (act === 'prepared-open-thread' && id) {
     openPreparedOpenThread(btn, id);
   } else if (act === 'restage-proposal' && id) {
@@ -3522,11 +3639,19 @@ function renderAllFromState(state) {
         const tokBadgeHtml = (tb && tb.grossTokens > 0 && tb.compactLabel)
           ? (' · Tokens: <code>' + escapeHTML(tb.compactLabel) + '</code>')
           : '';
+        const filedByTask = (nm && nm.filedUpdates && Array.isArray(nm.filedUpdates[t.taskSlug])) ? nm.filedUpdates[t.taskSlug] : [];
+        const filedHtml = filedByTask.length > 0
+          ? ('<details class="nm-inline-details" style="margin-top:6px"><summary><span class="badge badge-info">Updates (' + filedByTask.length + ')</span> Filed LATER updates</summary><div class="updates-box">' +
+              filedByTask.map(fu => '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;padding:3px 0"><span><strong>' + escapeHTML((fu.item && fu.item.title) || '') + '</strong> <span class="muted">· ' + escapeHTML(fu.sourceTag || '') + '</span></span>' +
+                '<span><button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-open-thread" data-id="' + escapeHTML((fu.item && fu.item.id) || '') + '">Open</button> <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="' + escapeHTML((fu.item && fu.item.id) || '') + '">Done</button></span></div>').join('') +
+              '</div></details>')
+          : '';
         html += '<div class="card" id="task-' + escapeHTML(t.taskSlug) + '">' +
           '<div class="meta-row"><strong>' + escapeHTML(t.title) + '</strong>' +
           '<span class="badge ' + badgeClass + '">' + escapeHTML(t.status) + '</span></div>' +
           '<div class="muted" style="margin:4px 0">Slug: <code>' + escapeHTML(t.taskSlug) + '</code> · Model: ' + escapeHTML(t.model) + ' · Conv: <a href="conversation://' + escapeHTML(t.conversationId) + '">' + escapeHTML(t.conversationId) + '</a>' + tokBadgeHtml + '</div>' +
           (t.lastSummary ? '<div class="muted hq-md task-summary">' + renderRichHTML(t.lastSummary, { block: true, tainted: false }) + '</div>' : '') +
+          filedHtml +
           '<div class="actions">' +
           (t.status === 'active' ? '<button type="button" class="btn btn-approve btn-sm" data-hq-action="complete-task" data-slug="' + escapeHTML(t.taskSlug) + '">Complete</button>' : '') +
           (t.status !== 'archived' ? '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="archive-task" data-slug="' + escapeHTML(t.taskSlug) + '">Archive</button>' : '') +

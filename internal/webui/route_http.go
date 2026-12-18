@@ -15,6 +15,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/taint"
+	"github.com/zjshen14/agy-hq/internal/watcher"
 	"github.com/zjshen14/agy-hq/internal/workspace"
 )
 
@@ -357,5 +358,151 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 			"mode":           dec.Mode,
 			"message":        msg,
 		})
+	})
+
+	// POST /api/needs-me/unlink: suppress an (anchor, taskSlug) suggestion and clear matching pin (Phase C).
+	mux.HandleFunc("/api/needs-me/unlink", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Anchor   string `json:"anchor"`
+			TaskSlug string `json:"taskSlug"`
+		}
+		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		anchor := strings.TrimSpace(req.Anchor)
+		slug := strings.TrimSpace(req.TaskSlug)
+		now := time.Now().UTC()
+		if err := kernel.AddSuppress(vaultDir, anchor, slug, now); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		finishPreparedMutation(vaultDir, now)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "anchor": anchor, "taskSlug": slug, "message": "Unlinked from " + slug})
+	})
+
+	// POST /api/needs-me/relink: remove a suppression entry for (anchor, taskSlug) (Phase C).
+	mux.HandleFunc("/api/needs-me/relink", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Anchor   string `json:"anchor"`
+			TaskSlug string `json:"taskSlug"`
+		}
+		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		anchor := strings.TrimSpace(req.Anchor)
+		slug := strings.TrimSpace(req.TaskSlug)
+		now := time.Now().UTC()
+		if err := kernel.RemoveSuppress(vaultDir, anchor, slug, now); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		finishPreparedMutation(vaultDir, now)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "anchor": anchor, "taskSlug": slug, "message": "Relinked " + slug})
+	})
+
+	// POST /api/needs-me/file-rule: add a TTL-bounded LATER-only filing rule (never SIGN/Critical/DECIDE; Phase C).
+	mux.HandleFunc("/api/needs-me/file-rule", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID       string `json:"id"`
+			Anchor   string `json:"anchor"`
+			TaskSlug string `json:"taskSlug"`
+			TTLDays  int    `json:"ttlDays"`
+			Label    string `json:"label,omitempty"`
+		}
+		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		id := strings.TrimSpace(req.ID)
+		anchor := strings.TrimSpace(req.Anchor)
+		slug := strings.TrimSpace(req.TaskSlug)
+		if id == "" || !strings.HasPrefix(anchor, "thread:") || slug == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "id, thread:* anchor, and taskSlug are required"})
+			return
+		}
+		item, err := outbox.GetByID(vaultDir, id)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		now := time.Now().UTC()
+		if item.Critical {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "Critical items cannot be auto-filed"})
+			return
+		}
+		pendSet, fwd := loadPendingSetAndForwards(vaultDir, now)
+		if needsme.HasPendingProposalRef(item, pendSet, fwd) {
+			writeJSON(w, http.StatusConflict, map[string]interface{}{"ok": false, "error": "Items with pending approvals cannot be auto-filed"})
+			return
+		}
+		cls := outbox.Classify(item, outbox.ClassifyContext{Pending: pendSet, ForwardedTo: fwd}, now)
+		if cls.Disposition != outbox.DispFYI && cls.Disposition != outbox.DispNotice && cls.Disposition != outbox.DispIdea {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "Only LATER items (briefings, notices, ideas) can be filed under a task"})
+			return
+		}
+		resolvedAcct := watcher.ResolveDefaultAccount(vaultDir, item.Connector, item.Account)
+		expectedAnchor := taint.CanonicalThreadAnchor(item.Connector, resolvedAcct, item.ThreadKey)
+		if expectedAnchor == "" || expectedAnchor != anchor {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "Anchor does not match item thread"})
+			return
+		}
+		tasks, _ := kernel.ListTasks(vaultDir)
+		knownFD := kernel.GetKnownFrontDeskIDSet(vaultDir)
+		targetOK := false
+		for _, tk := range tasks {
+			if tk.TaskSlug == slug && strings.TrimSpace(tk.ReaderFor) == "" && needsme.IsTaskEligibleForRouting(vaultDir, tk, knownFD, now) {
+				if _, tainted := taint.Check(vaultDir, tk.ConversationID); !tainted {
+					targetOK = true
+				}
+				break
+			}
+		}
+		if !targetOK {
+			writeJSON(w, http.StatusConflict, map[string]interface{}{"ok": false, "error": "Target task is not an eligible untainted task"})
+			return
+		}
+		ttlDays := req.TTLDays
+		if ttlDays <= 0 {
+			ttlDays = 7
+		}
+		if ttlDays > 30 {
+			ttlDays = 30
+		}
+		label := strings.TrimSpace(req.Label)
+		if label == "" {
+			label = item.Title
+		}
+		rule, err := kernel.AddFiledRule(vaultDir, anchor, slug, label, time.Duration(ttlDays)*24*time.Hour, now)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		finishPreparedMutation(vaultDir, now)
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":      true,
+			"rule":    rule,
+			"message": fmt.Sprintf("Filing LATER updates on this thread under %s for %dd", slug, ttlDays),
+		})
+	})
+
+	// POST /api/needs-me/unfile-rule: remove a LATER filing rule by ID or anchor (Phase C).
+	mux.HandleFunc("/api/needs-me/unfile-rule", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		key := strings.TrimSpace(req.ID)
+		now := time.Now().UTC()
+		if err := kernel.RemoveFiledRule(vaultDir, key, now); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		finishPreparedMutation(vaultDir, now)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "id": key, "message": "Removed filing rule"})
 	})
 }

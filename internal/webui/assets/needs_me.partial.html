@@ -168,6 +168,7 @@
             </div>
             <div class="nm-actions-right">
               {{- if .RouteAction}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="route-to-task" data-id="{{.RouteAction.TargetKey}}" data-slug="{{.RouteAction.TargetSlug}}" data-mode="{{.RouteAction.Mode}}" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">{{.RouteAction.Label}}</button>{{end}}
+              {{- if and .FileAnchor .MatchedSlug (not .Item.Critical)}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="file-rule" data-id="{{.Item.ID}}" data-anchor="{{.FileAnchor}}" data-slug="{{.MatchedSlug}}">File ▾</button>{{end}}
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{.Item.ID}}">Done</button>
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-not-useful" data-id="{{.Item.ID}}">Not useful</button>
             </div>
@@ -193,6 +194,7 @@
             <div class="nm-actions-left"></div>
             <div class="nm-actions-right">
               {{- if .RouteAction}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="route-to-task" data-id="{{.RouteAction.TargetKey}}" data-slug="{{.RouteAction.TargetSlug}}" data-mode="{{.RouteAction.Mode}}" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">{{.RouteAction.Label}}</button>{{end}}
+              {{- if and .FileAnchor .MatchedSlug (not .Item.Critical)}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="file-rule" data-id="{{.Item.ID}}" data-anchor="{{.FileAnchor}}" data-slug="{{.MatchedSlug}}">File ▾</button>{{end}}
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{.Item.ID}}">Done</button>
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-not-useful" data-id="{{.Item.ID}}">Not useful</button>
             </div>
@@ -220,6 +222,7 @@
             </div>
             <div class="nm-actions-right">
               {{- if .RouteAction}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="route-to-task" data-id="{{.RouteAction.TargetKey}}" data-slug="{{.RouteAction.TargetSlug}}" data-mode="{{.RouteAction.Mode}}" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">{{.RouteAction.Label}}</button>{{end}}
+              {{- if and .FileAnchor .MatchedSlug (not .Item.Critical)}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="file-rule" data-id="{{.Item.ID}}" data-anchor="{{.FileAnchor}}" data-slug="{{.MatchedSlug}}">File ▾</button>{{end}}
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="idea-action" data-id="{{.Item.ID}}" data-idea-op="dismiss">Dismiss</button>
             </div>
           </div>
@@ -251,7 +254,7 @@
   </details>
   {{- end}}
 
-  {{- $hasHidden := or (gt $c.Stale 0) (or (gt $c.Muted 0) (or (gt $c.Snoozed 0) (or (gt $c.Settled 0) (gt $c.Dwell 0))))}}
+  {{- $hasHidden := or (gt $c.Stale 0) (or (gt $c.Muted 0) (or (gt $c.Snoozed 0) (or (gt $c.Settled 0) (or (gt $c.Dwell 0) (gt $c.Filed 0)))))}}
   {{- if or (gt $v.ClearedToday.Total 0) $hasHidden}}
   <footer class="nm-footer muted" id="nm-footer">
     {{- if gt $v.ClearedToday.Total 0}}
@@ -264,6 +267,7 @@
       {{- if gt $c.Snoozed 0}}{{if $sep}} · {{end}}{{$c.Snoozed}} snoozed{{$sep = true}}{{end -}}
       {{- if gt $c.Settled 0}}{{if $sep}} · {{end}}{{$c.Settled}} settled{{$sep = true}}{{end -}}
       {{- if gt $c.Dwell 0}}{{if $sep}} · {{end}}{{$c.Dwell}} warming{{$sep = true}}{{end -}}
+      {{- if gt $c.Filed 0}}{{if $sep}} · {{end}}{{$c.Filed}} filed{{$sep = true}}{{end -}}
     </span>
     {{- end}}
   </footer>
@@ -509,7 +513,9 @@
         {{- else if eq .Verb "route_pick"}}<button type="button" class="nm-menu-item" data-hq-action="route-pick" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
         {{- else if or (eq .Verb "open_thread") (eq .Verb "resume_review")}}<button type="button" class="nm-menu-item" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>
         {{- else if eq .Verb "open_source"}}<button type="button" class="nm-menu-item" data-hq-action="open-external" data-url="{{.TargetKey}}">↗ {{.Label}}</button>
+        {{- else if eq .Verb "open_space"}}<button type="button" class="nm-menu-item" data-hq-action="open-space" data-url="{{.TargetKey}}">↗ {{.Label}}</button>
         {{- else if eq .Verb "open_in_work"}}<button type="button" class="nm-menu-item" data-hq-action="open-in-work" data-target="{{.TargetKey}}">{{.Label}}</button>
+        {{- else if eq .Verb "unlink_task"}}<button type="button" class="nm-menu-item" data-hq-action="unlink-task" data-anchor="{{.TargetKey}}" data-slug="{{.TargetSlug}}">{{.Label}}</button>
         {{- else if eq .Verb "mute_pulse"}}<button type="button" class="nm-menu-item" data-hq-action="mute-menu" data-id="{{$card.ID}}">{{.Label}}</button>
         {{- else if eq .Verb "copy_id"}}<button type="button" class="nm-menu-item" data-hq-action="copy-id" data-copy="{{.TargetKey}}">{{.Label}}</button>
         {{- end}}

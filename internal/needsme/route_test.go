@@ -392,3 +392,114 @@ func TestPhaseB_TierMatrixDecayTiesAndLater(t *testing.T) {
 		t.Fatalf("expected LATER briefing quiet route action -> task-pinned, got %+v", v.Briefings)
 	}
 }
+
+func TestPhaseC_UnlinkFiledRulesPR5AndOpenSpace(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
+
+	_ = kernel.RegisterTask(vaultDir, kernel.ActiveTask{
+		TaskSlug:       "q4-cutover",
+		Title:          "[Task:ops] Q4 cutover",
+		Kind:           "task",
+		Scope:          "ops",
+		ConversationID: "conv-q4",
+		Status:         "active",
+		LastUpdatedAt:  now.Format(time.RFC3339),
+	})
+	goals := []kernel.Goal{{
+		Slug:      "q4-cutover",
+		Title:     "Q4 Cutover",
+		SpaceSlug: "q4-cutover-space",
+		Status:    "active",
+		WaitingOn: []kernel.WaitingOn{{
+			ID:            "w1",
+			Counterparty:  "Infra",
+			Summary:       "Quota bump",
+			Status:        "waiting",
+			FollowUpAfter: now.Add(-2 * time.Hour).Format(time.RFC3339),
+		}},
+	}}
+
+	anchor := taint.CanonicalThreadAnchor("gmail", "work", "thr-fyi-1")
+	askAnchor := taint.CanonicalThreadAnchor("gmail", "work", "thr-ask-1")
+	critAnchor := taint.CanonicalThreadAnchor("gmail", "work", "thr-crit-1")
+	tl := kernel.TaskLinks{
+		SchemaVersion: 1,
+		Pins: map[string]kernel.TaskPin{
+			anchor:    {TaskSlug: "q4-cutover", At: now.Format(time.RFC3339)},
+			askAnchor: {TaskSlug: "q4-cutover", At: now.Format(time.RFC3339)},
+		},
+		FiledRules: []kernel.FiledRule{
+			{ID: "fr-1", Anchor: anchor, TaskSlug: "q4-cutover", Label: "FYI thread", CreatedAt: now.Format(time.RFC3339), ExpiresAt: now.Add(7 * 24 * time.Hour).Format(time.RFC3339)},
+			{ID: "fr-2", Anchor: critAnchor, TaskSlug: "q4-cutover", Label: "Crit thread", CreatedAt: now.Format(time.RFC3339), ExpiresAt: now.Add(7 * 24 * time.Hour).Format(time.RFC3339)},
+			{ID: "fr-3", Anchor: askAnchor, TaskSlug: "q4-cutover", Label: "Ask thread", CreatedAt: now.Format(time.RFC3339), ExpiresAt: now.Add(7 * 24 * time.Hour).Format(time.RFC3339)},
+		},
+	}
+
+	// Non-critical LATER briefing -> filed into Work Updates (N) + Hidden["filed"]++.
+	_, _, _ = outbox.Add(vaultDir, outbox.OutboxItem{
+		ID: "fyi-filed", Tier: outbox.TierBriefRollup, Tainted: true, EmitterClass: "tainted",
+		PrepCompleted: true, BodyMarkdown: "Details", BriefRelPath: "fyi-filed.html", InShort: "Short",
+		Connector: "gmail", Account: "work", ThreadKey: "thr-fyi-1", Title: "Weekly status",
+	}, now)
+	// Critical LATER briefing -> must NEVER be filed away.
+	_, _, _ = outbox.Add(vaultDir, outbox.OutboxItem{
+		ID: "fyi-crit", Tier: outbox.TierBriefRollup, Tainted: false, Critical: true, EmitterClass: "daemon",
+		PrepCompleted: true, BodyMarkdown: "Details", BriefRelPath: "fyi-crit.html", InShort: "Short",
+		Connector: "gmail", Account: "work", ThreadKey: "thr-crit-1", Title: "Critical status",
+	}, now)
+	// DECIDE card pinned to a thread with a FiledRule -> must NEVER be filed away, AND carries unlink_task in overflow + open_space via entityKey.
+	_, _, _ = outbox.Add(vaultDir, outbox.OutboxItem{
+		ID: "ask-pinned", Tier: outbox.TierInterrupt, Tainted: true, EmitterClass: "tainted", PrepCompleted: true,
+		Connector: "gmail", Account: "work", ThreadKey: "thr-ask-1", Title: "Action needed",
+		EntityKey: "goal:q4-cutover",
+	}, now)
+
+	v, err := LoadView(vaultDir, now, ViewOptions{
+		DeriveActions: true,
+		TaskLinks:     &tl,
+		Snapshot:      &Snapshot{Goals: goals, GoalsLoaded: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// PR-5 conservation invariant must hold with Hidden["filed"].
+	hiddenSum := 0
+	for _, n := range v.Hidden {
+		hiddenSum += n
+	}
+	if v.NonClosedCount != v.RenderedItemCount+hiddenSum {
+		t.Fatalf("PR-5 violation with filed rule: nonClosed=%d rendered=%d hidden=%v", v.NonClosedCount, v.RenderedItemCount, v.Hidden)
+	}
+	if v.Hidden["filed"] != 1 || v.Counts.Filed != 1 {
+		t.Fatalf("expected exactly 1 filed LATER item, got hidden=%v counts.Filed=%d", v.Hidden, v.Counts.Filed)
+	}
+	if len(v.FiledUpdates["q4-cutover"]) != 1 || v.FiledUpdates["q4-cutover"][0].Item.ID != "fyi-filed" {
+		t.Fatalf("expected fyi-filed under FiledUpdates[q4-cutover], got %+v", v.FiledUpdates)
+	}
+	// Critical LATER and DECIDE must remain visible.
+	foundAsk, foundUnlink, foundAskSpace, foundWaitSpace := false, false, false, false
+	for _, c := range v.Decide {
+		if c.ID == "ask-pinned" {
+			foundAsk = true
+			for _, a := range c.Actions {
+				if a.Slot == "overflow" && a.Verb == "unlink_task" && a.TargetSlug == "q4-cutover" && a.TargetKey == askAnchor {
+					foundUnlink = true
+				}
+				if a.Slot == "overflow" && a.Verb == "open_space" && a.TargetKey == "/living-spaces/q4-cutover-space" {
+					foundAskSpace = true
+				}
+			}
+		}
+		if c.Kind == "wait" {
+			for _, a := range c.Actions {
+				if a.Slot == "overflow" && a.Verb == "open_space" && a.TargetKey == "/living-spaces/q4-cutover-space" {
+					foundWaitSpace = true
+				}
+			}
+		}
+	}
+	if !foundAsk || !foundUnlink || !foundAskSpace || !foundWaitSpace {
+		t.Fatalf("Phase C checks failed: ask=%v unlink=%v askSpace=%v waitSpace=%v", foundAsk, foundUnlink, foundAskSpace, foundWaitSpace)
+	}
+}
