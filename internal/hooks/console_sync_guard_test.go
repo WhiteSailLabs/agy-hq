@@ -40,7 +40,7 @@ func TestPreToolDeniesColdUnhydratedConsoleSyncPlaceholder(t *testing.T) {
 	if !strings.Contains(out.String(), `"decision":"deny"`) && !strings.Contains(out.String(), `"decision": "deny"`) {
 		t.Fatalf("expected cold unhydrated {{HQ_SYNC}} to be denied rather than writing literal placeholder, got: %s", out.String())
 	}
-	if !strings.Contains(out.String(), "console sync guard") {
-		t.Fatalf("expected console sync guard denial reason, got: %s", out.String())
+	if !strings.Contains(out.String(), "console guard") {
+		t.Fatalf("expected console guard denial reason, got: %s", out.String())
 	}
 }

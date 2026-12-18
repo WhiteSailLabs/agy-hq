@@ -55,18 +55,8 @@ func TestPhase0ApprovalHardeningAndConsoleMDTaint(t *testing.T) {
 	if err := SyncMarkdownConsole(vaultDir); err != nil {
 		t.Fatalf("SyncMarkdownConsole: %v", err)
 	}
-	mdBytes, err := os.ReadFile(filepath.Join(vaultDir, "CONSOLE.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	md := string(mdBytes)
-	for _, secret := range []string{"SECRET_DECISION_TITLE", "SECRET_DECISION_SUMMARY"} {
-		if strings.Contains(md, secret) {
-			t.Fatalf("tainted decision card leaked %q into CONSOLE.md", secret)
-		}
-	}
-	if !strings.Contains(md, "1 external item(s) — open HQ Console") {
-		t.Fatalf("expected neutral withheld count in CONSOLE.md, got:\n%s", md)
+	if _, err := os.Stat(filepath.Join(vaultDir, "CONSOLE.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected retired CONSOLE.md absent (no tainted text on disk), err=%v", err)
 	}
 
 	h := NewHandler(vaultDir)

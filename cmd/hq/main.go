@@ -161,7 +161,7 @@ func main() {
 		fs := flag.NewFlagSet("console", flag.ExitOnError)
 		_ = fs.Parse(os.Args[2:])
 		dieIfErr("hq console sync failed", webui.SyncMarkdownConsole(vaultDir))
-		fmt.Println("Synced local/CONSOLE.md and active Front Desk hq_console.md + hq_console_live.html artifacts")
+		fmt.Printf("Refreshed live HQ Console state and Radar counts (%s)\n", hostpaths.ConsoleSidecarURL(vaultDir))
 
 	case "migrate":
 		fs := flag.NewFlagSet("migrate", flag.ExitOnError)

@@ -140,19 +140,14 @@ func TestConsoleRichTextAndLinkRoutingContracts(t *testing.T) {
 	}
 
 	rules := []ConsoleLinkRule{{Pattern: `PROJ-(\d+)\b`, URL: "https://issues.example.com/browse/PROJ-$1"}}
-	staticBytes, err := RenderStaticConsoleHTML(DashboardState{LinkRules: rules})
-	if err != nil {
-		t.Fatalf("RenderStaticConsoleHTML: %v", err)
+	var liveBuf strings.Builder
+	if err := pageTmpl.Execute(&liveBuf, DashboardState{LinkRules: rules}); err != nil {
+		t.Fatalf("render live console.html: %v", err)
 	}
-	staticHTML := string(staticBytes)
-	for _, want := range []string{"hydrateRichText(document)", `"linkRules"`, "https://issues.example.com/browse/PROJ-$1"} {
-		if !strings.Contains(staticHTML, want) {
-			t.Fatalf("static snapshot missing %q", want)
-		}
-	}
-	for _, banned := range []string{"/preload.js", "initHostThemeSync"} {
-		if strings.Contains(staticHTML, banned) {
-			t.Fatalf("static snapshot must omit %q", banned)
+	liveHTML := liveBuf.String()
+	for _, want := range []string{"hydrateRichText(document)", `"linkRules"`, "https://issues.example.com/browse/PROJ-$1", "/preload.js", "initHostThemeSync"} {
+		if !strings.Contains(liveHTML, want) {
+			t.Fatalf("live console render missing %q", want)
 		}
 	}
 }

@@ -235,7 +235,6 @@ func HandleSessionStart(r io.Reader, w io.Writer, vaultDir string) error {
 			}
 			kernel.ReconcileFrontDeskFromTranscript(vaultDir, payload.TranscriptPath)
 			fdState, hasFDState = kernel.GetFrontDesk(vaultDir)
-			fd := fdState
 			_, unarmedTriggers := kernel.GetUnarmedTriggers(vaultDir)
 			disarmTriggers := kernel.GetDisarmTriggers(vaultDir)
 
@@ -276,46 +275,16 @@ func HandleSessionStart(r io.Reader, w io.Writer, vaultDir string) error {
 				}
 			}
 
-			if !ok || !fd.ConsolePinned || !fd.LiveConsolePinned || len(unarmedTriggers) > 0 {
-				artDir := strings.TrimSpace(payload.ArtifactDirectoryPath)
-				if artDir == "" {
-					artDir = strings.TrimSpace(fd.ArtifactDir)
-				}
-				if artDir == "" {
-					artDir = vault.ResolveArtifactDir(payload.ConversationID)
-				}
-				artPath := filepath.Join(artDir, "hq_console.md")
-				liveArtPath := filepath.Join(artDir, "hq_console_live.html")
-
+			if !ok || len(unarmedTriggers) > 0 {
 				var initLines []string
 				initLines = append(initLines,
 					"## 🚀 New [HQ] Front Desk Initialization Required",
 					fmt.Sprintf("- Active Front Desk Conversation ID: `%s`.", payload.ConversationID),
 					"- **Step 1 (Zero Redundant Reads):** `USER.md`, `MEMORY.md`, active worktrees, tracked Task Conversations, and `local/triggers.yaml` schedules are already loaded in this session context. Do **NOT** run shell commands or `read_file` to re-fetch them.",
 				)
-				if !fd.ConsolePinned || !fd.LiveConsolePinned {
-					initLines = append(initLines, "- **Step 2 (Pin Live Console Artifacts — 0-Read `{{HQ_SYNC}}` Hydration):** Call `write_file` in parallel with `Content=\"{{HQ_SYNC}}\"` (`PreToolUse` hydrates exact ground-truth bytes in 0 LLM tokens — do **NOT** call `read_file` first):")
-					if !fd.ConsolePinned {
-						initLines = append(initLines, fmt.Sprintf(
-							"  - `write_file(Path=%q, Content=\"{{HQ_SYNC}}\", Overwrite=true, ArtifactMetadata={UserFacing: true, RequestFeedback: false, Summary: \"Live [HQ] Front Desk Console & Task Board\"})`",
-							artPath,
-						))
-					}
-					if !fd.LiveConsolePinned {
-						initLines = append(initLines, fmt.Sprintf(
-							"  - `write_file(Path=%q, Content=\"{{HQ_SYNC}}\", Overwrite=true, ArtifactMetadata={UserFacing: true, RequestFeedback: false, Summary: \"Live Interactive [HQ] Console (Mobile & Artifact Pane) — Needs Me, Work, Memory, Tokens, and Ops\"})`",
-							liveArtPath,
-						))
-					}
-				} else {
-					initLines = append(initLines, fmt.Sprintf(
-						"- **Step 2 (Pin Live Console Artifacts):** Already pinned at `%s` and `%s`.",
-						artPath, liveArtPath,
-					))
-				}
 				if len(unarmedTriggers) > 0 {
 					initLines = append(initLines, fmt.Sprintf(
-						"- **Step 3 (Arm Proactive Schedules from `local/triggers.yaml`):** %d declared schedule(s) are currently unarmed in this Front Desk session. Call the `schedule` tool for each unarmed trigger now:",
+						"- **Step 2 (Arm Proactive Schedules from `local/triggers.yaml`):** %d declared schedule(s) are currently unarmed in this Front Desk session. Call the `schedule` tool for each unarmed trigger now:",
 						len(unarmedTriggers),
 					))
 					for _, s := range unarmedTriggers {
@@ -325,9 +294,10 @@ func HandleSessionStart(r io.Reader, w io.Writer, vaultDir string) error {
 						))
 					}
 				}
+				sidecarURL := hostpaths.ConsoleSidecarURL(vaultDir)
 				initLines = append(initLines, fmt.Sprintf(
-					"- **Step 4 (Concise Welcome & Sidebar Pin):** Present a short status summary with clickable links to `[hq_console.md](file://%s)`, `[hq_console_live.html](file://%s)`, `[🎛️ Interactive Console](sidecar://agy-hq/agy-hq-console/)`, and all active `[Task:<scope>]` conversations, and recommend the user pin this `[HQ] Front Desk` conversation to their Antigravity sidebar so it stays anchored at the top.",
-					artPath, liveArtPath,
+					"- **Step 3 (Concise Welcome & Sidebar Pin):** Present a short status summary with clickable links to `[🎛️ Interactive Console](%s)` (or `http://127.0.0.1:4242`) and all active `[Task:<scope>]` conversations, and recommend the user pin this `[HQ] Front Desk` conversation to their Antigravity sidebar so it stays anchored at the top.",
+					sidecarURL,
 				))
 				zone2Sections = append(zone2Sections, strings.Join(initLines, "\n"))
 			}

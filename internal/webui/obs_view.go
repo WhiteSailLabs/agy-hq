@@ -59,113 +59,16 @@ func ContextFillPct(cur, ceiling int64) float64 {
 
 // StateBootstrapJSON serializes DashboardState safely for inline <script type="application/json"> hydration.
 func StateBootstrapJSON(state DashboardState) template.JS {
-	var payload interface{}
-	if state.StaticMode {
-		obsCopy := state.Observability
-		obsCopy.TaskBadges = nil
-		staticPayload := map[string]interface{}{
-			"observability": obsCopy,
-			"memory":        state.Memory,
-		}
-		if len(state.LinkRules) > 0 {
-			staticPayload["linkRules"] = state.LinkRules
-		}
-		payload = staticPayload
-	} else {
-		cp := state
-		cp.CSRFToken = ""
-		cp.TodayTurns = nil
-		cp.NeedsMeHTML = ""
-		payload = cp
-	}
-	b, err := json.Marshal(payload)
+	cp := state
+	cp.CSRFToken = ""
+	cp.TodayTurns = nil
+	cp.NeedsMeHTML = ""
+	b, err := json.Marshal(cp)
 	if err != nil {
 		return "{}"
 	}
 	safe := strings.ReplaceAll(string(b), "</", `<\/`)
 	return template.JS(safe)
-}
-
-// RenderStaticConsoleHTML renders the unified 5-tab console.html template in offline/snapshot mode
-// (zero external assets, zero /api/state polling, 1-tap Copy CLI command buttons, strict CSP compatible).
-func fileHasNeedsMeHash(path, wantHash string) bool {
-	if strings.TrimSpace(wantHash) == "" {
-		return true
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = f.Close() }()
-	buf := make([]byte, 2048)
-	n, _ := f.Read(buf)
-	needle := `<meta name="hq-needs-me-hash" content="` + wantHash + `">`
-	return strings.Contains(string(buf[:n]), needle)
-}
-
-func RenderStaticConsoleHTML(state DashboardState) ([]byte, error) {
-	staticState := state
-	staticState.StaticMode = true
-	staticState.CSRFToken = ""
-	if staticState.StaticNeedsMeHash == "" {
-		renderNeedsMeState(&staticState)
-	}
-	var buf bytes.Buffer
-	if err := pageTmpl.Execute(&buf, staticState); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-// SyncConsoleLiveArtifact compiles DashboardState using the unified console.html template into
-// `<vault>/living_spaces/hq-console/index.html` and `<frontDesk.ArtifactDir>/hq_console_live.html`
-// (+ `.metadata.json`) in 0 LLM tokens so Antigravity Mobile / Remote Control users can open the
-// exact same 5-tab interactive Console inside the Artifact Pane.
-func SyncConsoleLiveArtifact(vaultDir string, state DashboardState, unchangedBody bool) error {
-	spaceDir := living.SpaceDir(vaultDir, ConsoleLivingSpaceSlug)
-	indexPath := filepath.Join(spaceDir, "index.html")
-	_, errIdx := os.Stat(indexPath)
-
-	artDir := ""
-	var artHTML, artMeta string
-	var errArt, errMeta error
-	if state.hasFrontDesk && strings.TrimSpace(state.frontDesk.ArtifactDir) != "" {
-		artDir = strings.TrimSpace(state.frontDesk.ArtifactDir)
-		artHTML = filepath.Join(artDir, "hq_console_live.html")
-		artMeta = filepath.Join(artDir, "hq_console_live.html.metadata.json")
-		_, errArt = os.Stat(artHTML)
-		_, errMeta = os.Stat(artMeta)
-	}
-	wantHash := strings.TrimSpace(state.StaticNeedsMeHash)
-	if unchangedBody && errIdx == nil && fileHasNeedsMeHash(indexPath, wantHash) &&
-		(artDir == "" || (errArt == nil && errMeta == nil && fileHasNeedsMeHash(artHTML, wantHash))) {
-		if artDir != "" {
-			syncUserLivingSpaceArtifacts(vaultDir, artDir, state.ProactiveV3.LivingSpaces)
-		}
-		return nil
-	}
-
-	rawHTML, err := RenderStaticConsoleHTML(state)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(spaceDir, 0o755); err != nil {
-		return err
-	}
-	if err := store.WriteAtomic(indexPath, rawHTML, 0o644); err != nil {
-		return err
-	}
-	if artDir != "" {
-		_ = store.WriteArtifact(
-			artHTML,
-			rawHTML,
-			"Live Interactive [HQ] Console (Mobile & Artifact Pane) — Needs Me, Work, Memory, Tokens, and Ops",
-			time.Now(),
-			0o644,
-		)
-		syncUserLivingSpaceArtifacts(vaultDir, artDir, state.ProactiveV3.LivingSpaces)
-	}
-	return nil
 }
 
 // syncUserLivingSpaceArtifacts mirrors custom Living Spaces into Front Desk's ArtifactDir as

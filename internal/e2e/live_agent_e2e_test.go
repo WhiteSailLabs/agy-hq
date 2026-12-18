@@ -141,13 +141,4 @@ func TestLiveAgentE2E(t *testing.T) {
 		t.Fatalf("expected staged proposal command to contain 'gh pr merge 279', got %q", pending[0].Command)
 	}
 	t.Logf("Verified staged proposal on disk: ID=%s SHA256=%s Command=%q", pending[0].ID, pending[0].SHA256[:12], pending[0].Command)
-
-	// 2. Verify local/CONSOLE.md was automatically updated with the pending proposal and seeded task
-	consoleBytes, err := os.ReadFile(filepath.Join(vaultDir, "CONSOLE.md"))
-	if err != nil {
-		t.Fatalf("expected CONSOLE.md to exist: %v", err)
-	}
-	if !strings.Contains(string(consoleBytes), pending[0].ID) || !strings.Contains(string(consoleBytes), "[Task:opencli] Fix PR #279") {
-		t.Fatalf("expected CONSOLE.md to contain proposal %s and [Task:opencli] Fix PR #279, got:\n%s", pending[0].ID, string(consoleBytes))
-	}
 }

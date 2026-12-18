@@ -62,40 +62,38 @@ type ScheduleSummaryRow struct {
 
 // DashboardState aggregates live Vault, approval, worktree, provider workspace, task, schedule, journal, quota, observability, spaces, goals, ideas, and doctor state.
 type DashboardState struct {
-	VaultDir          string                         `json:"vaultDir"`
-	UpdatedAt         string                         `json:"updatedAt"`
-	BuildCommit       string                         `json:"buildCommit,omitempty"`
-	LinkRules         []ConsoleLinkRule              `json:"linkRules,omitempty"`
-	Quota             kernel.QuotaState              `json:"quota"`
-	Observability     obs.DashboardSummary           `json:"observability"`
-	Memory            MemoryDashboardSummary         `json:"memory,omitempty"`
-	Pending           []approvals.Proposal           `json:"pending"`
-	Schedules         []ScheduleSummaryRow           `json:"schedules,omitempty"`
-	ActiveSpaces      []ConsoleSpace                 `json:"activeSpaces,omitempty"`
-	Goals             []kernel.Goal                  `json:"goals,omitempty"`
-	OverdueWaits      []kernel.OverdueWaitingSummary `json:"overdueWaits,omitempty"`
-	Ideas             []outbox.OutboxItem            `json:"ideas,omitempty"`
-	Worktrees         []string                       `json:"worktrees"`
-	Workspaces        []workspace.SurfaceEntry       `json:"workspaces,omitempty"` // RFC-0025 provider ledger view (read-only)
-	Tasks             []kernel.ActiveTask            `json:"tasks"`
-	ChannelBridges    []channels.BridgeSummary       `json:"channelBridges,omitempty"`
-	Delegates         delegates.DashboardSummary     `json:"delegates,omitempty"`
-	TodayTurns        []hooks.JournalEntry           `json:"todayTurns"`
-	Health            []doctor.CheckResult           `json:"health"`
-	ProactiveV3       ProactiveV3State               `json:"proactiveV3,omitempty"`
-	NeedsMe           *NeedsMeClientPayload          `json:"needsMe,omitempty"`
-	NeedsMeHTML       string                         `json:"needsMeHTML,omitempty"`
-	NeedsMeHash       string                         `json:"needsMeHash,omitempty"`
-	StaticNeedsMeHash string                         `json:"-"`
-	NeedsMeView       needsme.View                   `json:"-"`
-	FlashResult       string                         `json:"flashResult,omitempty"`
-	CSRFToken         string                         `json:"-"`
-	StaticMode        bool                           `json:"-"`
-	TaskSelection     kernel.ConsoleTaskSelection    `json:"-"`
-	Layer1Count       int                            `json:"-"`
-	ColdTaskCount     int                            `json:"-"`
-	frontDesk         kernel.FrontDeskLease
-	hasFrontDesk      bool
+	VaultDir       string                         `json:"vaultDir"`
+	UpdatedAt      string                         `json:"updatedAt"`
+	BuildCommit    string                         `json:"buildCommit,omitempty"`
+	LinkRules      []ConsoleLinkRule              `json:"linkRules,omitempty"`
+	Quota          kernel.QuotaState              `json:"quota"`
+	Observability  obs.DashboardSummary           `json:"observability"`
+	Memory         MemoryDashboardSummary         `json:"memory,omitempty"`
+	Pending        []approvals.Proposal           `json:"pending"`
+	Schedules      []ScheduleSummaryRow           `json:"schedules,omitempty"`
+	ActiveSpaces   []ConsoleSpace                 `json:"activeSpaces,omitempty"`
+	Goals          []kernel.Goal                  `json:"goals,omitempty"`
+	OverdueWaits   []kernel.OverdueWaitingSummary `json:"overdueWaits,omitempty"`
+	Ideas          []outbox.OutboxItem            `json:"ideas,omitempty"`
+	Worktrees      []string                       `json:"worktrees"`
+	Workspaces     []workspace.SurfaceEntry       `json:"workspaces,omitempty"` // RFC-0025 provider ledger view (read-only)
+	Tasks          []kernel.ActiveTask            `json:"tasks"`
+	ChannelBridges []channels.BridgeSummary       `json:"channelBridges,omitempty"`
+	Delegates      delegates.DashboardSummary     `json:"delegates,omitempty"`
+	TodayTurns     []hooks.JournalEntry           `json:"todayTurns"`
+	Health         []doctor.CheckResult           `json:"health"`
+	ProactiveV3    ProactiveV3State               `json:"proactiveV3,omitempty"`
+	NeedsMe        *NeedsMeClientPayload          `json:"needsMe,omitempty"`
+	NeedsMeHTML    string                         `json:"needsMeHTML,omitempty"`
+	NeedsMeHash    string                         `json:"needsMeHash,omitempty"`
+	NeedsMeView    needsme.View                   `json:"-"`
+	FlashResult    string                         `json:"flashResult,omitempty"`
+	CSRFToken      string                         `json:"-"`
+	TaskSelection  kernel.ConsoleTaskSelection    `json:"-"`
+	Layer1Count    int                            `json:"-"`
+	ColdTaskCount  int                            `json:"-"`
+	frontDesk      kernel.FrontDeskLease
+	hasFrontDesk   bool
 }
 
 // IsLoopbackAddr returns true if listenAddr binds strictly to a loopback interface (127.0.0.1, ::1, or localhost).

@@ -176,37 +176,26 @@ func TestWebUIServerAndApprovalFlow(t *testing.T) {
 	}
 }
 
-func TestSyncMarkdownConsoleHeaderPill(t *testing.T) {
+func TestSyncMarkdownConsoleRemovesRetiredFiles(t *testing.T) {
 	vaultDir := t.TempDir()
 	artDir := filepath.Join(vaultDir, "test_artifact")
 	_ = os.MkdirAll(artDir, 0o755)
+	_ = os.WriteFile(filepath.Join(vaultDir, "CONSOLE.md"), []byte("legacy"), 0o644)
+	_ = os.WriteFile(filepath.Join(artDir, "hq_console.md"), []byte("legacy"), 0o644)
 
-	// Register Front Desk so it syncs to artDir
 	_ = kernel.SetFrontDesk(vaultDir, "conv-test", artDir)
 
 	if err := SyncMarkdownConsole(vaultDir); err != nil {
 		t.Fatalf("SyncMarkdownConsole failed: %v", err)
 	}
-
-	consolePath := filepath.Join(vaultDir, "CONSOLE.md")
-	content, err := os.ReadFile(consolePath)
-	if err != nil {
-		t.Fatalf("read CONSOLE.md: %v", err)
-	}
-
-	str := string(content)
-	expectedPill := "[🎛️ Open Interactive Console (Side Pane)](sidecar://agy-hq/agy-hq-console/)"
-	if !strings.Contains(str, expectedPill) {
-		t.Fatalf("expected CONSOLE.md to contain sidecar header pill %q, got:\n%s", expectedPill, str)
-	}
-
-	artConsolePath := filepath.Join(artDir, "hq_console.md")
-	artContent, err := os.ReadFile(artConsolePath)
-	if err != nil {
-		t.Fatalf("read hq_console.md: %v", err)
-	}
-	if !strings.Contains(string(artContent), expectedPill) {
-		t.Fatalf("expected hq_console.md to contain sidecar header pill %q", expectedPill)
+	for _, p := range []string{
+		filepath.Join(vaultDir, "CONSOLE.md"),
+		filepath.Join(artDir, "hq_console.md"),
+		filepath.Join(artDir, "hq_console_live.html"),
+	} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected retired console file %s removed, err=%v", p, err)
+		}
 	}
 }
 
@@ -282,20 +271,15 @@ func TestWebUIDraftPayloadAndMessagePreview(t *testing.T) {
 		t.Fatalf("expected draftPayload=%q, got %q", draftBody, state.Pending[0].Metadata["draftPayload"])
 	}
 
-	// 5. SyncMarkdownConsole should render summary and formatted blockquote in CONSOLE.md
+	// 5. SyncMarkdownConsole refreshes cache/counts without recreating retired CONSOLE.md.
 	if err := SyncMarkdownConsole(vaultDir); err != nil {
 		t.Fatalf("SyncMarkdownConsole: %v", err)
 	}
-	consoleData, err := os.ReadFile(filepath.Join(vaultDir, "CONSOLE.md"))
-	if err != nil {
-		t.Fatalf("read CONSOLE.md: %v", err)
+	if state.Pending[0].ID != prop.ID {
+		t.Fatalf("expected pending proposal ID %q, got %q", prop.ID, state.Pending[0].ID)
 	}
-	consoleStr := string(consoleData)
-	if !strings.Contains(consoleStr, prop.ID) || !strings.Contains(consoleStr, summary) {
-		t.Fatalf("expected CONSOLE.md to contain proposal ID and summary, got:\n%s", consoleStr)
-	}
-	if !strings.Contains(consoleStr, "**Message Preview:**") || !strings.Contains(consoleStr, draftBody) {
-		t.Fatalf("expected CONSOLE.md to contain '**Message Preview:**' and body, got:\n%s", consoleStr)
+	if _, err := os.Stat(filepath.Join(vaultDir, "CONSOLE.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected retired CONSOLE.md absent, err=%v", err)
 	}
 }
 
@@ -373,18 +357,12 @@ func TestSpacesScheduleIdeasAndPIIBadge(t *testing.T) {
 		t.Fatalf("POST /api/ideas/action failed (%d): %s", recDismiss.Code, recDismiss.Body.String())
 	}
 
-	// Verify SyncMarkdownConsole keeps Section 2 -> Section 3 contiguous (preserving CUJ-11 slice invariant)
+	// SyncMarkdownConsole succeeds without recreating retired CONSOLE.md.
 	if err := SyncMarkdownConsole(vaultDir); err != nil {
 		t.Fatalf("SyncMarkdownConsole: %v", err)
 	}
-	mdBytes, _ := os.ReadFile(filepath.Join(vaultDir, "CONSOLE.md"))
-	md := string(mdBytes)
-	idx2 := strings.Index(md, "## 📋 2. Task Board")
-	idx3 := strings.Index(md, "## 🧩 3. Active Workspaces")
-	idxSpaces := strings.Index(md, "## 🗂️ Active Console Spaces")
-	idx4 := strings.Index(md, "## 🕒 4. Recent Turn Activity")
-	if idx2 < 0 || idx3 <= idx2 || idxSpaces <= idx3 || idx4 <= idxSpaces {
-		t.Fatalf("expected Console section order 2 < 3 < Spaces < 4, got idx2=%d idx3=%d idxSpaces=%d idx4=%d\n%s", idx2, idx3, idxSpaces, idx4, md)
+	if _, err := os.Stat(filepath.Join(vaultDir, "CONSOLE.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected retired CONSOLE.md absent, err=%v", err)
 	}
 }
 
@@ -436,11 +414,6 @@ func TestScheduledAutomationsVisibilityAndTriggerControls(t *testing.T) {
 
 	if err := SyncMarkdownConsole(vaultDir); err != nil {
 		t.Fatalf("SyncMarkdownConsole: %v", err)
-	}
-	mdBytes, _ := os.ReadFile(filepath.Join(vaultDir, "CONSOLE.md"))
-	md := string(mdBytes)
-	if !strings.Contains(md, "## ⏰ Scheduled Automations (`2` Configured)") || !strings.Contains(md, "⏸️ **`gmail-inbox-watch`**") {
-		t.Fatalf("expected Scheduled Automations table with paused gmail-inbox-watch in CONSOLE.md, got:\n%s", md)
 	}
 }
 
@@ -498,29 +471,16 @@ func TestWebUIConcurrentStateSingleflightCacheInvalidationAndPollingJS(t *testin
 		t.Fatalf("expected immediate cache invalidation after approvals.Create, got pending=%+v", st.Pending)
 	}
 
-	// Calling SyncMarkdownConsole twice with unchanged state should skip redundant disk rewrites
+	// Calling SyncMarkdownConsole succeeds without creating retired CONSOLE.md.
 	if err := SyncMarkdownConsole(vaultDir); err != nil {
-		t.Fatalf("first SyncMarkdownConsole: %v", err)
+		t.Fatalf("SyncMarkdownConsole: %v", err)
 	}
-	consolePath := filepath.Join(vaultDir, "CONSOLE.md")
-	st1, err := os.Stat(consolePath)
-	if err != nil {
-		t.Fatalf("stat CONSOLE.md: %v", err)
-	}
-	time.Sleep(15 * time.Millisecond)
-	if err := SyncMarkdownConsole(vaultDir); err != nil {
-		t.Fatalf("second SyncMarkdownConsole: %v", err)
-	}
-	st2, err := os.Stat(consolePath)
-	if err != nil {
-		t.Fatalf("stat CONSOLE.md second: %v", err)
-	}
-	if st2.ModTime().UnixNano() != st1.ModTime().UnixNano() {
-		t.Fatalf("expected unchanged CONSOLE.md body to skip disk rewrite (mtime1=%d mtime2=%d)", st1.ModTime().UnixNano(), st2.ModTime().UnixNano())
+	if _, err := os.Stat(filepath.Join(vaultDir, "CONSOLE.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected retired CONSOLE.md absent, err=%v", err)
 	}
 }
 
-func TestSyncMarkdownConsoleForHookWritesConsoleAndArtifact(t *testing.T) {
+func TestSyncMarkdownConsoleForHookRefreshesCountsWithoutStaticFiles(t *testing.T) {
 	vaultDir := t.TempDir()
 	artDir := t.TempDir()
 	if err := kernel.SetFrontDesk(vaultDir, "fd-hook-sync-0001", artDir); err != nil {
@@ -531,9 +491,10 @@ func TestSyncMarkdownConsoleForHookWritesConsoleAndArtifact(t *testing.T) {
 		filepath.Join(vaultDir, "CONSOLE.md"),
 		filepath.Join(artDir, "hq_console.md"),
 		filepath.Join(artDir, "hq_console.md.metadata.json"),
+		filepath.Join(artDir, "hq_console_live.html"),
 	} {
-		if _, err := os.Stat(p); err != nil {
-			t.Fatalf("expected SyncMarkdownConsoleForHook to write %s: %v", p, err)
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected SyncMarkdownConsoleForHook not to create retired %s, err=%v", p, err)
 		}
 	}
 }
@@ -562,7 +523,7 @@ func TestSyncMarkdownConsolePostCheckpointWatermark(t *testing.T) {
 		}
 	}
 
-	// 1. Pre-compaction at 205k -> CRITICAL in CONSOLE.md and hq_console.md
+	// 1. Pre-compaction at 205k -> CRITICAL in live DashboardState
 	preLines := []string{
 		`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-11-22T09:50:00Z","content":"Status?"}`,
 		`{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","created_at":"2026-11-22T09:50:02Z","input_tokens":20000,"cache_read_tokens":185000,"output_tokens":300,"content":"All green."}`,
@@ -571,15 +532,12 @@ func TestSyncMarkdownConsolePostCheckpointWatermark(t *testing.T) {
 	if err := SyncMarkdownConsole(vaultDir); err != nil {
 		t.Fatalf("SyncMarkdownConsole pre-compact: %v", err)
 	}
-	raw1, err := os.ReadFile(filepath.Join(vaultDir, "CONSOLE.md"))
-	if err != nil {
-		t.Fatalf("read CONSOLE.md pre-compact: %v", err)
-	}
-	if !strings.Contains(string(raw1), "- **Front Desk Context Watermark:** `205k / 512k` (`CRITICAL`") {
-		t.Fatalf("expected CRITICAL 205k watermark pre-compact, got:\n%s", string(raw1))
+	st1 := loadState(vaultDir, "")
+	if st1.Observability.FrontDeskContextStatus != "CRITICAL" || st1.Observability.FrontDeskContextTokens != 205000 {
+		t.Fatalf("expected CRITICAL 205k watermark pre-compact, got status=%s tokens=%d", st1.Observability.FrontDeskContextStatus, st1.Observability.FrontDeskContextTokens)
 	}
 
-	// 2. Append CHECKPOINT -> CONSOLE.md and hq_console.md immediately show OK compacted state (not CRITICAL)
+	// 2. Append CHECKPOINT -> live DashboardState and doctor immediately show OK compacted state (not CRITICAL)
 	postLines := append(append([]string{}, preLines...),
 		`{"step_index":2,"type":"CHECKPOINT","source":"SYSTEM","created_at":"2026-11-22T09:55:00Z","input_tokens":10000,"cache_read_tokens":200000,"output_tokens":1600}`,
 	)
@@ -587,20 +545,13 @@ func TestSyncMarkdownConsolePostCheckpointWatermark(t *testing.T) {
 	if err := SyncMarkdownConsole(vaultDir); err != nil {
 		t.Fatalf("SyncMarkdownConsole post-compact: %v", err)
 	}
-	for _, p := range []string{filepath.Join(vaultDir, "CONSOLE.md"), filepath.Join(fdArtDir, "hq_console.md")} {
-		raw2, rErr := os.ReadFile(p)
-		if rErr != nil {
-			t.Fatalf("read %s post-compact: %v", p, rErr)
-		}
-		text2 := string(raw2)
-		if !strings.Contains(text2, "- **Front Desk Context Watermark:** `compacted (pending next turn) / 512k` (`OK` · Compactions: `1`") {
-			t.Fatalf("expected compacted OK watermark in %s, got:\n%s", p, text2)
-		}
-		if strings.Contains(text2, "Front Desk context 205k / 512k (CRITICAL)") {
-			t.Fatalf("expected doctor health row not to report stale CRITICAL in %s, got:\n%s", p, text2)
-		}
-		if !strings.Contains(text2, "Front Desk context compacted (pending next turn) / 512k (OK)") {
-			t.Fatalf("expected doctor health row to report compacted OK in %s, got:\n%s", p, text2)
+	st2 := loadState(vaultDir, "")
+	if st2.Observability.FrontDeskContextStatus != "OK" || !st2.Observability.FrontDeskCompactedPending || st2.Observability.FrontDeskCompactions != 1 {
+		t.Fatalf("expected compacted OK watermark post-compact, got status=%s pending=%v compactions=%d", st2.Observability.FrontDeskContextStatus, st2.Observability.FrontDeskCompactedPending, st2.Observability.FrontDeskCompactions)
+	}
+	for _, chk := range st2.Health {
+		if strings.Contains(chk.Detail, "205k / 512k (CRITICAL)") {
+			t.Fatalf("expected doctor health row not to report stale CRITICAL: %+v", chk)
 		}
 	}
 
@@ -613,12 +564,9 @@ func TestSyncMarkdownConsolePostCheckpointWatermark(t *testing.T) {
 	if err := SyncMarkdownConsole(vaultDir); err != nil {
 		t.Fatalf("SyncMarkdownConsole post-recovery: %v", err)
 	}
-	raw3, err := os.ReadFile(filepath.Join(vaultDir, "CONSOLE.md"))
-	if err != nil {
-		t.Fatalf("read CONSOLE.md post-recovery: %v", err)
-	}
-	if !strings.Contains(string(raw3), "- **Front Desk Context Watermark:** `42k / 512k` (`OK` · Compactions: `1`") {
-		t.Fatalf("expected 42k OK watermark after recovery, got:\n%s", string(raw3))
+	st3 := loadState(vaultDir, "")
+	if st3.Observability.FrontDeskContextStatus != "OK" || st3.Observability.FrontDeskContextTokens != 42000 || st3.Observability.FrontDeskCompactions != 1 {
+		t.Fatalf("expected 42k OK watermark after recovery, got status=%s tokens=%d compactions=%d", st3.Observability.FrontDeskContextStatus, st3.Observability.FrontDeskContextTokens, st3.Observability.FrontDeskCompactions)
 	}
 }
 
@@ -724,13 +672,9 @@ func TestWebUIStaleChatCronBadgeAndRemoveAction(t *testing.T) {
 		t.Fatalf("expected task-9999 fresh (not stale), got: %+v", gotFresh)
 	}
 
-	// Verify CONSOLE.md renders stale warning icon and label
+	// Verify SyncMarkdownConsole succeeds without recreating retired CONSOLE.md.
 	if err := SyncMarkdownConsole(vaultDir); err != nil {
 		t.Fatalf("SyncMarkdownConsole: %v", err)
-	}
-	mdBytes, _ := os.ReadFile(filepath.Join(vaultDir, "CONSOLE.md"))
-	if !strings.Contains(string(mdBytes), "⚠️ **`task-1320`**") || !strings.Contains(string(mdBytes), "⚠️ stale") {
-		t.Fatalf("expected stale warning in CONSOLE.md, got:\n%s", string(mdBytes))
 	}
 
 	// Verify POST /api/triggers/action remove deletes task-1320 cleanly and leaves task-9999 intact
@@ -817,26 +761,22 @@ func TestConsoleMDRendersArmedTimers(t *testing.T) {
 		t.Fatalf("SetSchedule: %v", err)
 	}
 
-	if err := SyncMarkdownConsole(vaultDir); err != nil {
-		t.Fatalf("SyncMarkdownConsole: %v", err)
+	h := NewHandler(vaultDir)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/api/timers", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/timers failed: %d", rec.Code)
 	}
-	raw, err := os.ReadFile(filepath.Join(vaultDir, "CONSOLE.md"))
-	if err != nil {
-		t.Fatalf("read CONSOLE.md: %v", err)
-	}
-	md := string(raw)
+	body := rec.Body.String()
 	for _, want := range []string{
-		"## ⏱️ Armed Durable Timers (`2` Active",
 		fu.ID,
-		"🎯 Front Desk",
 		"Follow up on staging deploy",
 		sc.ID,
 		"0 9 * * 1-5",
-		"`[Auto]`",
 		"Daily Release Watch",
 	} {
-		if !strings.Contains(md, want) {
-			t.Fatalf("expected CONSOLE.md to contain %q, got:\n%s", want, md)
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected /api/state to contain %q, got:\n%s", want, body)
 		}
 	}
 }

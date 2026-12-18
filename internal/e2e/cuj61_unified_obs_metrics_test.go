@@ -3,6 +3,8 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
+	"github.com/zjshen14/agy-hq/internal/webui"
 )
 
 // CUJ-61: Unified Observability Infrastructure (`internal/obs` + `internal/obs/metrics`),
@@ -111,12 +114,13 @@ func TestCUJ61_UnifiedObsMetricsLatencyAndSLOs(t *testing.T) {
 	if !strings.Contains(docOut, "Harness Telemetry & SLOs") {
 		t.Fatalf("expected Harness Telemetry & SLOs check in hq doctor, got:\n%s", docOut)
 	}
-	liveHTMLPath := filepath.Join(env.vaultDir, "living_spaces", "hq-console", "index.html")
-	liveHTMLBytes, err := os.ReadFile(liveHTMLPath)
-	if err != nil {
-		t.Fatalf("read static console HTML: %v", err)
+	h := webui.NewHandler(env.vaultDir)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / failed: %d", rec.Code)
 	}
-	liveHTML := string(liveHTMLBytes)
+	liveHTML := rec.Body.String()
 	if !strings.Contains(liveHTML, "System Telemetry &amp; Latency (24h)") || !strings.Contains(liveHTML, "Turn p50 (LLM/Tool)") {
 		t.Fatalf("expected System Telemetry & Latency card and Turn p50 column in console HTML")
 	}

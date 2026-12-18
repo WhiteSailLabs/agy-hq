@@ -149,6 +149,11 @@ func saveFrontDeskLease(vaultDir string, lease FrontDeskLease) error {
 	return store.WriteAtomic(frontDeskPath(vaultDir), append(data, '\n'), 0o644)
 }
 
+// RemoveConsoleArtifacts removes retired static console artifact files from artifactDir.
+func RemoveConsoleArtifacts(artifactDir string) {
+	removeConsoleArtifacts(artifactDir)
+}
+
 func removeConsoleArtifacts(artifactDir string) {
 	if artifactDir == "" {
 		return

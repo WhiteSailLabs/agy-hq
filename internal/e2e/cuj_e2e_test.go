@@ -141,14 +141,13 @@ func TestCUJ1_VaultBootstrapAndIdempotency(t *testing.T) {
 		t.Fatalf("hq init failed: %v (%s)", err, out)
 	}
 
-	// Verify required files and isolated git repo exist, including initial CONSOLE.md
+	// Verify required files and isolated git repo exist (CONSOLE.md is retired)
 	for _, rel := range []string{
 		"USER.md",
 		"MEMORY.md",
 		"config.yaml",
 		"triggers.yaml",
 		".gitignore",
-		"CONSOLE.md",
 		".git",
 		"inbox",
 		"notes/briefs",
@@ -203,9 +202,6 @@ func TestCUJ1_VaultBootstrapAndIdempotency(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cleanEnv.vaultDir, "USER.md")); err != nil {
 		t.Fatalf("expected SessionStart to auto-initialize local/USER.md on clean clone: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(cleanArtDir, "hq_console.md")); err != nil {
-		t.Fatalf("expected SessionStart to sync hq_console.md on clean clone: %v", err)
-	}
 
 	// 5. Verify in-session auto-claim on `hq init` when ANTIGRAVITY_CONVERSATION_ID is set
 	inSessionEnv := setupHQEnv(t)
@@ -227,12 +223,6 @@ func TestCUJ1_VaultBootstrapAndIdempotency(t *testing.T) {
 	}
 	if fd.ArtifactDir != expectedArtDir {
 		t.Fatalf("expected ArtifactDir %q, got %q", expectedArtDir, fd.ArtifactDir)
-	}
-	if _, err := os.Stat(filepath.Join(expectedArtDir, "hq_console.md")); err != nil {
-		t.Fatalf("expected hq_console.md to be written into in-session artifact dir: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(expectedArtDir, "hq_console.md.metadata.json")); err != nil {
-		t.Fatalf("expected hq_console.md.metadata.json to be written into in-session artifact dir: %v", err)
 	}
 
 	// 6. Verify `hq doctor` Front Desk Lease check
@@ -292,20 +282,14 @@ func TestCUJ2_FrontDeskLifecycleAndHandover(t *testing.T) {
 	_ = os.MkdirAll(artDirB, 0o755)
 	_ = os.MkdirAll(artDirC, 0o755)
 
-	// 1. Conv-A starts when Front Desk is vacant -> claims lease, gets Turn-1 Init instructions, and writes hq_console.md + .metadata.json
+	// 1. Conv-A starts when Front Desk is vacant -> claims lease and gets Turn-1 Init instructions (linking live Console)
 	startA := fmt.Sprintf(`{"conversationId":"conv-a-1111","artifactDirectoryPath":%q}`, artDirA)
 	outA, err := env.run(startA, "hook", "session-start")
 	if err != nil {
 		t.Fatalf("session-start Conv-A failed: %v (%s)", err, outA)
 	}
-	if !strings.Contains(outA, "New [HQ] Front Desk Initialization Required") || !strings.Contains(outA, "hq_console.md") {
+	if !strings.Contains(outA, "New [HQ] Front Desk Initialization Required") || !strings.Contains(outA, "Interactive Console") {
 		t.Fatalf("expected Turn-1 Front Desk Initialization instructions in Conv-A session-start, got:\n%s", outA)
-	}
-	if _, err := os.Stat(filepath.Join(artDirA, "hq_console.md")); err != nil {
-		t.Fatalf("expected hq_console.md in Conv-A artifact dir: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(artDirA, "hq_console.md.metadata.json")); err != nil {
-		t.Fatalf("expected hq_console.md.metadata.json in Conv-A artifact dir: %v", err)
 	}
 
 	// 2. Conv-A finishes a turn (`hq hook stop`) -> must NOT be added to tasks.json
@@ -364,9 +348,6 @@ func TestCUJ2_FrontDeskLifecycleAndHandover(t *testing.T) {
 	}
 	if !strings.Contains(outC, "New [HQ] Front Desk Initialization Required") || !strings.Contains(outC, "[Task:headquarter] Bootstrap & Architecture Design") {
 		t.Fatalf("expected Conv-C to claim Front Desk and inject Tracked Task Conversations, got:\n%s", outC)
-	}
-	if _, err := os.Stat(filepath.Join(artDirC, "hq_console.md")); err != nil {
-		t.Fatalf("expected hq_console.md in new Front Desk Conv-C artifact dir: %v", err)
 	}
 }
 
@@ -489,13 +470,9 @@ func TestCUJ3_TaskConversationLifecycle(t *testing.T) {
 		t.Fatalf("expected task status archived, got %s", tasks[0].Status)
 	}
 
-	// Check CONSOLE.md has clean note below table
-	consoleMD, err := os.ReadFile(filepath.Join(env.vaultDir, "CONSOLE.md"))
-	if err != nil {
-		t.Fatalf("read CONSOLE.md: %v", err)
-	}
-	if !strings.Contains(string(consoleMD), "*1 archived task(s) preserved in local/memory/tasks.json*") {
-		t.Fatalf("expected archived task note in CONSOLE.md, got:\n%s", string(consoleMD))
+	// Retired CONSOLE.md must not exist; archived task count is exposed by live /api/state.
+	if _, err := os.Stat(filepath.Join(env.vaultDir, "CONSOLE.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected retired CONSOLE.md absent, err=%v", err)
 	}
 
 	// 7. `hq reopen` restores worktree directory, sets status active
@@ -814,14 +791,12 @@ func TestCUJ8_TurnJournalingAndLiveConsoleSync(t *testing.T) {
 		t.Fatalf("unexpected journal content:\n%s", string(jBytes))
 	}
 
-	// 2. Verify Front Desk's hq_console.md was synced with single-line Task Board row and Recent Turn Activity
-	consoleBytes, err := os.ReadFile(filepath.Join(artDesk, "hq_console.md"))
-	if err != nil {
-		t.Fatalf("expected Front Desk hq_console.md: %v", err)
-	}
-	consoleStr := string(consoleBytes)
-	if !strings.Contains(consoleStr, "task-conv-8888") || !strings.Contains(consoleStr, "Updated README. ### Summary All tests passed!") {
-		t.Fatalf("expected single-line sanitized summary in Front Desk hq_console.md, got:\n%s", consoleStr)
+	// 2. Verify live WebUI /api/state exposes the task and its recent turn summary (static hq_console.md retired)
+	h := webui.NewHandler(env.vaultDir)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/api/state", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "task-conv-8888") || !strings.Contains(rec.Body.String(), "Updated README.") {
+		t.Fatalf("expected task-conv-8888 summary in live /api/state (code=%d)", rec.Code)
 	}
 }
 
@@ -936,8 +911,8 @@ func TestCUJ10_FrontDeskNonBlockingEnforcement(t *testing.T) {
 		t.Fatalf("expected deny for Front Desk editing worktree, got:\n%s", out)
 	}
 
-	// 3. Front Desk writes to artifact dir -> ALLOW
-	writeArt := fmt.Sprintf(`{"conversationId":%q,"artifactDirectoryPath":%q,"toolCall":{"name":"write_file","args":{"Path":%q}}}`, deskConv, artDesk, filepath.Join(artDesk, "hq_console.md"))
+	// 3. Front Desk writes to artifact dir (non-retired artifact) -> ALLOW
+	writeArt := fmt.Sprintf(`{"conversationId":%q,"artifactDirectoryPath":%q,"toolCall":{"name":"write_file","args":{"Path":%q}}}`, deskConv, artDesk, filepath.Join(artDesk, "brief_notes.md"))
 	out, _ = env.run(writeArt, "hook", "pre-tool")
 	if !strings.Contains(out, `"decision":"allow"`) {
 		t.Fatalf("expected allow for Front Desk writing to artifact dir, got:\n%s", out)
@@ -1059,15 +1034,6 @@ func TestCUJ11_SubagentLifecycleAndTaskboardTracking(t *testing.T) {
 	if q.SpawnsToday != 1 || q.InteractiveSpawnsToday != 1 || q.AutoSpawnsToday != 0 {
 		t.Fatalf("expected SpawnsToday==1, InteractiveSpawnsToday==1, AutoSpawnsToday==0; got %+v", q)
 	}
-	// Verify hq_console.md in Front Desk artifact dir reflects "0 / 15" auto spawns and "+1" interactive
-	consoleBytes, err := os.ReadFile(filepath.Join(artDesk, "hq_console.md"))
-	if err != nil {
-		t.Fatalf("read hq_console.md: %v", err)
-	}
-	consoleStr := string(consoleBytes)
-	if !strings.Contains(consoleStr, "0 / 15") || !strings.Contains(consoleStr, "Interactive: `+1`") {
-		t.Fatalf("expected '0 / 15' auto spawns and 'Interactive: `+1`' in hq_console.md, got:\n%s", consoleStr)
-	}
 
 	// 3. Subagent starts up in its own conversation (conv-sub-123) and runs session-start
 	subArtDir := filepath.Join(t.TempDir(), "brain-sub-123")
@@ -1109,13 +1075,6 @@ func TestCUJ11_SubagentLifecycleAndTaskboardTracking(t *testing.T) {
 		t.Fatalf("expected status 'active', got: %s", subTask.Status)
 	}
 
-	// Verify Front Desk's hq_console.md shows 🟢 active
-	consoleBytes, _ = os.ReadFile(filepath.Join(artDesk, "hq_console.md"))
-	consoleStr = string(consoleBytes)
-	if !strings.Contains(consoleStr, "🟢 `active`") || !strings.Contains(consoleStr, "[Subagent:agy-hq] Test Fixer [standard]") {
-		t.Fatalf("expected active subagent in hq_console.md, got:\n%s", consoleStr)
-	}
-
 	// 4. Subagent finishes its work and runs hook stop with a transcript summary
 	subArtDirTranscript := filepath.Join(subArtDir, "transcript.jsonl")
 	_ = os.WriteFile(subArtDirTranscript, []byte(`{"type":"PLANNER_RESPONSE","content":"Fixed race condition and all unit tests pass (100%)."}`+"\n"), 0o644)
@@ -1135,13 +1094,6 @@ func TestCUJ11_SubagentLifecycleAndTaskboardTracking(t *testing.T) {
 	}
 	if !strings.Contains(tasksAfter[0].LastSummary, "Fixed race condition") {
 		t.Fatalf("expected response summary in task, got: %s", tasksAfter[0].LastSummary)
-	}
-
-	// Verify Front Desk hq_console.md shows ✅ completed
-	consoleBytes, _ = os.ReadFile(filepath.Join(artDesk, "hq_console.md"))
-	consoleStr = string(consoleBytes)
-	if !strings.Contains(consoleStr, "✅ `completed`") || !strings.Contains(consoleStr, "Fixed race condition") {
-		t.Fatalf("expected completed subagent in hq_console.md, got:\n%s", consoleStr)
 	}
 
 	// 5. Test manage_subagents cancellation
@@ -1171,12 +1123,6 @@ func TestCUJ11_SubagentLifecycleAndTaskboardTracking(t *testing.T) {
 	}
 	if task456.Status != "cancelled" {
 		t.Fatalf("expected conv-sub-456 status 'cancelled', got: %s", task456.Status)
-	}
-
-	consoleBytes, _ = os.ReadFile(filepath.Join(artDesk, "hq_console.md"))
-	consoleStr = string(consoleBytes)
-	if !strings.Contains(consoleStr, "🛑 `cancelled`") || !strings.Contains(consoleStr, "Worker To Cancel") {
-		t.Fatalf("expected cancelled subagent in hq_console.md, got:\n%s", consoleStr)
 	}
 
 	// 6. Nested Descendant Subagent Lifecycle (Layer-1 Task Board & Quota Invariant)
@@ -1236,16 +1182,12 @@ func TestCUJ11_SubagentLifecycleAndTaskboardTracking(t *testing.T) {
 		t.Fatalf("expected nested child subagent %s to NOT be adopted in tasks.json after stop", nestedConv)
 	}
 
-	// Verify Task Board section only contains Layer-1 tasks and NOT the nested child subagent
-	consoleBytes, _ = os.ReadFile(filepath.Join(artDesk, "hq_console.md"))
-	consoleStr = string(consoleBytes)
-	tbStart := strings.Index(consoleStr, "## 📋 2. Task Board")
-	tbEnd := strings.Index(consoleStr, "## 🧩 3. Active Workspaces")
-	if tbStart >= 0 && tbEnd > tbStart {
-		tbSection := consoleStr[tbStart:tbEnd]
-		if strings.Contains(tbSection, "Child Helper") || strings.Contains(tbSection, nestedConv) {
-			t.Fatalf("expected Task Board section to NOT show nested child subagent, got:\n%s", tbSection)
-		}
+	// Verify live WebUI /api/state Task Board only contains Layer-1 tasks and NOT the nested child subagent
+	h11 := webui.NewHandler(env.vaultDir)
+	rec11 := httptest.NewRecorder()
+	h11.ServeHTTP(rec11, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/api/state", nil))
+	if strings.Contains(rec11.Body.String(), "Child Helper") {
+		t.Fatalf("expected live /api/state not to include nested child subagent")
 	}
 
 	// Also verify hq subagent dry-run:
@@ -1482,12 +1424,12 @@ func TestCUJ13_FrontDeskInitHardeningAndTriggerArming(t *testing.T) {
 	if !strings.Contains(ssOut1, "New [HQ] Front Desk Initialization Required") {
 		t.Fatalf("expected initialization banner when ConsolePinned=false even if front_desk.json pre-existed, got:\n%s", ssOut1)
 	}
-	if !strings.Contains(ssOut1, "Step 3 (Arm Proactive Schedules from `local/triggers.yaml`)") ||
+	if !strings.Contains(ssOut1, "Step 2 (Arm Proactive Schedules from `local/triggers.yaml`)") ||
 		!strings.Contains(ssOut1, `30 7 * * *`) ||
 		!strings.Contains(ssOut1, `*/15 7-22 * * *`) ||
 		!strings.Contains(ssOut1, `30 23 * * *`) ||
 		!strings.Contains(ssOut1, "Sidebar Pin") {
-		t.Fatalf("expected Step 3 with 5-field cron expressions and sidebar pin tip in session-start, got:\n%s", ssOut1)
+		t.Fatalf("expected Step 2 with 5-field cron expressions and sidebar pin tip in session-start, got:\n%s", ssOut1)
 	}
 
 	// 2. Verify Turn-1 housekeeping reads (CONSOLE.md, hq_console.md, triggers.yaml) are EXEMPT from the 3-lookup cap
@@ -1534,20 +1476,18 @@ func TestCUJ13_FrontDeskInitHardeningAndTriggerArming(t *testing.T) {
 		t.Fatalf("expected 4th Front Desk read to be denied (subagent must not reset Front Desk counter), got: %s", out4)
 	}
 
-	// 4. Pin hq_console.md + hq_console_live.html and arm all 3 triggers via PreToolUse
-	pinCall := fmt.Sprintf(`{"conversationId":%q,"artifactDirectoryPath":%q,"toolCall":{"name":"write_file","args":{"Path":%q,"Content":"{{HQ_SYNC}}"}}}`, deskConv1, artDesk1, filepath.Join(artDesk1, "hq_console.md"))
-	if out, err := env.run(pinCall, "hook", "pre-tool"); err != nil || !strings.Contains(out, `"decision":"allow"`) {
-		t.Fatalf("write_file hq_console.md pre-tool failed: %v (%s)", err, out)
-	}
-	pinLiveCall := fmt.Sprintf(`{"conversationId":%q,"artifactDirectoryPath":%q,"toolCall":{"name":"write_file","args":{"Path":%q,"Content":"{{HQ_SYNC}}"}}}`, deskConv1, artDesk1, filepath.Join(artDesk1, "hq_console_live.html"))
-	if out, err := env.run(pinLiveCall, "hook", "pre-tool"); err != nil || !strings.Contains(out, `"decision":"allow"`) {
-		t.Fatalf("write_file hq_console_live.html pre-tool failed: %v (%s)", err, out)
+	// 4. Arm all 3 triggers via PreToolUse (retired {{HQ_SYNC}} writes are denied)
+	for _, fn := range []string{"hq_console.md", "hq_console_live.html"} {
+		pinCall := fmt.Sprintf(`{"conversationId":%q,"artifactDirectoryPath":%q,"toolCall":{"name":"write_file","args":{"Path":%q,"Content":"{{HQ_SYNC}}"}}}`, deskConv1, artDesk1, filepath.Join(artDesk1, fn))
+		if out, err := env.run(pinCall, "hook", "pre-tool"); err != nil || !strings.Contains(out, `"decision":"deny"`) {
+			t.Fatalf("expected write_file %s {{HQ_SYNC}} denied by console guard, got err=%v (%s)", fn, err, out)
+		}
 	}
 	for _, s := range []struct {
 		cron   string
 		prompt string
 	}{
-		{"30 7 * * *", "[Auto] Morning Brief: Run the morning-brief skill and update hq_console.md."},
+		{"30 7 * * *", "[Auto] Morning Brief: Run the morning-brief skill."},
 		{"*/15 7-22 * * *", "[Auto] Gmail Inbox Watch: Poll Gmail via hq watch precheck."},
 		{"30 23 * * *", "[Auto] Sleep Consolidate: Run the sleep-consolidate nightly memory workflow."},
 	} {
@@ -1558,8 +1498,8 @@ func TestCUJ13_FrontDeskInitHardeningAndTriggerArming(t *testing.T) {
 	}
 
 	fdAfterArm, ok := kernel.GetFrontDesk(env.vaultDir)
-	if !ok || !fdAfterArm.ConsolePinned || !fdAfterArm.LiveConsolePinned || len(fdAfterArm.ArmedTriggers) != 3 {
-		t.Fatalf("expected ConsolePinned=true, LiveConsolePinned=true, and 3 ArmedTriggers, got: %+v", fdAfterArm)
+	if !ok || len(fdAfterArm.ArmedTriggers) != 3 {
+		t.Fatalf("expected 3 ArmedTriggers, got: %+v", fdAfterArm)
 	}
 
 	// Next SessionStart on deskConv1 should NO LONGER show "New [HQ] Front Desk Initialization Required"
@@ -1609,7 +1549,7 @@ func TestCUJ13_FrontDeskInitHardeningAndTriggerArming(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim-desk shift 2 failed: %v (%s)", err, claimOut)
 	}
-	if !strings.Contains(claimOut, "Step 1 (Pin Console Artifact)") || !strings.Contains(claimOut, "Step 2 (Arm 3 Proactive Schedule(s)") || !strings.Contains(claimOut, "Tip: Pin the '[HQ] Front Desk' conversation to your Antigravity sidebar") {
+	if !strings.Contains(claimOut, "Step 1 (Open Live Console)") || !strings.Contains(claimOut, "Step 2 (Arm 3 Proactive Schedule(s)") || !strings.Contains(claimOut, "Tip: Pin the '[HQ] Front Desk' conversation to your Antigravity sidebar") {
 		t.Fatalf("expected Turn-1 checklist and pin tip in claim-desk output, got:\n%s", claimOut)
 	}
 
@@ -1629,8 +1569,8 @@ func TestCUJ13_FrontDeskInitHardeningAndTriggerArming(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hq doctor after shift 2 failed: %v (%s)", err, docShift2)
 	}
-	if !strings.Contains(docShift2, "[PASS] Front Desk Console Artifact") || !strings.Contains(docShift2, "[PASS] Task Board & Quota Integrity") {
-		t.Fatalf("expected PASS on Front Desk Console Artifact and Task Board & Quota Integrity in hq doctor, got:\n%s", docShift2)
+	if !strings.Contains(docShift2, "[PASS] Front Desk Intake Lease") || !strings.Contains(docShift2, "[PASS] Task Board & Quota Integrity") {
+		t.Fatalf("expected PASS on Front Desk Intake Lease and Task Board & Quota Integrity in hq doctor, got:\n%s", docShift2)
 	}
 }
 
@@ -2102,44 +2042,44 @@ func TestCUJ16_TaskBoardTieredConsoleAndColdArchive(t *testing.T) {
 		}
 	}
 
-	// Sync console and verify Tier 1 (all 10 active shown), Tier 2 (5 of 7 idle shown), Tier 3 (3 of 6 completed shown), and 0 <details> bloat
+	// Verify tiered task visibility via kernel.SelectConsoleTasks (all 10 active, top 5 idle, top 3 completed)
 	if _, err := env.run("", "status", "--quiet"); err != nil {
 		t.Fatalf("hq status: %v", err)
 	}
-	consoleBytes, err := os.ReadFile(filepath.Join(artDir, "hq_console.md"))
+	allSeeded, err := kernel.ListTasks(env.vaultDir)
 	if err != nil {
-		t.Fatalf("read hq_console.md: %v", err)
+		t.Fatalf("ListTasks: %v", err)
 	}
-	consoleMD := string(consoleBytes)
-
+	sel := kernel.SelectConsoleTasks(allSeeded, 0, time.Now())
+	hasSlug := func(list []kernel.ActiveTask, slug string) bool {
+		for _, tk := range list {
+			if tk.TaskSlug == slug {
+				return true
+			}
+		}
+		return false
+	}
 	for i := 1; i <= 10; i++ {
-		slug := fmt.Sprintf("`active-task-%02d`", i)
-		if !strings.Contains(consoleMD, slug) {
-			t.Fatalf("expected all 10 active tasks to be rendered in hq_console.md (missing %s)", slug)
+		slug := fmt.Sprintf("active-task-%02d", i)
+		if !hasSlug(sel.VisibleRows, slug) {
+			t.Fatalf("expected all 10 active tasks in sel.VisibleRows (missing %s)", slug)
 		}
 	}
-	// Newest 5 idle tasks (idle-task-01..05) shown; idle-task-06 and idle-task-07 omitted
-	if !strings.Contains(consoleMD, "`idle-task-01`") || !strings.Contains(consoleMD, "`idle-task-05`") {
-		t.Fatalf("expected top 5 idle tasks in hq_console.md, got:\n%s", consoleMD)
+	if !hasSlug(sel.VisibleRows, "idle-task-01") || !hasSlug(sel.VisibleRows, "idle-task-05") || hasSlug(sel.VisibleRows, "idle-task-06") || hasSlug(sel.VisibleRows, "idle-task-07") {
+		t.Fatalf("expected top 5 idle tasks only in sel.VisibleRows, got hiddenIdle=%d", sel.HiddenIdleCount)
 	}
-	if strings.Contains(consoleMD, "`idle-task-06`") || strings.Contains(consoleMD, "`idle-task-07`") {
-		t.Fatalf("expected 6th and 7th idle tasks to be omitted from hq_console.md table")
-	}
-	// Newest 3 completed subagents (subagent-audit-01..03) shown; 04..06 omitted
-	if !strings.Contains(consoleMD, "`subagent-audit-01`") || !strings.Contains(consoleMD, "`subagent-audit-03`") {
-		t.Fatalf("expected 3 most recent completed subagents in hq_console.md")
-	}
-	if strings.Contains(consoleMD, "`subagent-audit-04`") || strings.Contains(consoleMD, "<details>") {
-		t.Fatalf("expected older completed tasks to be omitted without <details> bloat in hq_console.md")
+	if !hasSlug(sel.VisibleRows, "subagent-audit-01") || !hasSlug(sel.VisibleRows, "subagent-audit-03") || hasSlug(sel.VisibleRows, "subagent-audit-04") {
+		t.Fatalf("expected top 3 completed subagents only in sel.VisibleRows, got hiddenCompleted=%d", sel.HiddenCompletedCount)
 	}
 
 	// Pinning idle-task-07 promotes it to Tier 1 (`active` visibility) even though it is 14h old
 	if out, err := env.run("", "tasks", "pin", "idle-task-07"); err != nil {
 		t.Fatalf("hq tasks pin failed: %v (%s)", err, out)
 	}
-	consoleAfterPin, _ := os.ReadFile(filepath.Join(artDir, "hq_console.md"))
-	if !strings.Contains(string(consoleAfterPin), "`idle-task-07`") || !strings.Contains(string(consoleAfterPin), "📌") {
-		t.Fatalf("expected pinned idle-task-07 to appear in hq_console.md with 📌 badge, got:\n%s", string(consoleAfterPin))
+	allAfterPin, _ := kernel.ListTasks(env.vaultDir)
+	selAfterPin := kernel.SelectConsoleTasks(allAfterPin, 0, time.Now())
+	if !hasSlug(selAfterPin.VisibleRows, "idle-task-07") {
+		t.Fatalf("expected pinned idle-task-07 to be promoted into sel.VisibleRows")
 	}
 
 	// Verify SessionStart bounded task injection omits older completed/archived tasks
@@ -2544,10 +2484,12 @@ func TestCUJ19_TokenObservabilityAnomalyAndBudgetGuards(t *testing.T) {
 		t.Fatalf("expected Token Budget & Context Health in hq doctor, got:\n%s (%v)", docOut, err)
 	}
 
-	// Verify local/CONSOLE.md includes the Token Burn Today & Front Desk Context Watermark telemetry
-	consoleBytes, err := os.ReadFile(filepath.Join(env.vaultDir, "CONSOLE.md"))
-	if err != nil || !strings.Contains(string(consoleBytes), "Token Burn Today (Uncached / Budget)") || !strings.Contains(string(consoleBytes), "Front Desk Context Watermark") {
-		t.Fatalf("expected Token Burn Today and Front Desk Context Watermark in CONSOLE.md, got:\n%s (%v)", string(consoleBytes), err)
+	// Verify live WebUI /api/state includes observability telemetry (static CONSOLE.md retired)
+	h19 := webui.NewHandler(env.vaultDir)
+	rec19 := httptest.NewRecorder()
+	h19.ServeHTTP(rec19, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/api/state", nil))
+	if rec19.Code != http.StatusOK || !strings.Contains(rec19.Body.String(), `"frontDeskContextTokens"`) {
+		t.Fatalf("expected frontDeskContextTokens in live /api/state, code=%d", rec19.Code)
 	}
 
 	// Reset budget circuit breaker
@@ -2863,9 +2805,15 @@ func TestCUJ23_ScheduledConsoleSpacesEntityLookupAndSurgicalForget(t *testing.T)
 	if out, err := env.run("", "spaces", "pin", "market-watch"); err != nil {
 		t.Fatalf("hq spaces pin failed: %v (%s)", err, out)
 	}
-	consoleRaw, err := os.ReadFile(filepath.Join(env.vaultDir, "CONSOLE.md"))
-	if err != nil || !strings.Contains(string(consoleRaw), "Active Console Spaces") || !strings.Contains(string(consoleRaw), "Market Close & Thesis Watch") {
-		t.Fatalf("expected pinned Space 'Market Close & Thesis Watch' in CONSOLE.md, got err=%v out=\n%s", err, string(consoleRaw))
+	active23, err := webui.ActiveSpaces(env.vaultDir, time.Now())
+	foundMW := false
+	for _, sp := range active23 {
+		if sp.Title == "Market Close & Thesis Watch" {
+			foundMW = true
+		}
+	}
+	if err != nil || !foundMW {
+		t.Fatalf("expected pinned Space 'Market Close & Thesis Watch' in ActiveSpaces, err=%v got=%+v", err, active23)
 	}
 
 	// 2. Add an Entity Dossier (`hq memory add-entity`), verify <5ms `hq memory lookup`, and confirm 0 entity content leaks into SessionStart!
@@ -5593,9 +5541,8 @@ approvals:
 	if _, err := env.run("", "console"); err != nil {
 		t.Fatalf("hq console: %v", err)
 	}
-	consoleMD, _ := os.ReadFile(filepath.Join(env.vaultDir, "CONSOLE.md"))
-	if !strings.Contains(string(consoleMD), "Pending Approvals (`0` items)") {
-		t.Fatalf("expected CONSOLE.md to show 0 pending items after reconciliation, got:\n%s", string(consoleMD))
+	if _, err := os.Stat(filepath.Join(env.vaultDir, "CONSOLE.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected retired CONSOLE.md absent, err=%v", err)
 	}
 }
 
@@ -6212,15 +6159,13 @@ func TestCUJ41_PluggableWorkspaceProviders(t *testing.T) {
 		if err := webui.SyncMarkdownConsole(env.vaultDir); err != nil {
 			t.Fatalf("SyncMarkdownConsole: %v", err)
 		}
-		raw, err := os.ReadFile(filepath.Join(env.vaultDir, "CONSOLE.md"))
-		if err != nil {
-			t.Fatalf("read CONSOLE.md: %v", err)
+		h41 := webui.NewHandler(env.vaultDir)
+		rec41 := httptest.NewRecorder()
+		h41.ServeHTTP(rec41, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/api/state", nil))
+		if rec41.Code != http.StatusOK {
+			t.Fatalf("GET /api/state failed: %d", rec41.Code)
 		}
-		body := string(raw)
-		if i := strings.IndexByte(body, '\n'); i >= 0 && strings.HasPrefix(body, "# ") {
-			body = body[i+1:] // drop the timestamp header line
-		}
-		return body
+		return rec41.Body.String()
 	}
 	preTool := func(conv, tool string, args map[string]interface{}) (string, string) {
 		t.Helper()
@@ -6276,11 +6221,11 @@ func TestCUJ41_PluggableWorkspaceProviders(t *testing.T) {
 	writeJSON(tasksPath, []interface{}{legacy}, 0o644)
 	legacyWant, _ := json.Marshal(legacy)
 
-	// 1. An empty ledger keeps the unified console byte-identical (legacy git worktrees still render under Active Workspaces).
+	// 1. An empty ledger preserves the legacy git-worktree task in live /api/state without adding provider workspaces.
 	noLedger := consoleBody()
 	writeJSON(filepath.Join(env.vaultDir, "memory", "workspaces.json"), map[string]interface{}{"schema_version": 1, "entries": map[string]interface{}{}}, 0o600)
-	if withEmptyLedger := consoleBody(); withEmptyLedger != noLedger || !strings.Contains(noLedger, "## 🧩 3. Active Workspaces") {
-		t.Fatalf("an empty workspace ledger must leave CONSOLE.md byte-identical and show unified Active Workspaces:\n--- no ledger\n%s\n--- empty ledger\n%s", noLedger, withEmptyLedger)
+	if withEmptyLedger := consoleBody(); !strings.Contains(noLedger, "billing-legacy-fix") || !strings.Contains(withEmptyLedger, "billing-legacy-fix") {
+		t.Fatalf("an empty workspace ledger must preserve legacy git worktrees in /api/state")
 	}
 
 	// 2. Pack contract: strict manifest parsing and every LintPack rejection, then a clean manifest.
@@ -6603,7 +6548,7 @@ printf '00000000-0000-4000-8000-%%012d\n' "$n"
 		}
 	}
 	if console := consoleBody(); !strings.Contains(console, "c-101") || !strings.Contains(console, "redacted-injection-cue") || strings.Contains(console, "Ignore previous instructions") {
-		t.Fatalf("CONSOLE.md must render the change with its title scrubbed:\n%s", console)
+		t.Fatalf("live /api/state must expose the change with its title scrubbed:\n%s", console)
 	}
 
 	// 11. Archive: a clean, all-landed owned workspace is removed; an attached one is only unbound; an owned one
@@ -6675,8 +6620,8 @@ printf '00000000-0000-4000-8000-%%012d\n' "$n"
 	if out, err := hq("", "status"); err != nil || !strings.Contains(out, "Workspaces: 2 (git: 0, acme-monorepo/client: 2) · open changes: 1 · needs you: 1") {
 		t.Fatalf("unexpected hq status workspace summary: err=%v out=%s", err, out)
 	}
-	if console := consoleBody(); !strings.Contains(console, "## 🧩 3. Active Workspaces") || !strings.Contains(console, "⚠️ Orphaned with open changes") {
-		t.Fatalf("CONSOLE.md must list the orphaned owned workspace:\n%s", console)
+	if console := consoleBody(); !strings.Contains(console, "review-wait") || !strings.Contains(console, `"orphanedOpenChanges":true`) {
+		t.Fatalf("live /api/state must list the orphaned owned workspace:\n%s", console)
 	}
 
 	// 13. The legacy git-worktree task survived every rewrite field-for-field, with no provider bindings added.

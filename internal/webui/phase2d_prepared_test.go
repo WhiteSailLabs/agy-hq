@@ -301,12 +301,8 @@ func TestPhase2DConsoleSocketPrecedenceAndListen(t *testing.T) {
 	if err := SyncMarkdownConsole(vaultDir); err != nil {
 		t.Fatalf("SyncMarkdownConsole: %v", err)
 	}
-	mdBytes, err := os.ReadFile(filepath.Join(vaultDir, "CONSOLE.md"))
-	if err != nil {
-		t.Fatalf("read CONSOLE.md: %v", err)
-	}
-	if !strings.Contains(string(mdBytes), "(sidecar://agy-hq-console/)") {
-		t.Fatalf("expected standalone sidecar URI in CONSOLE.md, got:\n%s", string(mdBytes))
+	if _, err := os.Stat(filepath.Join(vaultDir, "CONSOLE.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected retired CONSOLE.md absent after SyncMarkdownConsole, err=%v", err)
 	}
 }
 
@@ -400,19 +396,11 @@ func TestConsoleThemeTokensAvoidHostSurfaceCollisions(t *testing.T) {
 			t.Fatalf("console.html must not contain host-colliding or dark-only literal %q", banned)
 		}
 	}
-	// Static snapshots must omit the live host theme-sync listener along with /preload.js.
-	var staticBuf strings.Builder
-	if err := pageTmpl.Execute(&staticBuf, DashboardState{StaticMode: true}); err != nil {
-		t.Fatalf("render static console.html: %v", err)
-	}
-	if strings.Contains(staticBuf.String(), "initHostThemeSync") {
-		t.Fatalf("static console snapshot must not emit initHostThemeSync")
-	}
 	var liveBuf strings.Builder
 	if err := pageTmpl.Execute(&liveBuf, DashboardState{BuildCommit: "abc1234"}); err != nil {
 		t.Fatalf("render live console.html: %v", err)
 	}
-	for _, want := range []string{`id="build-commit"`, `data-build-commit="abc1234"`, ` (reload for `, `var(--hq-warn-fg)`} {
+	for _, want := range []string{"initHostThemeSync", `id="build-commit"`, `data-build-commit="abc1234"`, ` (reload for `, `var(--hq-warn-fg)`} {
 		if !strings.Contains(liveBuf.String(), want) {
 			t.Fatalf("live console.html missing build-commit contract %q", want)
 		}

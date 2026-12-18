@@ -290,26 +290,24 @@ func TestMemoryTab_HTTP_PruneCompactAndPrivacy(t *testing.T) {
 	}
 }
 
-func TestMemoryTab_StaticModeSnapshot(t *testing.T) {
+func TestMemoryTab_LiveSSRSnapshot(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	vaultDir := seedMemoryTestVault(t, now)
 
-	rawHTML, err := RenderStaticConsoleHTML(loadState(vaultDir, ""))
-	if err != nil {
-		t.Fatalf("RenderStaticConsoleHTML: %v", err)
+	var buf strings.Builder
+	if err := pageTmpl.Execute(&buf, loadState(vaultDir, "")); err != nil {
+		t.Fatalf("render console.html: %v", err)
 	}
-	html := string(rawHTML)
-	assertNoPrivateProfileLeak(t, "StaticMode console HTML", html)
+	html := buf.String()
+	assertNoPrivateProfileLeak(t, "live console HTML", html)
 
 	for _, want := range []string{
-		`data-static-mode="1"`,
 		`data-tab="memory"`,
-		`hq memory prune-fact `,
-		`hq memory compact`,
-		`hq memory profile get`,
+		`data-hq-action="memory-prune-fact"`,
+		`data-hq-action="memory-compact"`,
 	} {
 		if !strings.Contains(html, want) {
-			t.Fatalf("StaticMode HTML missing %q", want)
+			t.Fatalf("live console HTML missing %q", want)
 		}
 	}
 

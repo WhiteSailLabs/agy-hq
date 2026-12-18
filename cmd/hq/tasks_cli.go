@@ -246,9 +246,7 @@ func runClaimDeskCLI(vaultDir string, args []string) {
 	_ = webui.SyncMarkdownConsole(vaultDir)
 	fmt.Printf("Claimed Front Desk intake lease for conversation %s\n", *convID)
 	_, unarmed := kernel.GetUnarmedTriggers(vaultDir)
-	artPath := filepath.Join(*artDir, "hq_console.md")
-	liveArtPath := filepath.Join(*artDir, "hq_console_live.html")
-	fmt.Printf("  - Step 1 (Pin Console Artifact): call write_file with Content=\"{{HQ_SYNC}}\" to %s and %s (ArtifactMetadata={UserFacing:true, RequestFeedback:false})\n", artPath, liveArtPath)
+	fmt.Printf("  - Step 1 (Open Live Console): open [Interactive Console](%s) (or http://127.0.0.1:4242)\n", hostpaths.ConsoleSidecarURL(vaultDir))
 	if len(unarmed) > 0 {
 		fmt.Printf("  - Step 2 (Arm %d Proactive Schedule(s) from local/triggers.yaml):\n", len(unarmed))
 		for _, s := range unarmed {

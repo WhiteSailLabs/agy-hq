@@ -973,8 +973,8 @@ func TestMacOSTempAncestorSymlinkAndSymlinkEscapeGuards(t *testing.T) {
 	}
 
 	// 1. Front Desk writes to artifact dir and local/USER.md under ancestor symlink -> ALLOW
-	if got := runPreTool(deskConv, artDeskAlias, "write_file", filepath.Join(artDeskAlias, "hq_console.md")); !strings.Contains(got, `"decision":"allow"`) {
-		t.Fatalf("expected allow writing hq_console.md under ancestor symlink, got: %s", got)
+	if got := runPreTool(deskConv, artDeskAlias, "write_file", filepath.Join(artDeskAlias, "report.md")); !strings.Contains(got, `"decision":"allow"`) {
+		t.Fatalf("expected allow writing report.md under ancestor symlink, got: %s", got)
 	}
 	if got := runPreTool(deskConv, "", "write_file", filepath.Join(artDeskAlias, "notes.md")); !strings.Contains(got, `"decision":"allow"`) {
 		t.Fatalf("expected allow writing via canonical fd.ArtifactDir with aliased target path, got: %s", got)

@@ -77,11 +77,11 @@ Installs `~/.local/bin/hq` on `PATH` and syncs the validated `agy-hq` v0.4.0 plu
 
 **What `bootstrap.sh` sets up automatically:**
 1. Compiles `./bin/hq` locally in `< 2s` from pure Go standard library source (`0` external `go.mod` dependencies, embedded starter `templates/`).
-2. Runs `./bin/hq init` to scaffold your git-ignored private Vault (`./local/USER.md`, `./local/MEMORY.md`, `./local/CONSOLE.md`, `./local/.git`, and `0700`-permissioned private directories; or `~/.gemini/antigravity/hq/vault` via `hq init --global-vault`).
+2. Runs `./bin/hq init` to scaffold your git-ignored private Vault (`./local/USER.md`, `./local/MEMORY.md`, `./local/.git`, and `0700`-permissioned private directories; or `~/.gemini/antigravity/hq/vault` via `hq init --global-vault`).
 3. Installs `.git/hooks/pre-commit` and `.git/hooks/pre-push` mathematical PII & harness guards (`Invariants P1–P6`, `Gates H1–H5F`).
 4. Installs the background `hq daemon` user service and runs `./bin/hq doctor` to verify environment health.
 
-> **Zero-Touch GUI Option:** Even if you only `git clone` and open `headquarter` directly in Antigravity without running `./scripts/bootstrap.sh`, the `SessionStart` hook in [`.agents/plugins/agy-hq/hooks.json`](.agents/plugins/agy-hq/hooks.json) automatically compiles `./bin/hq`, initializes `./local/`, claims your `[HQ] Front Desk` conversation, and pins the live `hq_console.md` artifact on Turn 1.
+> **Zero-Touch GUI Option:** Even if you only `git clone` and open `headquarter` directly in Antigravity without running `./scripts/bootstrap.sh`, the `SessionStart` hook in [`.agents/plugins/agy-hq/hooks.json`](.agents/plugins/agy-hq/hooks.json) automatically compiles `./bin/hq`, initializes `./local/`, and claims your `[HQ] Front Desk` conversation on Turn 1.
 >
 > **Tip — Pin Your Front Desk:** Pin your `[HQ] Front Desk` conversation to the top of the Antigravity sidebar (via the conversation header menu) so your coordinator stays anchored above ephemeral task threads.
 >
@@ -106,7 +106,6 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Tracked 
 └── local/                             # LAYER 2: Your Private Vault (Git-Ignored; or ~/.gemini/antigravity/hq/vault globally)
     ├── USER.md                        # Your profile, communication preferences & goals
     ├── MEMORY.md                      # Bounded Active Priorities index (<= 40 lines / <= 2,200 bytes) auto-injected at SessionStart
-    ├── CONSOLE.md                     # Zero-token live Task Board, Console Spaces & Ideas snapshot
     ├── config.yaml & triggers.yaml    # Attention/Quiet Hours, Spaces, quota budgets & 0-token cursor gatekeepers
     ├── inbox/                         # Zero-prompt drop folder (CSVs, PDFs, filings, receipts)
     ├── notes/                         # Personal notes, research, drafts & investment theses
@@ -174,7 +173,7 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Tracked 
 | | `./bin/hq plugin <install\|uninstall\|status\|validate>` | Manage project-scoped (default) or `--global` plugin bundle & binary (`--strict`, `--console-sidecar`) |
 | | `./bin/hq skill <list\|add\|remove>` | Manage opt-in Vault skills (`<vault>/skills/`) from `templates/skills/` |
 | | `./bin/hq init [--demo] [--global-vault] [--attach-plugin] [--starters=...\|--all-starters]` | Initialize git-ignored private `local/` (or global) Vault and optionally seed `[Sample]` data |
-| | `./bin/hq console` | Sync `local/CONSOLE.md` and active Front Desk `hq_console.md` artifact |
+| | `./bin/hq console` | Refresh live HQ Console state, reconcile approvals, and update Radar counts |
 | | `./bin/hq doctor [--json]` | Verify Go toolchain, Antigravity sandbox, Remote Control, CLI tools, and Vault health |
 | | `./bin/hq status [--quiet]` | Display pending approvals queue, active worktrees, workspaces, and channel bridges |
 | | `./bin/hq upgrade [--no-pull]` | Snapshot Vault, pull latest commits, recompile CLI, sync plugin, and migrate |

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -103,15 +102,6 @@ func runHookCommandTimed(vaultDir, hookSub string) {
 	case "pre-tool", "pre-tool-use":
 		span := metrics.Begin(vaultDir, "hook.pre_tool")
 		rawStdin, _ := io.ReadAll(os.Stdin)
-		if bytes.Contains(rawStdin, []byte("{{HQ_SYNC}}")) {
-			st1, e1 := os.Stat(filepath.Join(vaultDir, "CONSOLE.md"))
-			st2, e2 := os.Stat(filepath.Join(vaultDir, "living_spaces", "hq-console", "index.html"))
-			if e1 != nil || st1.Size() == 0 || e2 != nil || st2.Size() == 0 {
-				tPre := time.Now()
-				webui.SyncMarkdownConsoleSynchronous(vaultDir, 4*time.Second)
-				span.MarkSince("pre_sync_ms", tPre)
-			}
-		}
 		var outBuf bytes.Buffer
 		tH := time.Now()
 		needsSync, err := hooks.HandlePreToolUseWithSync(bytes.NewReader(rawStdin), &outBuf, vaultDir)

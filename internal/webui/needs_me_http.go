@@ -50,18 +50,10 @@ func renderNeedsMeState(st *DashboardState) {
 	if st == nil {
 		return
 	}
-	liveCopy := *st
-	liveCopy.StaticMode = false
 	var liveBuf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&liveBuf, "needs_me", liveCopy); err == nil {
+	if err := pageTmpl.ExecuteTemplate(&liveBuf, "needs_me", *st); err == nil {
 		st.NeedsMeHTML = liveBuf.String()
 		st.NeedsMeHash = shortHTMLHash(liveBuf.Bytes())
-	}
-	staticCopy := *st
-	staticCopy.StaticMode = true
-	var staticBuf bytes.Buffer
-	if err := pageTmpl.ExecuteTemplate(&staticBuf, "needs_me", staticCopy); err == nil {
-		st.StaticNeedsMeHash = shortHTMLHash(staticBuf.Bytes())
 	}
 }
 

@@ -1,7 +1,6 @@
 {{define "needs_me"}}
 {{- $v := .NeedsMeView -}}
 {{- $c := $v.Counts -}}
-{{- $static := .StaticMode -}}
 <div class="nm-wrap" id="nm-wrap" data-nm-count="{{$c.N}}">
   <div class="nm-summary-bar" id="nm-summary-bar">
     <span class="nm-sum-item nm-sum-strong">Needs you: <strong>{{$c.N}}</strong></span>
@@ -19,7 +18,7 @@
     <div class="nm-cards" id="nm-sign-list">
       {{- range $idx, $grp := $v.SignGroups}}
         {{- if lt $idx 5}}
-          {{template "nm_sign_group" (dict "Group" $grp "Static" $static)}}
+          {{template "nm_sign_group" (dict "Group" $grp)}}
         {{- end}}
       {{- end}}
     </div>
@@ -29,7 +28,7 @@
       <div class="nm-cards nm-more-cards">
         {{- range $idx, $grp := $v.SignGroups}}
           {{- if ge $idx 5}}
-            {{template "nm_sign_group" (dict "Group" $grp "Static" $static)}}
+            {{template "nm_sign_group" (dict "Group" $grp)}}
           {{- end}}
         {{- end}}
       </div>
@@ -56,11 +55,7 @@
           </div>
           <div class="nm-subrow-actions">
             {{- range .Actions}}
-              {{- if $static}}
-                {{- if .StaticCLI}}<button type="button" class="btn {{if eq .Slot "primary"}}btn-approve{{else}}btn-secondary{{end}} btn-sm" data-hq-action="{{if eq .Verb "restage_proposal"}}restage-proposal{{else}}dismiss-expired{{end}}" data-id="{{.ProposalID}}" data-static-cli="{{.StaticCLI}}">{{.Label}}</button>{{end}}
-              {{- else}}
-                <button type="button" class="btn {{if eq .Slot "primary"}}btn-approve{{else}}btn-reject{{end}} btn-sm" data-hq-action="{{if eq .Verb "restage_proposal"}}restage-proposal{{else}}dismiss-expired{{end}}" data-id="{{.ProposalID}}">{{.Label}}</button>
-              {{- end}}
+              <button type="button" class="btn {{if eq .Slot "primary"}}btn-approve{{else}}btn-reject{{end}} btn-sm" data-hq-action="{{if eq .Verb "restage_proposal"}}restage-proposal{{else}}dismiss-expired{{end}}" data-id="{{.ProposalID}}">{{.Label}}</button>
             {{- end}}
           </div>
         </div>
@@ -92,7 +87,7 @@
     <div class="nm-cards" id="nm-decide-list">
       {{- range $idx, $card := $v.Decide}}
         {{- if lt $idx 5}}
-          {{template "nm_decide_card" (dict "Card" $card "Static" $static)}}
+          {{template "nm_decide_card" (dict "Card" $card)}}
         {{- end}}
       {{- end}}
     </div>
@@ -102,7 +97,7 @@
       <div class="nm-cards nm-more-cards">
         {{- range $idx, $card := $v.Decide}}
           {{- if ge $idx 5}}
-            {{template "nm_decide_card" (dict "Card" $card "Static" $static)}}
+            {{template "nm_decide_card" (dict "Card" $card)}}
           {{- end}}
         {{- end}}
       </div>
@@ -112,7 +107,7 @@
     <details class="nm-drawer" data-drawer-id="stale">
       <summary>
         <span>{{$c.Stale}} probably outdated (excluded from count)</span>
-        {{- if not $static}}<button type="button" class="btn btn-secondary btn-sm nm-summary-btn" data-hq-action="clear-stale">Clear all</button>{{end}}
+        <button type="button" class="btn btn-secondary btn-sm nm-summary-btn" data-hq-action="clear-stale">Clear all</button>
       </summary>
       <div class="nm-drawer-body">
         {{- range $v.Stale}}
@@ -127,12 +122,8 @@
             {{- if .Item.InShort}}<div class="muted hq-md" data-hq-md="inline"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.Item.InShort}}</div>{{end}}
           </div>
           <div class="nm-subrow-actions">
-            {{- if not $static}}
             <button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-open-thread" data-id="{{.Item.ID}}">Open</button>
             <button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-resolve" data-id="{{.Item.ID}}">Done</button>
-            {{- else}}
-            <button type="button" class="btn btn-secondary btn-sm" data-hq-action="copy-static" data-static-cli="hq outbox resolve {{.Item.ID}}">Done</button>
-            {{- end}}
           </div>
         </div>
         {{- end}}
@@ -162,7 +153,7 @@
             </div>
           </div>
           <div class="nm-title-row">
-            {{- if and .HasBrief (not $static)}}
+            {{- if .HasBrief}}
             <button type="button" class="nm-brief-toggle" aria-expanded="false" data-hq-action="prepared-brief" data-id="{{.Item.ID}}" data-rev="{{.Rev}}"><span class="nm-chev">▸</span> <span class="nm-brief-pill">Brief</span> {{.Item.Title}}</button>
             {{- else}}
             <strong>{{.Item.Title}}</strong>
@@ -173,19 +164,11 @@
           <div class="nm-brief-host" data-brief-host="{{.Item.ID}}"></div>
           <div class="nm-actions nm-actions-compact">
             <div class="nm-actions-left">
-              {{- if not $static}}
               <button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-open-thread" data-id="{{.Item.ID}}">Open thread</button>
-              {{- else}}
-              <button type="button" class="btn btn-secondary btn-sm" data-hq-action="copy-static" data-static-cli="Review prepared item {{.Item.ID}}">Open thread</button>
-              {{- end}}
             </div>
             <div class="nm-actions-right">
-              {{- if not $static}}
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{.Item.ID}}">Done</button>
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-not-useful" data-id="{{.Item.ID}}">Not useful</button>
-              {{- else}}
-              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="copy-static" data-static-cli="hq outbox resolve {{.Item.ID}}">Done</button>
-              {{- end}}
             </div>
           </div>
         </div>
@@ -208,12 +191,8 @@
           <div class="nm-actions nm-actions-compact">
             <div class="nm-actions-left"></div>
             <div class="nm-actions-right">
-              {{- if not $static}}
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{.Item.ID}}">Done</button>
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-not-useful" data-id="{{.Item.ID}}">Not useful</button>
-              {{- else}}
-              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="copy-static" data-static-cli="hq outbox resolve {{.Item.ID}}">Done</button>
-              {{- end}}
             </div>
           </div>
         </div>
@@ -234,11 +213,11 @@
           {{- if .Item.Summary}}<div class="nm-body hq-md" data-hq-md="block"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.Item.Summary}}</div>{{end}}
           <div class="nm-actions nm-actions-compact">
             <div class="nm-actions-left">
-              <button type="button" class="btn btn-approve btn-sm" data-hq-action="idea-action" data-id="{{.Item.ID}}" data-idea-op="promote"{{if $static}} data-static-cli="hq ideas promote {{.Item.ID}}"{{end}}>Promote</button>
-              <button type="button" class="btn btn-secondary btn-sm" data-hq-action="idea-action" data-id="{{.Item.ID}}" data-idea-op="snooze"{{if $static}} data-static-cli="hq ideas snooze {{.Item.ID}}"{{end}}>Snooze 24h</button>
+              <button type="button" class="btn btn-approve btn-sm" data-hq-action="idea-action" data-id="{{.Item.ID}}" data-idea-op="promote">Promote</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-hq-action="idea-action" data-id="{{.Item.ID}}" data-idea-op="snooze">Snooze 24h</button>
             </div>
             <div class="nm-actions-right">
-              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="idea-action" data-id="{{.Item.ID}}" data-idea-op="dismiss"{{if $static}} data-static-cli="hq ideas dismiss {{.Item.ID}}"{{end}}>Dismiss</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="idea-action" data-id="{{.Item.ID}}" data-idea-op="dismiss">Dismiss</button>
             </div>
           </div>
         </div>
@@ -258,11 +237,9 @@
               {{- if .Item.WakePredicate}} · on {{.Item.WakePredicate.Kind}}{{end}}
             </div>
           </div>
-          {{- if not $static}}
           <div class="nm-subrow-actions">
             <button type="button" class="btn btn-secondary btn-sm" data-hq-action="wake-item" data-id="{{.Item.ID}}">Wake now</button>
           </div>
-          {{- end}}
         </div>
         {{- end}}
       </div>
@@ -293,7 +270,6 @@
 
 {{define "nm_sign_group"}}
 {{- $grp := .Group -}}
-{{- $static := .Static -}}
 {{- if $grp.IsMulti}}
 <div class="card nm-card nm-sign-group nm-rail-solid nm-tone-accent" data-card-id="{{$grp.ID}}" data-card-key="{{$grp.ID}}:{{range $grp.Rows}}{{.Rev}};{{end}}">
   {{- if $grp.Donor}}
@@ -304,17 +280,17 @@
   {{- end}}
   {{- range $grp.Rows}}
     <div class="nm-sign-subrow">
-      {{template "nm_sign_row_body" (dict "Row" . "Static" $static "SkipDonor" true)}}
+      {{template "nm_sign_row_body" (dict "Row" . "SkipDonor" true)}}
     </div>
   {{- end}}
   {{- if $grp.Donor}}
-    {{template "nm_donor_block" (dict "Donor" $grp.Donor "Tainted" $grp.DonorTainted "Updated" false "Related" $grp.Related "Static" $static)}}
+    {{template "nm_donor_block" (dict "Donor" $grp.Donor "Tainted" $grp.DonorTainted "Updated" false "Related" $grp.Related)}}
   {{- end}}
 </div>
 {{- else}}
   {{- range $grp.Rows}}
   <div class="card nm-card nm-sign-card nm-rail-solid nm-tone-accent" data-card-id="{{.ID}}" data-card-key="{{.ID}}:{{.Rev}}">
-    {{template "nm_sign_row_body" (dict "Row" . "Static" $static "SkipDonor" false)}}
+    {{template "nm_sign_row_body" (dict "Row" . "SkipDonor" false)}}
   </div>
   {{- end}}
 {{- end}}
@@ -322,7 +298,6 @@
 
 {{define "nm_sign_row_body"}}
 {{- $r := .Row -}}
-{{- $static := .Static -}}
 {{- $skipDonor := .SkipDonor -}}
 <div class="nm-card-top">
   <div class="nm-eyebrow">
@@ -350,16 +325,16 @@
 <pre class="code-block nm-cmd-block">{{$r.DisplayCommand}}</pre>
 {{- end}}
 {{- if and (not $skipDonor) $r.Donor}}
-  {{template "nm_donor_block" (dict "Donor" $r.Donor "Tainted" $r.DonorTainted "Updated" $r.ContextUpdated "Related" $r.Related "Static" $static)}}
+  {{template "nm_donor_block" (dict "Donor" $r.Donor "Tainted" $r.DonorTainted "Updated" $r.ContextUpdated "Related" $r.Related)}}
 {{- end}}
 <div class="nm-actions">
   <div class="nm-actions-left">
     {{- range $r.Actions}}
       {{- if or (eq .Class "sign") (eq .Class "nav")}}
         {{- if eq .Slot "primary"}}
-          <button type="button" class="btn btn-approve btn-sm" data-hq-action="approve" data-id="{{$r.ID}}" data-sha="{{$r.SHA256}}" data-action-type="{{$r.ActionType}}" data-target="{{$r.Target}}"{{if $static}} data-static-cli="{{.StaticCLI}}"{{end}}>✓ {{.Label}}</button>
+          <button type="button" class="btn btn-approve btn-sm" data-hq-action="approve" data-id="{{$r.ID}}" data-sha="{{$r.SHA256}}" data-action-type="{{$r.ActionType}}" data-target="{{$r.Target}}">✓ {{.Label}}</button>
         {{- else if eq .Slot "secondary"}}
-          <button type="button" class="btn btn-reject btn-sm" data-hq-action="reject" data-id="{{$r.ID}}"{{if $r.Donor}} data-has-donor="1"{{end}}{{if $r.RSIID}} data-rsi="1"{{end}}{{if $static}} data-static-cli="{{.StaticCLI}}"{{end}}>✕ {{.Label}}{{if and $r.Donor (not $static)}} ▾{{end}}</button>
+          <button type="button" class="btn btn-reject btn-sm" data-hq-action="reject" data-id="{{$r.ID}}"{{if $r.Donor}} data-has-donor="1"{{end}}{{if $r.RSIID}} data-rsi="1"{{end}}>✕ {{.Label}}{{if $r.Donor}} ▾{{end}}</button>
         {{- end}}
       {{- end}}
     {{- end}}
@@ -367,8 +342,8 @@
   <div class="nm-actions-right">
     {{- range $r.Actions}}
       {{- if and (or (eq .Class "sign") (eq .Class "nav")) (eq .Slot "quiet")}}
-        {{- if $static}}
-          {{- if .StaticCLI}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="copy-static" data-static-cli="{{.StaticCLI}}">{{.Label}}</button>{{end}}
+        {{- if eq .Verb "open_task"}}
+          <button type="button" class="btn btn-ghost btn-sm" data-hq-action="open-task" data-conv="{{.TargetKey}}">{{.Label}}</button>
         {{- else}}
           <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>
         {{- end}}
@@ -384,13 +359,12 @@
 {{- $tainted := .Tainted -}}
 {{- $updated := .Updated -}}
 {{- $related := .Related -}}
-{{- $static := .Static -}}
 <div class="nm-divider {{if $tainted}}nm-divider-warn{{end}}">
   <span>{{if $tainted}}Context from external source (unverified){{else}}Context{{end}}</span>
 </div>
 <div class="nm-donor">
   <div class="nm-donor-head">
-    {{- if and $d.HasBrief (not $static)}}
+    {{- if $d.HasBrief}}
     <button type="button" class="nm-brief-toggle nm-brief-sm" aria-expanded="false" data-hq-action="prepared-brief" data-id="{{$d.Item.ID}}" data-rev="{{$d.Rev}}"><span class="nm-chev">▸</span> <span class="nm-brief-pill">Brief</span> {{$d.Item.Title}}</button>
     {{- else}}
     <span class="nm-donor-title">{{$d.Item.Title}}</span>
@@ -411,7 +385,6 @@
 
 {{define "nm_decide_card"}}
 {{- $card := .Card -}}
-{{- $static := .Static -}}
 <div class="card nm-card {{if $card.Tainted}}nm-rail-dashed{{else}}nm-rail-solid{{end}} nm-tone-{{$card.RailTone}}" data-card-id="{{$card.ID}}" data-card-key="{{$card.ID}}:{{$card.Rev}}">
   <div class="nm-card-top">
     <div class="nm-eyebrow">
@@ -437,7 +410,7 @@
   </div>
 
   <div class="nm-title-row">
-    {{- if and $card.HasBrief (not $static)}}
+    {{- if $card.HasBrief}}
     <button type="button" class="nm-brief-toggle" aria-expanded="false" data-hq-action="prepared-brief" data-id="{{$card.BriefItemID}}" data-rev="{{$card.Rev}}"><span class="nm-chev">▸</span> <span class="nm-brief-pill">Brief</span> {{$card.Title}}</button>
     {{- else}}
     <strong>{{$card.Title}}</strong>
@@ -484,10 +457,6 @@
           {{- $cls := "btn-secondary"}}{{if eq .Slot "primary"}}{{$cls = "btn-primary-nm"}}{{end}}
           {{- if eq .Verb "open_in_work"}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="open-in-work" data-target="{{.TargetKey}}">{{.Label}}</button>
-          {{- else if $static}}
-            {{- if .StaticCLI}}
-              <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="copy-static" data-static-cli="{{.StaticCLI}}">{{.Label}}</button>
-            {{- end}}
           {{- else if eq .Verb "open_thread"}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>
           {{- else if eq .Verb "outbox_act"}}
@@ -501,9 +470,7 @@
     <div class="nm-actions-right">
       {{- range $card.Actions}}
         {{- if eq .Slot "quiet"}}
-          {{- if $static}}
-            {{- if .StaticCLI}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="copy-static" data-static-cli="{{.StaticCLI}}">{{.Label}}</button>{{end}}
-          {{- else if eq .Verb "snooze_item"}}
+          {{- if eq .Verb "snooze_item"}}
             <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-snooze" data-id="{{$card.ID}}">Snooze ▾</button>
           {{- else if eq .Verb "snooze_derived"}}
             <button type="button" class="btn btn-ghost btn-sm" data-hq-action="derived-snooze" data-id="{{$card.ID}}">Snooze ▾</button>
@@ -518,12 +485,9 @@
           {{- end}}
         {{- end}}
       {{- end}}
-      {{- if not $static}}
       <button type="button" class="btn btn-ghost btn-sm" data-hq-action="card-overflow" data-id="{{$card.ID}}" aria-label="More actions">⋯</button>
-      {{- end}}
     </div>
   </div>
-  {{- if not $static}}
   <div class="nm-overflow-items" hidden>
     {{- range $card.Actions}}
       {{- if eq .Slot "overflow"}}
@@ -537,6 +501,5 @@
       {{- end}}
     {{- end}}
   </div>
-  {{- end}}
 </div>
 {{end}}

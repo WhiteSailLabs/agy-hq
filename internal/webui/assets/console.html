@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="hq-needs-me-hash" content="{{if .StaticMode}}{{.StaticNeedsMeHash}}{{else}}{{.NeedsMeHash}}{{end}}">
-{{if not .StaticMode}}<meta name="hq-csrf-token" content="{{.CSRFToken}}">
+<meta name="hq-needs-me-hash" content="{{.NeedsMeHash}}">
+<meta name="hq-csrf-token" content="{{.CSRFToken}}">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-{{end}}<title>agy-hq Console</title>
-{{if not .StaticMode}}<script src="/preload.js"></script>
-{{end}}<style>
+<title>agy-hq Console</title>
+<script src="/preload.js"></script>
+<style>
   :root {
     color-scheme: dark;
     --hq-bg: var(--background, #0b0f19);
@@ -422,7 +422,7 @@
   .nm-highlight { outline: 2px solid var(--hq-accent); outline-offset: 2px; }
   @media (pointer: coarse) { .btn-sm, .nm-brief-toggle, .nm-menu-item { min-height: 36px; } }
 </style>
-{{if not .StaticMode}}<script>
+<script>
 // Sync host light/dark themeType (for color-scheme and semantic badge contrast) and cache
 // the latest theme payload in sessionStorage so in-place frame reloads keep host tokens
 // even when the parent frame does not re-post theme-change on subsequent load events.
@@ -492,8 +492,8 @@
   });
 })();
 </script>
-{{end}}</head>
-<body{{if .StaticMode}} data-static-mode="1"{{end}}>
+</head>
+<body>
 <div class="hq-shell">
 <header>
   <div class="brand">
@@ -519,14 +519,9 @@
     {{if .BuildCommit}}<span class="muted mono" id="build-commit" data-build-commit="{{.BuildCommit}}" style="font-size:11px" title="Console build commit">{{.BuildCommit}}</span>{{end}}
   </div>
   <div class="header-actions">
-    {{if .StaticMode}}
-    <span class="live-pill" style="background:rgba(56,189,248,0.12);border-color:rgba(56,189,248,0.35);color:var(--hq-info-fg)">SNAPSHOT</span>
-    <span class="muted" id="last-updated">Synced {{.UpdatedAt}} · Tap action buttons to copy CLI command</span>
-    {{else}}
     <span class="live-pill"><span class="live-dot"></span>LIVE</span>
     <span class="muted" id="last-updated">Updated {{.UpdatedAt}}</span>
     <button type="button" class="btn btn-secondary" onclick="refreshState()" style="padding:4px 8px;font-size:11px">🔄 Refresh</button>
-    {{end}}
   </div>
 </header>
 
@@ -590,7 +585,7 @@
 
 <!-- ==================== TAB 1: NEEDS ME ==================== -->
 <section class="tab-panel {{if eq $defTab "needs_me"}}active{{end}}" id="panel-needs_me">
-  <div id="needs-me-root" data-hash="{{if .StaticMode}}{{.StaticNeedsMeHash}}{{else}}{{.NeedsMeHash}}{{end}}">{{template "needs_me" .}}</div>
+  <div id="needs-me-root" data-hash="{{.NeedsMeHash}}">{{template "needs_me" .}}</div>
 </section>
 
 <!-- ==================== TAB 2: WORK ==================== -->
@@ -703,27 +698,17 @@
 
   <div id="living-spaces-section">
   {{if .ProactiveV3.LivingSpaces}}
-    {{$isStatic := .StaticMode}}
     <h2>Living Spaces ({{len .ProactiveV3.LivingSpaces}})</h2>
     <div id="living-spaces-list">
       {{range .ProactiveV3.LivingSpaces}}
       <div class="card">
         <div class="meta-row">
-          {{if $isStatic}}
-          <strong>🧩 {{.Title}}</strong>
-          {{else}}
           <strong><a href="/living-spaces/{{.Slug}}" target="_blank">🧩 {{.Title}}</a></strong>
-          {{end}}
           <span class="badge badge-info">{{.Slug}}</span>
         </div>
-        <div class="muted" style="margin:4px 0">Updated {{.UpdatedAt}}{{if .GoalSlug}} · Goal: <code>{{.GoalSlug}}</code>{{end}}{{if $isStatic}} · Artifact: <code>space_{{.Slug}}.html</code>{{end}}</div>
+        <div class="muted" style="margin:4px 0">Updated {{.UpdatedAt}}{{if .GoalSlug}} · Goal: <code>{{.GoalSlug}}</code>{{end}}</div>
         <div class="actions">
-          {{if $isStatic}}
-          <button type="button" class="btn btn-secondary btn-sm" data-hq-action="space-refresh" data-slug="{{.Slug}}">📋 Copy Refresh Cmd</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-hq-action="space-export" data-slug="{{.Slug}}">📋 Copy Export Cmd</button>
-          {{else}}
           <a class="btn btn-secondary btn-sm" href="/living-spaces/{{.Slug}}" target="_blank">Open Sandboxed Space ↗</a>
-          {{end}}
         </div>
       </div>
       {{end}}
@@ -1236,7 +1221,6 @@
     <h2><span>Muted &amp; Snoozed Nudges (<span id="ops-mutes-count">{{len .NeedsMeView.ActiveMutes}}</span>)</span><span class="muted h2-sub">Deterministic TTL Rules · pulse/mutes.json</span></h2>
     <div id="ops-mutes-body">
       {{if .NeedsMeView.ActiveMutes}}
-      {{$opsStatic := .StaticMode}}
       <div class="tok-table-wrap"><table class="tok-table"><thead><tr><th>Target</th><th>Kind</th><th>Until</th><th class="num">Hits</th><th></th></tr></thead><tbody>
         {{range .NeedsMeView.ActiveMutes}}
         <tr>
@@ -1244,7 +1228,7 @@
           <td><span class="badge badge-info">{{.Kind}}</span></td>
           <td><code>{{.Until}}</code></td>
           <td class="num">{{.HitCount}}</td>
-          <td>{{if not $opsStatic}}<button type="button" class="btn btn-secondary btn-sm" data-hq-action="pulse-unmute" data-key="{{.Key}}">Unmute</button>{{end}}</td>
+          <td><button type="button" class="btn btn-secondary btn-sm" data-hq-action="pulse-unmute" data-key="{{.Key}}">Unmute</button></td>
         </tr>
         {{end}}
       </tbody></table></div>
@@ -1926,34 +1910,6 @@ async function hqPost(url, payload, fallbackMsg, extractMsg) {
   }
 }
 
-const IS_STATIC = document.body && document.body.getAttribute('data-static-mode') === '1';
-
-function buildStaticActionCommand(btn, act, id) {
-  const pre = btn.getAttribute('data-static-cli') || '';
-  if (pre) return pre;
-  const slug = btn.getAttribute('data-slug') || '';
-  if (act === 'approve' && id) {
-    return 'hq approve ' + id + ' --sha256=' + (btn.getAttribute('data-sha') || '');
-  }
-  if (act === 'reject' && id) {
-    return 'hq reject ' + id + ' --dismiss' + (btn.getAttribute('data-rsi') === '1' ? ' --tombstone' : '');
-  }
-  if (act === 'complete-task' && slug) return 'hq complete ' + slug;
-  if (act === 'archive-task' && slug) return 'hq archive ' + slug;
-  if (act === 'idea-action' && id) return 'hq ideas ' + (btn.getAttribute('data-idea-op') || 'promote') + ' ' + id;
-  if (act === 'space-override' && id) return 'hq spaces ' + (btn.getAttribute('data-mode') || 'auto') + ' ' + id;
-  if (act === 'trigger-action' && id) return 'hq triggers ' + (btn.getAttribute('data-trigger-op') || 'status') + ' ' + id;
-  if (act === 'outbox-act' && id) return 'hq outbox act ' + id + ' --option=' + (btn.getAttribute('data-opt') || '');
-  if (act === 'restage-proposal' && id) return 'hq approvals restage ' + id;
-  if (act === 'dismiss-expired' && id) return 'hq approvals dismiss ' + id;
-  if (act === 'space-refresh' && slug) return 'hq space refresh ' + slug;
-  if (act === 'space-export' && slug) return 'hq space export-artifact ' + slug;
-  if (act === 'memory-prune-fact' && id) return 'hq memory prune-fact ' + id;
-  if (act === 'memory-compact') return 'hq memory compact';
-  if (act === 'memory-profile-cmd') return 'hq memory profile get';
-  return '';
-}
-
 function copyTextWithFlash(text, flashMsg) {
   if (!text) return;
   const done = () => showFlash(flashMsg, false);
@@ -2412,7 +2368,7 @@ document.addEventListener('click', function(ev) {
   if (link) {
     const href = link.getAttribute('href') || '';
     const kind = link.getAttribute('data-hq-link') || '';
-    const ui = (!IS_STATIC && window.sidecar && window.sidecar.ui) ? window.sidecar.ui : null;
+    const ui = (window.sidecar && window.sidecar.ui) ? window.sidecar.ui : null;
     const plainClick = ev.button === 0 && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey;
     if (kind === 'sidecar' || href.startsWith('sidecar://')) {
       ev.preventDefault();
@@ -2488,11 +2444,6 @@ document.addEventListener('click', function(ev) {
     if (v) copyTextWithFlash(v, 'Copied: ' + v);
     return;
   }
-  if (act === 'copy-static') {
-    const cmd = btn.getAttribute('data-static-cli') || '';
-    if (cmd) copyCommandText(cmd);
-    return;
-  }
   if (act === 'open-external') {
     closeInlinePopover();
     const u = btn.getAttribute('data-url') || '';
@@ -2502,11 +2453,6 @@ document.addEventListener('click', function(ev) {
     } else {
       window.open(u, '_blank', 'noopener,noreferrer');
     }
-    return;
-  }
-  if (IS_STATIC) {
-    const cmd = buildStaticActionCommand(btn, act, id);
-    if (cmd) copyCommandText(cmd);
     return;
   }
   if (act === 'approve') {
@@ -3439,16 +3385,14 @@ function scheduleNextRefresh() {
   }, 5000);
 }
 
-if (!IS_STATIC) {
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) {
-      refreshState();
-    }
-  });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    refreshState();
+  }
+});
 
-  // Non-overlapping background state refresh when Console UI is visible
-  scheduleNextRefresh();
-}
+// Non-overlapping background state refresh when Console UI is visible
+scheduleNextRefresh();
 </script>
 </body>
 </html>

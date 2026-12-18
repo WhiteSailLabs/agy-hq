@@ -28,37 +28,36 @@ func TestCUJ48_ConsoleUXTokenCalibrationAndDualArtifactSync(t *testing.T) {
 	}
 	deskConv1 := "conv-fd-cuj48-1"
 
-	// 1. Vacant Front Desk auto-claim emits dual {{HQ_SYNC}} write_file instructions (0 read_file steps)
+	// 1. Vacant Front Desk auto-claim emits live Interactive Console link (0 read_file steps, no retired {{HQ_SYNC}})
 	ssPayload1 := fmt.Sprintf(`{"conversationId":%q,"artifactDirectoryPath":%q}`, deskConv1, artDesk1)
 	ssOut1, err := env.run(ssPayload1, "hook", "session-start")
 	if err != nil {
 		t.Fatalf("session-start 1 failed: %v\n%s", err, ssOut1)
 	}
 	if !strings.Contains(ssOut1, "New [HQ] Front Desk Initialization Required") ||
-		!strings.Contains(ssOut1, "{{HQ_SYNC}}") ||
-		!strings.Contains(ssOut1, "hq_console.md") ||
-		!strings.Contains(ssOut1, "hq_console_live.html") {
-		t.Fatalf("expected dual {{HQ_SYNC}} initialization instructions in SessionStart, got:\n%s", ssOut1)
+		!strings.Contains(ssOut1, "sidecar://agy-hq/agy-hq-console/") {
+		t.Fatalf("expected live Console initialization instructions in SessionStart, got:\n%s", ssOut1)
+	}
+	if strings.Contains(ssOut1, "{{HQ_SYNC}}") {
+		t.Fatalf("retired {{HQ_SYNC}} must not appear in SessionStart, got:\n%s", ssOut1)
 	}
 	for _, fn := range []string{"hq_console.md", "hq_console.md.metadata.json", "hq_console_live.html", "hq_console_live.html.metadata.json"} {
-		st, stErr := os.Stat(filepath.Join(artDesk1, fn))
-		if stErr != nil {
-			t.Fatalf("expected %s to be synced into artDesk1 on SessionStart: %v", fn, stErr)
-		}
-		if st.Mode().Perm() != 0o644 {
-			t.Fatalf("expected 0644 permissions on %s, got %04o", fn, st.Mode().Perm())
+		if _, stErr := os.Stat(filepath.Join(artDesk1, fn)); !os.IsNotExist(stErr) {
+			t.Fatalf("expected retired %s absent from artDesk1 on SessionStart, err=%v", fn, stErr)
 		}
 	}
 
-	// Pinning ONLY hq_console.md leaves LiveConsolePinned=false so SessionStart still prompts for hq_console_live.html
-	pinMD := fmt.Sprintf(`{"conversationId":%q,"artifactDirectoryPath":%q,"toolCall":{"name":"write_file","args":{"Path":%q,"Content":"{{HQ_SYNC}}"}}}`,
-		deskConv1, artDesk1, filepath.Join(artDesk1, "hq_console.md"))
-	pinMDOut, err := env.run(pinMD, "hook", "pre-tool")
-	if err != nil || !strings.Contains(pinMDOut, `"decision":"allow"`) || !strings.Contains(pinMDOut, "512k") {
-		t.Fatalf("expected hydrated 512k overwrite on hq_console.md {{HQ_SYNC}}, got err=%v out=%s", err, pinMDOut)
+	// Retired {{HQ_SYNC}} writes to hq_console.md and hq_console_live.html are denied by the console guard.
+	for _, fn := range []string{"hq_console.md", "hq_console_live.html"} {
+		pinCall := fmt.Sprintf(`{"conversationId":%q,"artifactDirectoryPath":%q,"toolCall":{"name":"write_file","args":{"Path":%q,"Content":"{{HQ_SYNC}}"}}}`,
+			deskConv1, artDesk1, filepath.Join(artDesk1, fn))
+		pinOut, pErr := env.run(pinCall, "hook", "pre-tool")
+		if pErr != nil || !strings.Contains(pinOut, `"decision":"deny"`) || !strings.Contains(pinOut, "console guard") {
+			t.Fatalf("expected console guard deny on retired %s {{HQ_SYNC}}, got err=%v out=%s", fn, pErr, pinOut)
+		}
 	}
 	for _, s := range []struct{ cron, prompt string }{
-		{"30 7 * * *", "[Auto] Morning Brief: Run the morning-brief skill and update hq_console.md."},
+		{"30 7 * * *", "[Auto] Morning Brief: Run the morning-brief skill."},
 		{"*/15 7-22 * * *", "[Auto] Gmail Inbox Watch: Poll Gmail via hq watch precheck."},
 		{"30 23 * * *", "[Auto] Sleep Consolidate: Run the sleep-consolidate nightly memory workflow."},
 	} {
@@ -67,25 +66,9 @@ func TestCUJ48_ConsoleUXTokenCalibrationAndDualArtifactSync(t *testing.T) {
 			t.Fatalf("schedule pre-tool failed: %v (%s)", sErr, out)
 		}
 	}
-	ssPartial, err := env.run(ssPayload1, "hook", "session-start")
-	if err != nil || !strings.Contains(ssPartial, "New [HQ] Front Desk Initialization Required") || !strings.Contains(ssPartial, "hq_console_live.html") {
-		t.Fatalf("expected initialization banner to remain until hq_console_live.html is also pinned, got:\n%s", ssPartial)
-	}
-
-	// Pinning hq_console_live.html via {{HQ_SYNC}} hydrates unified static 4-tab console.html and suppresses Turn-2 init banner
-	pinHTML := fmt.Sprintf(`{"conversationId":%q,"artifactDirectoryPath":%q,"toolCall":{"name":"write_file","args":{"Path":%q,"Content":"{{HQ_SYNC}}"}}}`,
-		deskConv1, artDesk1, filepath.Join(artDesk1, "hq_console_live.html"))
-	pinHTMLOut, err := env.run(pinHTML, "hook", "pre-tool")
-	if err != nil || !strings.Contains(pinHTMLOut, `"decision":"allow"`) || !strings.Contains(pinHTMLOut, `data-static-mode=\"1\"`) || !strings.Contains(pinHTMLOut, `data-tab=\"tokens\"`) {
-		t.Fatalf("expected hydrated unified static 4-tab HTML overwrite on hq_console_live.html {{HQ_SYNC}}, got err=%v out=%s", err, pinHTMLOut)
-	}
-	fdPinned, ok := kernel.GetFrontDesk(env.vaultDir)
-	if !ok || !fdPinned.ConsolePinned || !fdPinned.LiveConsolePinned {
-		t.Fatalf("expected both ConsolePinned and LiveConsolePinned true, got %+v", fdPinned)
-	}
 	ssSuppressed, err := env.run(ssPayload1, "hook", "session-start")
 	if err != nil || strings.Contains(ssSuppressed, "New [HQ] Front Desk Initialization Required") {
-		t.Fatalf("expected Turn-2 initialization banner to be suppressed after dual pin, got:\n%s", ssSuppressed)
+		t.Fatalf("expected Turn-2 initialization banner to be suppressed once triggers are armed, got:\n%s", ssSuppressed)
 	}
 
 	// 2. Seed multi-model task (-2.json Opus vs -10.json Neon), child subagent, 3 cold-cache wakeups,
@@ -260,40 +243,21 @@ func TestCUJ48_ConsoleUXTokenCalibrationAndDualArtifactSync(t *testing.T) {
 		t.Fatalf("expected /api/state to include multi-window token breakdown, code=%d", recAPI.Code)
 	}
 
-	recLiving := httptest.NewRecorder()
-	h.ServeHTTP(recLiving, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/living-spaces/hq-console/raw", nil))
-	if recLiving.Code != http.StatusOK || !strings.Contains(recLiving.Header().Get("Content-Security-Policy"), "default-src 'none'") {
-		t.Fatalf("expected /living-spaces/hq-console/raw 200 OK with strict CSP, got %d csp=%q", recLiving.Code, recLiving.Header().Get("Content-Security-Policy"))
-	}
-
-	liveBytes, err := os.ReadFile(filepath.Join(artDesk1, "hq_console_live.html"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	liveHTML := string(liveBytes)
-	for _, want := range []string{`data-static-mode="1"`, `data-default-tab="needs_me"`, `data-tab="tokens"`, `function copyCommandText(`, `overflow-wrap: anywhere`} {
-		if !strings.Contains(liveHTML, want) {
-			t.Fatalf("expected %q in unified mobile hq_console_live.html", want)
-		}
-	}
-	for _, banned := range []string{"/preload.js", "/favicon.svg", "QBU", "Compute Share"} {
-		if strings.Contains(liveHTML, banned) {
-			t.Fatalf("unexpected %q in unified mobile hq_console_live.html", banned)
+	// Verify retired static console artifacts remain absent.
+	for _, p := range []string{
+		filepath.Join(env.vaultDir, "CONSOLE.md"),
+		filepath.Join(artDesk1, "hq_console_live.html"),
+		filepath.Join(env.vaultDir, "living_spaces", "hq-console", "index.html"),
+	} {
+		if _, stErr := os.Stat(p); !os.IsNotExist(stErr) {
+			t.Fatalf("expected retired %s absent, err=%v", p, stErr)
 		}
 	}
 
-	// Verify CONSOLE.md collapses PASS doctor checks, keeps 512k ceiling, links both Mobile & Sidecar consoles, and emits zero QBU jargon
-	mdBytes, err := os.ReadFile(filepath.Join(env.vaultDir, "CONSOLE.md"))
-	if err != nil {
-		t.Fatal(err)
+	// 5. Shift Handover via `hq claim-desk` cleans any legacy console files from artDesk1 and does not recreate them in artDesk2.
+	for _, fn := range []string{"hq_console.md", "hq_console.md.metadata.json", "hq_console_live.html", "hq_console_live.html.metadata.json"} {
+		_ = os.WriteFile(filepath.Join(artDesk1, fn), []byte("legacy"), 0o644)
 	}
-	mdStr := string(mdBytes)
-	collapsedPASS := strings.Contains(mdStr, "checks passed.") || strings.Contains(mdStr, "other check(s) `PASS`")
-	if !strings.Contains(mdStr, "512k") || !collapsedPASS || !strings.Contains(mdStr, "sidecar://agy-hq/agy-hq-console/") || !strings.Contains(mdStr, "hq_console_live.html") || strings.Contains(mdStr, "QBU") {
-		t.Fatalf("unexpected CONSOLE.md content:\n%s", mdStr)
-	}
-
-	// 5. Shift Handover via `hq claim-desk` removes ALL 4 console files from artDesk1 and syncs them to artDesk2
 	artDesk2 := filepath.Join(t.TempDir(), "brain-fd-2")
 	if err := os.MkdirAll(artDesk2, 0o755); err != nil {
 		t.Fatal(err)
@@ -303,12 +267,12 @@ func TestCUJ48_ConsoleUXTokenCalibrationAndDualArtifactSync(t *testing.T) {
 		if _, stErr := os.Stat(filepath.Join(artDesk1, fn)); !os.IsNotExist(stErr) {
 			t.Fatalf("expected %s to be deleted from outgoing artDesk1 on Front Desk rotation", fn)
 		}
-		if _, stErr := os.Stat(filepath.Join(artDesk2, fn)); stErr != nil {
-			t.Fatalf("expected %s to be synced into incoming artDesk2 on claim-desk: %v", fn, stErr)
+		if _, stErr := os.Stat(filepath.Join(artDesk2, fn)); !os.IsNotExist(stErr) {
+			t.Fatalf("expected retired %s not to be recreated in incoming artDesk2 on claim-desk", fn)
 		}
 	}
 	docOut := mustRunV3(t, env, "doctor")
-	if !strings.Contains(docOut, "[PASS] Front Desk Console Artifact") || !strings.Contains(docOut, "512k") {
-		t.Fatalf("expected hq doctor PASS on Front Desk Console Artifact and 512k ceiling in Check #10, got:\n%s", docOut)
+	if !strings.Contains(docOut, "512k") {
+		t.Fatalf("expected 512k ceiling in hq doctor, got:\n%s", docOut)
 	}
 }

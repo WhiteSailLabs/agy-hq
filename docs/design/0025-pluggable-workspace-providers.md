@@ -568,7 +568,7 @@ This section records how the first landing behaves and every deviation from §16
 | Acquire/rollback, adopt, handoff, unbind, remove/own, archive/reopen/compact/prune, daemon refresh, built-in `core/git-worktree` | [`internal/kernel/workspace_lifecycle.go`](../../internal/kernel/workspace_lifecycle.go) and its `workspace_*.go` siblings |
 | W1, W3, `Stop` auto-binding, `SessionStart` sections | [`internal/hooks/workspace_surfaces.go`](../../internal/hooks/workspace_surfaces.go) |
 | `hq workspace …`, `hq spawn --workspace`, `hq subagent --workspace` | [`cmd/hq/workspace_cli.go`](../../cmd/hq/workspace_cli.go) |
-| `CONSOLE.md` section, Task Board badge, read-only WebUI cards | [`internal/webui/workspaces.go`](../../internal/webui/workspaces.go) |
+| Task Board badge, read-only WebUI cards *(static `CONSOLE.md` renderer `workspaces.go` retired in RFC-0039 Call #4)* | [`internal/webui/assets/console.html`](../../internal/webui/assets/console.html) |
 | End-to-end journey | `TestCUJ41_PluggableWorkspaceProviders` ([CUJ-41](../product/0003-critical-user-journeys.md)) |
 
 ### 17.2 Deviations and Clarifications

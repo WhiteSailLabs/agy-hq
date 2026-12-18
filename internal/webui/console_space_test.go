@@ -53,41 +53,15 @@ func TestSyncConsoleLiveArtifactUnifiedTemplateAndCSPSandbox(t *testing.T) {
 		t.Fatalf("SyncMarkdownConsole: %v", err)
 	}
 
-	// 1. Verify hq_console_live.html + metadata exist in Front Desk ArtifactDir (Mobile Artifact Pane ready!)
-	liveHTMLPath := filepath.Join(artDir, "hq_console_live.html")
-	liveBytes, err := os.ReadFile(liveHTMLPath)
-	if err != nil {
-		t.Fatalf("expected hq_console_live.html in Front Desk artifact dir: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(artDir, "hq_console_live.html.metadata.json")); err != nil {
-		t.Fatalf("expected hq_console_live.html.metadata.json: %v", err)
-	}
-	liveHTML := string(liveBytes)
-	for _, want := range []string{
-		`data-static-mode="1"`,
-		`data-default-tab="needs_me"`,
-		`data-tab="needs_me"`,
-		`data-tab="work"`,
-		`data-tab="tokens"`,
-		`data-tab="ops"`,
-		`data-win="30d"`,
-		`function copyCommandText(`,
-		`overflow-wrap: anywhere`,
-		`SNAPSHOT`,
-		`512k`,
+	// 1. Verify retired static console artifacts are NOT created, while custom Living Space IS auto-synced.
+	for _, retired := range []string{
+		filepath.Join(vaultDir, "CONSOLE.md"),
+		filepath.Join(artDir, "hq_console.md"),
+		filepath.Join(artDir, "hq_console_live.html"),
+		filepath.Join(living.SpaceDir(vaultDir, ConsoleLivingSpaceSlug), "index.html"),
 	} {
-		if !strings.Contains(liveHTML, want) {
-			t.Fatalf("expected %q in unified hq_console_live.html", want)
-		}
-	}
-	for _, banned := range []string{"/preload.js", "/favicon.svg", `href="/living-spaces/uk-trip-test"`, "QBU", "Compute Share", "/ 256k"} {
-		if strings.Contains(liveHTML, banned) {
-			t.Fatalf("expected zero %q in offline static hq_console_live.html", banned)
-		}
-	}
-	for _, wantSpace := range []string{`space_uk-trip-test.html`, `data-hq-action="space-refresh"`, `data-hq-action="space-export"`} {
-		if !strings.Contains(liveHTML, wantSpace) {
-			t.Fatalf("expected %q for custom Living Space in static hq_console_live.html", wantSpace)
+		if _, err := os.Stat(retired); !os.IsNotExist(err) {
+			t.Fatalf("expected retired static artifact %s absent, err=%v", retired, err)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(artDir, "space_uk-trip-test.html")); err != nil {
@@ -96,21 +70,48 @@ func TestSyncConsoleLiveArtifactUnifiedTemplateAndCSPSandbox(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(artDir, "space_uk-trip-test.html.metadata.json")); err != nil {
 		t.Fatalf("expected custom Living Space metadata in Front Desk artifact dir: %v", err)
 	}
-	mdBytes, _ := os.ReadFile(filepath.Join(vaultDir, "CONSOLE.md"))
-	if !strings.Contains(string(mdBytes), "space_uk-trip-test.html") {
-		t.Fatalf("expected CONSOLE.md to include mobile Artifact link for custom Living Space")
-	}
 
-	// Verify bootstrap JSON in static HTML parses cleanly (no double-encoding)
+	// 2. Verify live GET / renders unified 4-tab console with needs_me default and omits needsMeHTML in bootstrap JSON.
+	h := NewHandler(vaultDir)
+	recLive := httptest.NewRecorder()
+	h.ServeHTTP(recLive, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/", nil))
+	if recLive.Code != http.StatusOK {
+		t.Fatalf("GET / failed: %d", recLive.Code)
+	}
+	liveHTML := recLive.Body.String()
+	for _, want := range []string{
+		`data-default-tab="needs_me"`,
+		`data-tab="needs_me"`,
+		`data-tab="work"`,
+		`data-tab="tokens"`,
+		`data-tab="ops"`,
+		`data-win="30d"`,
+		`overflow-wrap: anywhere`,
+		`512k`,
+		`/living-spaces/uk-trip-test`,
+		`Open Sandboxed Space`,
+	} {
+		if !strings.Contains(liveHTML, want) {
+			t.Fatalf("expected %q in live console HTML", want)
+		}
+	}
+	for _, banned := range []string{`data-static-mode="1"`, "QBU", "Compute Share", "/ 256k"} {
+		if strings.Contains(liveHTML, banned) {
+			t.Fatalf("expected zero %q in live console HTML", banned)
+		}
+	}
 	const bootOpen = `<script id="hq-bootstrap-state" type="application/json">`
 	startIdx := strings.Index(liveHTML, bootOpen)
 	if startIdx < 0 {
-		t.Fatalf("missing bootstrap JSON script tag in hq_console_live.html")
+		t.Fatalf("missing bootstrap JSON script tag in live GET /")
 	}
 	rest := liveHTML[startIdx+len(bootOpen):]
 	endIdx := strings.Index(rest, "</script>")
 	if endIdx < 0 {
-		t.Fatalf("unterminated bootstrap JSON script tag in hq_console_live.html")
+		t.Fatalf("unterminated bootstrap JSON script tag in live GET /")
+	}
+	if strings.Contains(rest[:endIdx], `"needsMeHTML"`) {
+		t.Fatalf("live GET / bootstrap JSON must omit needsMeHTML")
 	}
 	var bootPayload struct {
 		Observability struct {
@@ -120,60 +121,19 @@ func TestSyncConsoleLiveArtifactUnifiedTemplateAndCSPSandbox(t *testing.T) {
 		} `json:"observability"`
 	}
 	if err := json.Unmarshal([]byte(rest[:endIdx]), &bootPayload); err != nil {
-		t.Fatalf("static hq_console_live.html bootstrap JSON must parse directly: %v", err)
+		t.Fatalf("live bootstrap JSON must parse directly: %v", err)
 	}
 	if bootPayload.Observability.Budget.ContextCeilingTokens != 512_000 {
-		t.Fatalf("expected 512000 context ceiling in static bootstrap JSON, got %d", bootPayload.Observability.Budget.ContextCeilingTokens)
+		t.Fatalf("expected 512000 context ceiling in bootstrap JSON, got %d", bootPayload.Observability.Budget.ContextCeilingTokens)
 	}
-
-	// 2. After steady-state sync (Check #4 settled to PASS), a repeat SyncMarkdownConsole skips hq_console_live.html rewrite
-	if _, err := os.Stat(filepath.Join(living.SpaceDir(vaultDir, ConsoleLivingSpaceSlug), "index.html")); err != nil {
-		t.Fatalf("expected living_spaces/hq-console/index.html: %v", err)
-	}
-	if err := SyncMarkdownConsole(vaultDir); err != nil {
-		t.Fatalf("steady-state warm SyncMarkdownConsole: %v", err)
-	}
-	oldTS := time.Now().Add(-2 * time.Minute)
-	_ = os.Chtimes(liveHTMLPath, oldTS, oldTS)
-	if err := SyncMarkdownConsole(vaultDir); err != nil {
-		t.Fatalf("repeat SyncMarkdownConsole: %v", err)
-	}
-	stAfter, err := os.Stat(liveHTMLPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !stAfter.ModTime().Equal(oldTS.Truncate(time.Second)) && stAfter.ModTime().Sub(oldTS) > time.Second {
-		t.Fatalf("expected unchanged steady-state body to skip hq_console_live.html rewrite")
-	}
-
-	// 3. Verify /living-spaces/hq-console/raw serves 200 OK with strict default-src 'none' CSP
-	h := NewHandler(vaultDir)
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/living-spaces/hq-console/raw", nil)
+	// Custom Living Space raw endpoint remains served with strict CSP.
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/living-spaces/uk-trip-test/raw", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Security-Policy"), "default-src 'none'") {
-		t.Fatalf("expected 200 + strict CSP on /living-spaces/hq-console/raw, got %d csp=%q", rec.Code, rec.Header().Get("Content-Security-Policy"))
+		t.Fatalf("expected 200 + strict CSP on custom /living-spaces/uk-trip-test/raw, got %d csp=%q", rec.Code, rec.Header().Get("Content-Security-Policy"))
 	}
-	if !strings.Contains(rec.Body.String(), `data-static-mode="1"`) {
-		t.Fatalf("expected /living-spaces/hq-console/raw to serve unified static console.html")
-	}
-
-	// 4. Live GET / bootstrap JSON must omit needsMeHTML (no double-embedding), and
-	// SyncConsoleLiveArtifact must rewrite hq_console_live.html when StaticNeedsMeHash changes
-	// even if CONSOLE.md body is unchanged (e.g., new LATER brief_rollup or tainted card text).
-	recLive := httptest.NewRecorder()
-	h.ServeHTTP(recLive, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/", nil))
-	liveBody := recLive.Body.String()
-	bStart := strings.Index(liveBody, bootOpen)
-	if bStart < 0 {
-		t.Fatalf("missing bootstrap JSON in live GET /")
-	}
-	bRest := liveBody[bStart+len(bootOpen):]
-	bEnd := strings.Index(bRest, "</script>")
-	if strings.Contains(bRest[:bEnd], `"needsMeHTML"`) {
-		t.Fatalf("live GET / bootstrap JSON must omit needsMeHTML")
-	}
-	// Add a brief_rollup FYI item (not in CONSOLE.md, only in LATER inside needsMe partial).
+	// Adding a LATER brief_rollup updates live GET / HTML.
 	if _, _, err := outbox.Add(vaultDir, outbox.OutboxItem{
 		ID:            "fyi-hash-1",
 		Tier:          outbox.TierBriefRollup,
@@ -184,17 +144,10 @@ func TestSyncConsoleLiveArtifactUnifiedTemplateAndCSPSandbox(t *testing.T) {
 	}, now); err != nil {
 		t.Fatal(err)
 	}
-	oldTS2 := time.Now().Add(-2 * time.Minute)
-	_ = os.Chtimes(liveHTMLPath, oldTS2, oldTS2)
-	if err := SyncMarkdownConsole(vaultDir); err != nil {
-		t.Fatalf("SyncMarkdownConsole after LATER add: %v", err)
-	}
-	updatedHTML, err := os.ReadFile(liveHTMLPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(updatedHTML), "Digest update for hash check") {
-		t.Fatalf("expected SyncConsoleLiveArtifact to rewrite hq_console_live.html when NeedsMeHash changed")
+	recLive2 := httptest.NewRecorder()
+	h.ServeHTTP(recLive2, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/", nil))
+	if !strings.Contains(recLive2.Body.String(), "Digest update for hash check") {
+		t.Fatalf("expected live GET / to render newly added LATER item")
 	}
 }
 
@@ -213,12 +166,8 @@ func TestConsole4TabSmartDefaultAndTokensUX(t *testing.T) {
 	if err := SyncMarkdownConsole(vaultDir); err != nil {
 		t.Fatalf("SyncMarkdownConsole: %v", err)
 	}
-	liveBytes, err := os.ReadFile(filepath.Join(artDir, "hq_console_live.html"))
-	if err != nil {
-		t.Fatalf("read hq_console_live.html: %v", err)
-	}
-	if !strings.Contains(string(liveBytes), `data-default-tab="work"`) {
-		t.Fatalf("expected default tab 'work' in hq_console_live.html when 0 pending actions and >=1 active task")
+	if _, err := os.Stat(filepath.Join(artDir, "hq_console_live.html")); !os.IsNotExist(err) {
+		t.Fatalf("expected retired hq_console_live.html absent, err=%v", err)
 	}
 
 	h := NewHandler(vaultDir)

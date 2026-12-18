@@ -165,30 +165,6 @@ func RunWithObs(vaultDir string, precomputedObs *obs.DashboardSummary) []CheckRe
 			Status: "PASS",
 			Detail: fmt.Sprintf("Claimed by %s", fd.ConversationID),
 		})
-		artDir := strings.TrimSpace(fd.ArtifactDir)
-		if artDir != "" {
-			artPath := filepath.Join(artDir, "hq_console.md")
-			metaPath := filepath.Join(artDir, "hq_console.md.metadata.json")
-			livePath := filepath.Join(artDir, "hq_console_live.html")
-			liveMeta := filepath.Join(artDir, "hq_console_live.html.metadata.json")
-			_, errArt := os.Stat(artPath)
-			_, errMeta := os.Stat(metaPath)
-			_, errLive := os.Stat(livePath)
-			_, errLiveMeta := os.Stat(liveMeta)
-			if errArt == nil && errMeta == nil && errLive == nil && errLiveMeta == nil {
-				results = append(results, CheckResult{
-					Name:   "Front Desk Console Artifact",
-					Status: "PASS",
-					Detail: fmt.Sprintf("Synced hq_console.md & hq_console_live.html at %s (mdPinned=%v, livePinned=%v)", artDir, fd.ConsolePinned, fd.LiveConsolePinned),
-				})
-			} else {
-				results = append(results, CheckResult{
-					Name:   "Front Desk Console Artifact",
-					Status: "WARN",
-					Detail: fmt.Sprintf("Missing console artifact(s) in %s; run './bin/hq console'", artDir),
-				})
-			}
-		}
 	} else if convID := vault.ResolveConversationID(); convID != "" {
 		if !kernel.IsSubagentConversation(vaultDir, convID) {
 			results = append(results, CheckResult{
@@ -837,7 +813,7 @@ func runSidecarSandboxCheck(vaultDir string) CheckResult {
 		return CheckResult{
 			Name:   "Console Sidecar Sandbox",
 			Status: "WARN",
-			Detail: "no global plugin or standalone sidecar installed (host sidecar discovery requires `hq plugin install --global` or `--console-sidecar`; only static hq_console_live.html is available)",
+			Detail: "no global plugin or standalone sidecar installed (host sidecar discovery requires `hq plugin install --global` or `--console-sidecar`; open http://127.0.0.1:4242 directly in a browser)",
 		}
 	}
 	raw, err := os.ReadFile(manifestPath)

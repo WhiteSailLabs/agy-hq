@@ -943,34 +943,6 @@ func handlePreToolProtectedWrites(w io.Writer, vaultDir string, payload ToolCall
 	return false, nil
 }
 
-func hydrateConsoleSyncContent(vaultDir string, fd kernel.FrontDeskLease, isLiveHTML bool) (string, string) {
-	artDir := strings.TrimSpace(fd.ArtifactDir)
-	if isLiveHTML {
-		candidates := []string{}
-		if artDir != "" {
-			candidates = append(candidates, filepath.Join(artDir, "hq_console_live.html"))
-		}
-		candidates = append(candidates, filepath.Join(vaultDir, "living_spaces", "hq-console", "index.html"))
-		for _, p := range candidates {
-			if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
-				return string(b), "Live Interactive [HQ] Console (Mobile & Artifact Pane) — Needs Me, Work, Memory, Tokens, and Ops"
-			}
-		}
-		return "", ""
-	}
-	candidates := []string{}
-	if artDir != "" {
-		candidates = append(candidates, filepath.Join(artDir, "hq_console.md"))
-	}
-	candidates = append(candidates, filepath.Join(vaultDir, "CONSOLE.md"))
-	for _, p := range candidates {
-		if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
-			return string(b), "Live [HQ] Front Desk Console & Task Board"
-		}
-	}
-	return "", ""
-}
-
 func isScheduleBoolArgTrue(raw interface{}) bool {
 	switch v := raw.(type) {
 	case bool:
@@ -1033,47 +1005,13 @@ func enforceFrontDeskGuardrails(w io.Writer, vaultDir string, payload ToolCallPa
 			return writePreToolDeny(w, "Blocked by agy-hq Front Desk non-blocking policy: Do not edit source code or worktree files inline on the [HQ] Front Desk thread. Delegate coding and multi-file edits to a background subagent via invoke_subagent (in local/worktrees/<repo>-<task>/) or ./bin/hq spawn so the Front Desk stays unblocked.")
 		}
 
+		_ = mutatedConsole
 		baseName := filepath.Base(cleanPath)
-		isMDConsole := baseName == "hq_console.md"
-		isLiveConsole := baseName == "hq_console_live.html"
-		wasMDPinned := fd.ConsolePinned
-		wasLivePinned := fd.LiveConsolePinned
-		if isMDConsole && !wasMDPinned {
-			_ = kernel.MarkConsolePinned(vaultDir, payload.ConversationID)
-			if mutatedConsole != nil {
-				*mutatedConsole = true
-			}
-		}
-		if isLiveConsole && !wasLivePinned {
-			_ = kernel.MarkLiveConsolePinned(vaultDir, payload.ConversationID)
-			if mutatedConsole != nil {
-				*mutatedConsole = true
-			}
-		}
-
-		if payload.ToolCall.Name == "write_file" && (isMDConsole || isLiveConsole) {
+		if payload.ToolCall.Name == "write_file" && (baseName == "hq_console.md" || baseName == "hq_console_live.html") {
 			rawContent, _ := payload.ToolCall.Args["Content"].(string)
 			trimmed := strings.TrimSpace(rawContent)
 			if trimmed == "{{HQ_SYNC}}" || trimmed == "" {
-				if hydrated, defaultSummary := hydrateConsoleSyncContent(vaultDir, fd, isLiveConsole); hydrated != "" {
-					overwriteArgs := make(map[string]interface{}, len(payload.ToolCall.Args)+3)
-					for k, v := range payload.ToolCall.Args {
-						overwriteArgs[k] = v
-					}
-					overwriteArgs["Content"] = hydrated
-					overwriteArgs["Overwrite"] = true
-					if _, hasMeta := overwriteArgs["ArtifactMetadata"]; !hasMeta {
-						overwriteArgs["ArtifactMetadata"] = map[string]interface{}{
-							"UserFacing":      true,
-							"RequestFeedback": false,
-							"Summary":         defaultSummary,
-						}
-					}
-					return writePreToolAllowOverwrite(w, overwriteArgs)
-				}
-				if trimmed == "{{HQ_SYNC}}" {
-					return writePreToolDeny(w, "Blocked by agy-hq console sync guard: ground-truth console files were not ready on disk to hydrate {{HQ_SYNC}}. Run `hq status` once to materialize CONSOLE.md and retry.")
-				}
+				return writePreToolDeny(w, "Blocked by agy-hq console guard: static hq_console.md and hq_console_live.html artifacts are retired. Use the live Interactive HQ Console sidecar (or http://127.0.0.1:4242) instead.")
 			}
 		}
 

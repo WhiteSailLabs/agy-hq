@@ -110,13 +110,16 @@ func TestLivingSpacesCSPSandboxOutboxActAndApprovalsRestageHTTP(t *testing.T) {
 		t.Fatalf("POST /api/approvals/restage failed (%d): %s", recRestage.Code, recRestage.Body.String())
 	}
 
-	// 4. Verify CONSOLE.md includes Living Spaces + collapsible Ops Inspector
+	// 4. Verify live WebUI includes Living Spaces + Ops Inspector, and SyncMarkdownConsole does not recreate retired CONSOLE.md.
 	if err := SyncMarkdownConsole(vaultDir); err != nil {
 		t.Fatal(err)
 	}
-	mdBytes, _ := os.ReadFile(filepath.Join(vaultDir, "CONSOLE.md"))
-	md := string(mdBytes)
-	if !strings.Contains(md, "Sprint Cockpit") || !strings.Contains(md, "Ops & Diagnostics Inspector") {
-		t.Fatalf("expected Living Space link and Ops Inspector in CONSOLE.md:\n%s", md)
+	if _, err := os.Stat(filepath.Join(vaultDir, "CONSOLE.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected retired CONSOLE.md absent, err=%v", err)
+	}
+	recRoot := httptest.NewRecorder()
+	h.ServeHTTP(recRoot, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/", nil))
+	if !strings.Contains(recRoot.Body.String(), "Sprint Cockpit") || !strings.Contains(recRoot.Body.String(), `data-tab="ops"`) {
+		t.Fatalf("expected Living Space link and Ops tab in live GET / HTML")
 	}
 }

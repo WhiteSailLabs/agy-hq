@@ -339,13 +339,9 @@ func main() { fmt.Println("nightly=PASS token=" + "ghp_" + strings.Repeat("a", 3
 		t.Fatalf("expected origin-bound sanitized reply on transport, got: %s", string(repliesRaw))
 	}
 
-	// Verify CONSOLE.md surfaces Delegated Peers section and `hq delegate audit` logs activity.
+	// Verify `hq console` succeeds and `hq delegate audit` logs activity (static CONSOLE.md retired).
 	if out, err := env.run("", "console"); err != nil {
 		t.Fatalf("hq console failed: %v (%s)", err, out)
-	}
-	consoleBytes, _ := os.ReadFile(filepath.Join(env.vaultDir, "CONSOLE.md"))
-	if !strings.Contains(string(consoleBytes), "Delegated Peers") {
-		t.Fatalf("expected Delegated Peers section in CONSOLE.md")
 	}
 	auditOut, err := env.run("", "delegate", "audit")
 	if err != nil || !strings.Contains(auditOut, "req-cuj43-1") {
