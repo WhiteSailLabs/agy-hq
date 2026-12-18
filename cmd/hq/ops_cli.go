@@ -351,10 +351,18 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 								return
 							}
 							pRep, pErr := pulse.RunPrecheck(context.Background(), vaultDir, pulse.PrecheckOptions{Now: now, DryRun: *dryRun})
+							sweptCount := 0
 							if pErr == nil && !*dryRun {
+								if pulse.LoadConfig(vaultDir).AutoSweepEnabled {
+									if v, vErr := needsme.LoadView(vaultDir, now, needsme.ViewOptions{}); vErr == nil && len(v.SweepEligible) > 0 {
+										if sRep, sErr := outbox.Sweep(vaultDir, v.SweepEligible, true, now); sErr == nil {
+											sweptCount = sRep.Total
+										}
+									}
+								}
 								_ = radar.SaveNeedsMeCounts(vaultDir, needsme.LoadCounts(vaultDir, now), now)
 							}
-							if (pErr == nil && (pRep.EmittedCount > 0 || pRep.ClearedCount > 0)) || wokenCount > 0 || expiredCount > 0 {
+							if (pErr == nil && (pRep.EmittedCount > 0 || pRep.ClearedCount > 0)) || sweptCount > 0 || wokenCount > 0 || expiredCount > 0 {
 								if (pErr == nil && pRep.EmittedCount > 0) || wokenCount > 0 {
 									_, _ = kernel.DispatchOutboxToFrontDesk(vaultDir, now, *dryRun)
 									_, _ = channels.SyncAndFlush(context.Background(), vaultDir, now, *dryRun)

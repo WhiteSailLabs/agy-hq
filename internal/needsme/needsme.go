@@ -243,6 +243,7 @@ type View struct {
 	ActiveMutes       []pulse.Mute                   `json:"activeMutes,omitempty"`
 	Hidden            map[string]int                 `json:"hidden,omitempty"` // non-rendered dispositions only (PR-5)
 	MetaByID          map[string]ItemMeta            `json:"metaById,omitempty"`
+	SweepEligible     map[string]string              `json:"-"`
 	NonClosedCount    int                            `json:"nonClosedCount"`
 	RenderedItemCount int                            `json:"renderedItemCount"`
 	WouldAutoClose    int                            `json:"wouldAutoClose"`
@@ -453,6 +454,7 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 		ActiveMutes:    activeMutes,
 		Hidden:         make(map[string]int),
 		MetaByID:       make(map[string]ItemMeta),
+		SweepEligible:  make(map[string]string),
 		ClassifyCtx:    ctx,
 		Pending:        pending,
 		NewlyExpired:   newlyExpired,
@@ -496,6 +498,11 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 		view.NonClosedCount++
 		if isSweepEligible(it, res, now) {
 			view.WouldAutoClose++
+			if strings.TrimSpace(res.Reason) != "" {
+				view.SweepEligible[it.ID] = string(res.Disposition) + "(" + strings.TrimSpace(res.Reason) + ")"
+			} else {
+				view.SweepEligible[it.ID] = string(res.Disposition)
+			}
 		}
 
 		switch res.Disposition {

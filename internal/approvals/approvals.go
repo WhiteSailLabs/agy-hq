@@ -2,6 +2,7 @@ package approvals
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -9,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1036,20 +1038,24 @@ func LoadInterventions(vaultDir string) ([]InterventionRecord, error) {
 	}
 	defer f.Close()
 	var out []InterventionRecord
-	scanner := bufio.NewScanner(f)
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, 1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
+	reader := bufio.NewReaderSize(f, 64*1024)
+	for {
+		rawLine, rErr := reader.ReadBytes('\n')
+		line := bytes.TrimSpace(rawLine)
+		if len(line) > 0 {
+			var rec InterventionRecord
+			if json.Unmarshal(line, &rec) == nil {
+				out = append(out, rec)
+			}
 		}
-		var rec InterventionRecord
-		if json.Unmarshal([]byte(line), &rec) == nil {
-			out = append(out, rec)
+		if rErr != nil {
+			if errors.Is(rErr, io.EOF) {
+				break
+			}
+			return out, rErr
 		}
 	}
-	return out, scanner.Err()
+	return out, nil
 }
 
 func cleanupForwardTempDir(prop Proposal) {

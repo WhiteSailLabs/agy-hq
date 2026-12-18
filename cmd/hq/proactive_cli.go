@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -588,8 +589,64 @@ func runOutboxCLI(vaultDir string, args []string) {
 		}
 		fmt.Printf("Reopened outbox item %s (status=%s)\n", updated.ID, updated.Status)
 
+	case "sweep":
+		fs := flag.NewFlagSet("outbox sweep", flag.ExitOnError)
+		dryRun := fs.Bool("dry-run", false, "Preview counts by reason without modifying items.jsonl (default)")
+		apply := fs.Bool("apply", false, "Back up items.jsonl, expire eligible rows, and write an undo journal")
+		undoTS := fs.String("undo", "", "Restore rows expired by a prior sweep timestamp (YYYYMMDDTHHMMSSZ)")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(rest)
+		_ = dryRun
+		if *apply && strings.TrimSpace(*undoTS) != "" {
+			fatalf("hq outbox sweep: --apply and --undo are mutually exclusive")
+		}
+		if ts := strings.TrimSpace(*undoTS); ts != "" {
+			denyIfCallerRestricted(vaultDir, "outbox sweep --undo")
+			restored, err := outbox.UndoSweep(vaultDir, ts, now)
+			dieIfErr("hq outbox sweep --undo failed", err)
+			if restored > 0 {
+				syncConsoleIfAllowed(vaultDir)
+			}
+			if *asJSON {
+				printJSON(map[string]interface{}{"timestamp": ts, "restored": restored})
+				return
+			}
+			fmt.Printf("Restored %d outbox item(s) from sweep %s\n", restored, ts)
+			return
+		}
+		if *apply {
+			denyIfCallerRestricted(vaultDir, "outbox sweep --apply")
+		}
+		view, err := needsme.LoadView(vaultDir, now, needsme.ViewOptions{})
+		dieIfErr("hq outbox sweep failed", err)
+		rep, err := outbox.Sweep(vaultDir, view.SweepEligible, *apply, now)
+		dieIfErr("hq outbox sweep failed", err)
+		if *apply && rep.Total > 0 {
+			syncConsoleIfAllowed(vaultDir)
+		}
+		if *asJSON {
+			printJSON(rep)
+			return
+		}
+		mode := "DRY-RUN"
+		if rep.Applied {
+			mode = "APPLIED"
+		}
+		fmt.Printf("Outbox sweep [%s] ts=%s total=%d\n", mode, rep.Timestamp, rep.Total)
+		var reasons []string
+		for r := range rep.ByReason {
+			reasons = append(reasons, r)
+		}
+		sort.Strings(reasons)
+		for _, r := range reasons {
+			fmt.Printf("  - %s: %d\n", r, rep.ByReason[r])
+		}
+		if rep.Applied && rep.Total > 0 {
+			fmt.Printf("Undo with: hq outbox sweep --undo=%s\n", rep.Timestamp)
+		}
+
 	default:
-		fmt.Fprintf(os.Stderr, "unknown outbox subcommand: %s (expected add, list, act, resolve, dismiss, snooze, reopen, or eval)\n", sub)
+		fmt.Fprintf(os.Stderr, "unknown outbox subcommand: %s (expected add, list, act, resolve, dismiss, snooze, reopen, sweep, or eval)\n", sub)
 		os.Exit(1)
 	}
 }

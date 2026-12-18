@@ -18,6 +18,7 @@ type Config struct {
 	MinSlotBuffer       time.Duration   `json:"minSlotBuffer"`
 	StaleDraftAge       time.Duration   `json:"staleDraftAge"`
 	WorkspaceNeedsDwell time.Duration   `json:"workspaceNeedsDwell"`
+	AutoSweepEnabled    bool            `json:"autoSweepEnabled"`
 }
 
 // DefaultConfig returns locale- and domain-neutral RFC-0027 defaults.
@@ -68,6 +69,8 @@ func ParseConfig(content string) Config {
 			if d, err := time.ParseDuration(val); err == nil && d >= 0 {
 				cfg.WorkspaceNeedsDwell = d
 			}
+		case "auto_sweep_enabled":
+			cfg.AutoSweepEnabled = strings.EqualFold(val, "true") || val == "1" || strings.EqualFold(val, "yes")
 		case "countdown_horizons":
 			items, isList := yamlmini.ParseInlineList(rawVal)
 			if !isList {
