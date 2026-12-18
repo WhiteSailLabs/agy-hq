@@ -585,7 +585,7 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 		switch res.Disposition {
 		case outbox.DispAsk:
 			view.RenderedItemCount++
-			card := buildAskCard(entry, muteStore, now)
+			card := buildAskCard(entry, now)
 			view.Decide = append(view.Decide, card)
 			view.MetaByID[card.ID] = buildAskMeta(entry, card, "ask")
 		case outbox.DispAskStale:
@@ -732,11 +732,6 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 		deriveViewRouting(vaultDir, &view, tasks, wsEntries, allGoals, pendingSet, intSum.ForwardedTo, tl, opts, now)
 	}
 	return view, nil
-}
-
-// IsSweepEligible reports whether a non-closed classified item qualifies for Phase 4 auto-expiry.
-func IsSweepEligible(it outbox.OutboxItem, res outbox.ClassifyResult, now time.Time) bool {
-	return isSweepEligible(it, res, now)
 }
 
 func isSweepEligible(it outbox.OutboxItem, res outbox.ClassifyResult, now time.Time) bool {

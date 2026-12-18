@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/living"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/store"
@@ -117,31 +116,8 @@ func computeObsStateStamp(vaultDir string) int64 {
 	return stamp
 }
 
-func proposalDraftPayload(p approvals.Proposal) string {
-	if p.Metadata != nil {
-		if dp := p.Metadata["draftPayload"]; dp != "" {
-			return dp
-		}
-		if bp := p.Metadata["bodyPreview"]; bp != "" {
-			return bp
-		}
-	}
-	return ""
-}
-
 func consoleTemplateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"shortSHA": func(s string) string {
-			if len(s) > 12 {
-				return s[:12]
-			}
-			return s
-		},
-		"draftPayload": proposalDraftPayload,
-		"displayCmd": func(p approvals.Proposal) string {
-			return approvals.DisplayCommand(p.Command, p.CommandArgv)
-		},
-		"base": filepath.Base,
 		"mulf": func(a, b float64) float64 {
 			return a * b
 		},
@@ -160,7 +136,6 @@ func consoleTemplateFuncs() template.FuncMap {
 		"actionCount": ConsoleActionCount,
 		"defaultTab":  ConsoleDefaultTab,
 		"stateJSON":   StateBootstrapJSON,
-		"add":         func(a, b int) int { return a + b },
 		"sub":         func(a, b int) int { return a - b },
 		"joinComma":   func(s []string) string { return strings.Join(s, ", ") },
 		"dict": func(kv ...interface{}) map[string]interface{} {

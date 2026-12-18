@@ -358,14 +358,8 @@ type MineStats struct {
 	Degraded              bool `json:"degraded"`
 }
 
-// MineSinceWatermark runs Mine starting from the last committed sleep-consolidate watermark
-// (scanning all unarchived hot journals when no dream cursor exists yet).
-func MineSinceWatermark(rootDir, vaultDir string) ([]FrictionEvent, error) {
-	evs, _, err := MineSinceWatermarkWithStats(rootDir, vaultDir)
-	return evs, err
-}
-
-// MineSinceWatermarkWithStats runs MineSinceWatermark and returns transcript readability stats
+// MineSinceWatermarkWithStats runs Mine starting from the last committed sleep-consolidate watermark
+// (scanning all unarchived hot journals when no dream cursor exists yet) and returns transcript readability stats
 // so callers can surface SANDBOX_DEGRADED loudly when sibling transcripts cannot be opened.
 func MineSinceWatermarkWithStats(rootDir, vaultDir string) ([]FrictionEvent, MineStats, error) {
 	now := time.Now().UTC()

@@ -137,12 +137,6 @@ func Begin(vaultDir, name string, attrs ...KV) *Span {
 	}
 }
 
-// Start is a concise defer-friendly helper: `defer metrics.Start(vaultDir, "cli.status")(nil)`.
-func Start(vaultDir, name string, attrs ...KV) func(error) {
-	sp := Begin(vaultDir, name, attrs...)
-	return sp.End
-}
-
 // Attr attaches or updates a sanitized low-cardinality attribute on the span.
 func (s *Span) Attr(key, val string) {
 	if s == nil || s.ended {

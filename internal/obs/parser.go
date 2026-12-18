@@ -1065,15 +1065,6 @@ func NewTurnSliceScanner(stepStartIdx int) *TurnSliceScanner {
 	}
 }
 
-// ObserveLine feeds one JSONL line from transcript.jsonl into the accumulator.
-func (s *TurnSliceScanner) ObserveLine(raw []byte) {
-	var st transcript.RawStep
-	if json.Unmarshal(raw, &st) != nil {
-		return
-	}
-	s.ObserveStep(st)
-}
-
 // ObserveStep feeds an already-decoded RawStep into the accumulator (avoiding duplicate JSON unmarshal).
 func (s *TurnSliceScanner) ObserveStep(st transcript.RawStep) {
 	normalizeRawStep(&st)

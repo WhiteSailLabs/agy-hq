@@ -705,7 +705,7 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 		return writeAllowWithOptionalCompactionNudge(w, vaultDir, payload)
 	}
 
-	return enforceFrontDeskGuardrails(w, vaultDir, payload, fd, ctx.roots(), mutatedConsole)
+	return enforceFrontDeskGuardrails(w, vaultDir, payload, fd, ctx.roots())
 }
 
 func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPayload, ctx *preToolSessionCtx) (bool, error) {
@@ -989,7 +989,7 @@ func frontDeskScheduleDenial(vaultDir string, args map[string]interface{}) (stri
 	return "", false
 }
 
-func enforceFrontDeskGuardrails(w io.Writer, vaultDir string, payload ToolCallPayload, fd kernel.FrontDeskLease, roots hostpaths.Roots, mutatedConsole *bool) error {
+func enforceFrontDeskGuardrails(w io.Writer, vaultDir string, payload ToolCallPayload, fd kernel.FrontDeskLease, roots hostpaths.Roots) error {
 	// Rule A: Block Direct Source/Worktree File Edits on the Front Desk (edit_file / write_file)
 	if payload.ToolCall.Name == "edit_file" || payload.ToolCall.Name == "write_file" {
 		pathArg, _ := payload.ToolCall.Args["Path"].(string)
@@ -1016,7 +1016,6 @@ func enforceFrontDeskGuardrails(w io.Writer, vaultDir string, payload ToolCallPa
 			return writePreToolDeny(w, "Blocked by agy-hq Front Desk non-blocking policy: Do not edit source code or worktree files inline on the [HQ] Front Desk thread. Delegate coding and multi-file edits to a background subagent via invoke_subagent (in local/worktrees/<repo>-<task>/) or ./bin/hq spawn so the Front Desk stays unblocked.")
 		}
 
-		_ = mutatedConsole
 		baseName := filepath.Base(cleanPath)
 		if payload.ToolCall.Name == "write_file" && (baseName == "hq_console.md" || baseName == "hq_console_live.html") {
 			rawContent, _ := payload.ToolCall.Args["Content"].(string)

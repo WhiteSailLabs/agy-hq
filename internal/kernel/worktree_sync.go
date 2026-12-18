@@ -65,17 +65,6 @@ func (t ActiveTask) AllWorktreeDirs() []string {
 	return out
 }
 
-// ExistingWorktreeDirs returns the subset of AllWorktreeDirs that currently exist as directories on disk.
-func (t ActiveTask) ExistingWorktreeDirs() []string {
-	var out []string
-	for _, d := range t.AllWorktreeDirs() {
-		if info, err := os.Stat(d); err == nil && info.IsDir() {
-			out = append(out, d)
-		}
-	}
-	return out
-}
-
 // AddWorktreeDir binds wtDir to t (setting WorktreeDir if empty, otherwise appending to WorktreeDirs).
 // Returns true if t was modified.
 func (t *ActiveTask) AddWorktreeDir(wtDir, repoRoot string) bool {

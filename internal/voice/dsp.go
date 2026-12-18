@@ -140,25 +140,3 @@ func hannWindow(x, halfWidth float64) float64 {
 	}
 	return 0.5 * (1.0 + math.Cos(math.Pi*x/halfWidth))
 }
-
-// ComputeRMSdBFS computes the RMS level in dBFS (-96.0 for digital silence) of s16le mono PCM.
-func ComputeRMSdBFS(pcm []byte) float64 {
-	n := len(pcm) / 2
-	if n == 0 {
-		return -96.0
-	}
-	var sumSq float64
-	for i := 0; i < n; i++ {
-		s := float64(int16(binary.LittleEndian.Uint16(pcm[i*2:]))) / 32768.0
-		sumSq += s * s
-	}
-	rms := math.Sqrt(sumSq / float64(n))
-	if rms < 1e-5 {
-		return -96.0
-	}
-	db := 20.0 * math.Log10(rms)
-	if db < -96.0 {
-		return -96.0
-	}
-	return db
-}

@@ -192,7 +192,7 @@ func registerConsoleSyncRoute(mux *http.ServeMux, vaultDir, csrfToken string) {
 									_, _ = obs.SyncDailyBudgetCircuitBreaker(vaultDir, now)
 								}
 							}
-							_ = syncMarkdownConsoleWithTrigger(vaultDir, 60*time.Second, "daemon_async")
+							_ = syncMarkdownConsoleWithTrigger(vaultDir, "daemon_async")
 						}
 					}()
 					inFlight.Store(false)

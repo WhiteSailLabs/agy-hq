@@ -381,40 +381,6 @@ func BackfillFrontDeskProjectID(vaultDir string) {
 	_ = saveFrontDeskLease(vaultDir, fd)
 }
 
-// MarkConsolePinned records that the active Front Desk has pinned hq_console.md via write_file.
-func MarkConsolePinned(vaultDir, convID string) error {
-	fd, ok := GetFrontDesk(vaultDir)
-	if !ok {
-		return nil
-	}
-	if convID != "" && fd.ConversationID != convID {
-		return nil
-	}
-	if fd.ConsolePinned {
-		return nil
-	}
-	fd.ConsolePinned = true
-	fd.UpdatedAt = time.Now().Format(time.RFC3339)
-	return saveFrontDeskLease(vaultDir, fd)
-}
-
-// MarkLiveConsolePinned records that the active Front Desk has pinned hq_console_live.html via write_file.
-func MarkLiveConsolePinned(vaultDir, convID string) error {
-	fd, ok := GetFrontDesk(vaultDir)
-	if !ok {
-		return nil
-	}
-	if convID != "" && fd.ConversationID != convID {
-		return nil
-	}
-	if fd.LiveConsolePinned {
-		return nil
-	}
-	fd.LiveConsolePinned = true
-	fd.UpdatedAt = time.Now().Format(time.RFC3339)
-	return saveFrontDeskLease(vaultDir, fd)
-}
-
 func normalizeFiveFieldCronExpr(cronExpr string) string {
 	normCron := strings.Join(strings.Fields(strings.Trim(strings.TrimSpace(cronExpr), "\"")), " ")
 	if strings.HasPrefix(strings.ToUpper(normCron), "CRON_TZ=") {

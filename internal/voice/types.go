@@ -553,33 +553,6 @@ func UpsertCallRecord(ctx context.Context, vaultDir string, rec CallRecord) erro
 	})
 }
 
-// UpdateCallRecord mutates an existing CallRecord atomically under store.RankCalls = 38.
-func UpdateCallRecord(ctx context.Context, vaultDir, callID string, fn func(*CallRecord)) (CallRecord, error) {
-	var updated CallRecord
-	err := store.With(ctx, store.RankCalls, callsLockPath(vaultDir), func(context.Context) error {
-		ledger, err := readCallsLedgerUnlocked(vaultDir)
-		if err != nil {
-			return err
-		}
-		idx := -1
-		for i := range ledger.Calls {
-			if ledger.Calls[i].CallID == callID {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
-			return fmt.Errorf("call %q not found", callID)
-		}
-		fn(&ledger.Calls[idx])
-		ledger.Calls[idx].UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-		updated = ledger.Calls[idx]
-		ledger.UpdatedAt = updated.UpdatedAt
-		return writeCallsLedgerUnlocked(vaultDir, ledger)
-	})
-	return updated, err
-}
-
 // ListCallRecords returns all calls in <vault>/memory/calls.json newest-first.
 func ListCallRecords(vaultDir string) ([]CallRecord, error) {
 	ledger, err := readCallsLedgerUnlocked(vaultDir)

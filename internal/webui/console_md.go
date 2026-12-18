@@ -20,7 +20,7 @@ import (
 // (CONSOLE.md, hq_console.md, hq_console_live.html — retired per RFC-0039 Call #4), and mirrors
 // custom user Living Spaces into the active Front Desk ArtifactDir.
 func SyncMarkdownConsole(vaultDir string) error {
-	return syncMarkdownConsoleWithTrigger(vaultDir, 60*time.Second, "sync")
+	return syncMarkdownConsoleWithTrigger(vaultDir, "sync")
 }
 
 // SyncMarkdownConsoleForHook refreshes live Console/Radar state on hook hot paths
@@ -31,13 +31,13 @@ func SyncMarkdownConsoleForHook(vaultDir string, timeout time.Duration) {
 		return
 	}
 	if timeout <= 0 || store.InGoTest() {
-		_ = syncMarkdownConsoleWithTrigger(vaultDir, 5*time.Minute, "hook_sync")
+		_ = syncMarkdownConsoleWithTrigger(vaultDir, "hook_sync")
 		return
 	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = syncMarkdownConsoleWithTrigger(vaultDir, 5*time.Minute, "hook_sync")
+		_ = syncMarkdownConsoleWithTrigger(vaultDir, "hook_sync")
 	}()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -47,16 +47,12 @@ func SyncMarkdownConsoleForHook(vaultDir string, timeout time.Duration) {
 	}
 }
 
-func syncMarkdownConsoleWithTrigger(vaultDir string, _ time.Duration, trigger string) (syncErr error) {
+func syncMarkdownConsoleWithTrigger(vaultDir, trigger string) error {
 	unlock := lockConsoleRender(vaultDir)
 	defer unlock()
-	defer func() {
-		if syncErr == nil {
-			consoleRenderGen.Add(1)
-		}
-	}()
+	defer consoleRenderGen.Add(1)
 	span := metrics.Begin(vaultDir, "console.sync", metrics.Attr("trigger", trigger))
-	defer func() { span.End(syncErr) }()
+	defer span.End(nil)
 
 	invalidateStateCache(vaultDir)
 	now := time.Now()

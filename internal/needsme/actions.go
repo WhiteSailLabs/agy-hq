@@ -382,7 +382,7 @@ func buildTimedOutCards(vaultDir string, recs []approvals.InterventionRecord, do
 	return out
 }
 
-func buildAskCard(entry ItemEntry, _ pulse.MuteStore, now time.Time) Card {
+func buildAskCard(entry ItemEntry, now time.Time) Card {
 	it := entry.Item
 	body := strings.TrimSpace(it.InShort)
 	if body == "" {

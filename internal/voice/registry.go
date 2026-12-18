@@ -48,13 +48,6 @@ func (r *Registry) Get(name string) (CallTransport, error) {
 	return t, nil
 }
 
-// List returns sorted registered transport names.
-func (r *Registry) List() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.listLocked()
-}
-
 func (r *Registry) listLocked() []string {
 	names := make([]string, 0, len(r.drivers))
 	for k := range r.drivers {
