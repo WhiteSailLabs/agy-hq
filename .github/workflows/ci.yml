@@ -73,7 +73,7 @@ jobs:
       - name: Verify Mathematical PII & Vault Boundary Invariants (P1-P6)
         run: ./bin/hq ci check-pii
 
-      - name: Verify Agent Skills, Hook Parity, Security Matrix, Routing & Anti-Slop Contracts (H1-H5F)
+      - name: Verify Agent Skills, Hook Parity, Security Matrix, Routing & Anti-Slop Contracts (H1-H5-H)
         run: ./bin/hq ci check-harness
 
   test:

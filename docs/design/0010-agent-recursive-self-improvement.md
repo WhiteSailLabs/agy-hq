@@ -15,7 +15,7 @@ In [RFC-0006](./0006-memory-engine-upgrade.md), `agy-hq` established a 4-layer *
 
 However, auditing `agy-hq`'s live production usage (`57` turn journals, `24` tracked task conversations, and `5` approval interventions across `2026-11-07` and `2026-11-08`) reveals that **declarative memory alone cannot fix recurring procedural or harness friction**:
 1. **Unclosed Proposal Dead End (`local/memory/proposals/`):**
-   - Stage 4 of [`.agents/plugins/agy-hq/skills/sleep-consolidate/SKILL.md`](../../.agents/plugins/agy-hq/skills/sleep-consolidate/SKILL.md#stage-4-verified-rsi-hq-rsi-lifecycle-compaction--vault-commit) instructs the dreaming agent to write markdown files into `local/memory/proposals/YYYY-MM-DD-<slug>.md`.
+   - Stage 4 of [`.agents/plugins/agy-hq/skills/sleep-consolidate/SKILL.md`](../../.agents/plugins/agy-hq/skills/sleep-consolidate/SKILL.md#stage-4-verified-rsi-v2-hq-rsi-lifecycle-compaction--cas-vault-commit) instructs the dreaming agent to write markdown files into `local/memory/proposals/YYYY-MM-DD-<slug>.md`.
    - In practice, `local/memory/proposals/` currently contains **`0` files**, and **zero code in `cmd/hq` or `internal/` reads, parses, verifies, regression-tests, or stages those files for approval**.
 2. **Repeated Intra-Session Error-Recovery Chains:**
    - When an agent encounters a CLI flag mismatch (e.g., `gmail_go query` failing in conversation `tk000002` step `700` before discovering `gmail_go readonly search` at step `704`), an overly broad `PreToolUse` block (`gmail readonly search` blocked as an outbound send at step `702`), or bash backtick stripping in `./bin/hq spawn --prompt="..."`, the agent burns 4–15 extra steps recovering on the fly.

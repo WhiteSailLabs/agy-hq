@@ -34,8 +34,8 @@ By piggybacking on Antigravity's built-in **Remote Control (`antigravity.google`
 ### Touchpoint 2: At Your Desk (`Antigravity App` + Right-Hand `HQ Console`)
 - **Left Conversation Sidebar:** Every scheduled and event-triggered run appears in your normal Antigravity history. Always pin your `[HQ] Front Desk` conversation to the sidebar so it stays anchored at the very top.
 - **Center Chat Canvas:** `hq hook session-start` automatically injects your `local/USER.md` profile, `local/MEMORY.md` Roadmap Index, and Topic Wiki pointers; `hq hook stop` captures a 0-token turn log when you finish.
-- **Right Auxiliary Side Pane (`[Open HQ Console](sidecar://agy-hq-console/)`) & Mobile Artifact (`hq_console_live.html`):** A unified 5-tab local web panel inside Antigravity's side pane (standalone at `http://127.0.0.1:4242` via `hq webui`, and offline snapshot in the Artifact Pane on mobile) covering:
-  - **Needs Me:** Pending SHA-256 approvals (1-click `[Approve]` / `[Reject]`), 1-tap Decision Cards, expired proposals, and proactive Ideas.
+- **Right Auxiliary Side Pane (`[Open HQ Console](sidecar://agy-hq-console/)`):** A unified 5-tab live local web panel inside Antigravity's side pane (standalone at `http://127.0.0.1:4242` via `hq webui`) covering:
+  - **Needs Me:** Unified `SIGN` (SHA-256 approvals with Ring-0 facts above unverified context), `DECIDE` (live obligations, reviews, and workstream routing), and collapsed `LATER` (`Briefings`, `Recent notices`, `Ideas`, `Snoozed`).
   - **Work:** Live Task Board, parallel git worktrees / provider workspaces, Goals, and interactive Living Spaces.
   - **Memory:** Privacy-safe 4-layer Memory inspector (`MEMORY.md` budget, verified facts with TTL pruning, Topic Wiki playbooks, and entity dossiers).
   - **Tokens & Ops:** Per-turn model/cost/cache-hit observability, Front Desk context watermark, active watchers/monitors, daily quota meter, and `hq doctor` health.

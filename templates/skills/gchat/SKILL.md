@@ -47,14 +47,15 @@ Safe to run inline (including at `[HQ] Front Desk` within the 3-lookup cap); doe
 - `hq gchat spaces [--query="Launch"]` — list Spaces/DMs and refresh `spaces_cache.json`.
 - `hq gchat search [--space="Project Launch Space"] [--query="is:unread"]` — search message snippets.
 
-## 3. Reading Full Chat Transcripts (`read-quarantined` — Subagent Only)
+## 3. Reading Full Chat Transcripts (`hq reader` + `read-quarantined`)
 
-- **CRITICAL QUARANTINE RULE:** Running `hq gchat read-quarantined --space="<Space Name or ID>"` permanently marks the calling conversation ID as a **Quarantined Reader** in `local/private/taint/` (disabling `search_web` and restricting `run_command` to quarantine-safe verbs such as `hq gchat read-quarantined`, `hq gchat triage-result`, `hq offer stage`, and `hq outbox add` — `hq gchat draft` and `hq gchat propose` are blocked in tainted sessions).
-- **Never** run `read-quarantined` directly in `[HQ] Front Desk` or a general coding conversation. Dispatch a lightweight **`[quick] gchat: Quarantined Reader`** subagent (`invoke_subagent(Model="flash_lite")`) to run:
+- **CRITICAL QUARANTINE RULE (RFC-0040):** `hq gchat read-quarantined` is blocked in `[HQ] Front Desk`, active Morning Brief synthesizers, ordinary untainted tasks, and plain `invoke_subagent` subagents. Reading inside an authorized reader permanently marks that conversation ID as a **Quarantined Reader** in `local/private/taint/` (disabling `search_web` and restricting `run_command` to quarantine-safe verbs such as `hq gchat read-quarantined`, `hq gchat triage-result`, `hq offer stage`, and `hq outbox add` — `hq gchat draft` and `hq gchat propose` are blocked in tainted sessions).
+- **Open a Dedicated Reader (Untainted Interactive Session Only):** From `[HQ] Front Desk` or an untainted interactive task (never a subagent, `[Auto]`, or tainted session), run:
   ```sh
-  hq gchat read-quarantined --space="Project Launch Space"
+  hq reader open --gchat="Project Launch Space" [--account=<alias>] [--thread=<id>]
   ```
-  and return a sanitized summary (or stage a reply via `hq offer stage`), letting an untainted caller run `hq gchat propose`.
+  The spawned `ReaderFor`-bound task runs `hq gchat read-quarantined` in isolation and can stage replies via `hq offer stage` for an untainted session to approve.
+- **Offline / Runtime-Unavailable Fallback (Exit `2`):** Ask the user to run `hq reader mint-token --gchat="<space>" [--account=<alias>] [--thread=<id>]` directly in an **interactive host terminal** (blocked inside agent sessions) and paste the printed `hq gchat read-quarantined ... --reader-token=<tok>` command (single-use, 10-minute TTL) into a **fresh, unopened user chat** (not a subagent, `[Auto]` attempt, or existing task).
 
 ## 4. First-Time, Expired, or Remote Sign-In (`hq gchat login`)
 

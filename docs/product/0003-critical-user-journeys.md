@@ -1,7 +1,8 @@
 # Product Spec 0003: Critical User Journeys (CUJs) & E2E Acceptance Criteria
 
-> **Status:** Active (`internal/e2e/cuj*_test.go` — 56 `TestCUJ*` functions across CUJs 1–54)
+> **Status:** Active (`internal/e2e/cuj*_test.go` — 65 `TestCUJ*` functions across CUJs 1–63)
 > **Goal:** Define the crisp, deterministic expected behaviors across every core `agy-hq` user journey and enforce them via automated black-box End-to-End (E2E) tests against the compiled `bin/hq` binary.
+> **Note (RFC-0039 Call #4):** Legacy static console artifacts (`CONSOLE.md`, `hq_console.md`, `hq_console_live.html`, `living_spaces/hq-console/index.html`) and `StaticMode` / `{{HQ_SYNC}}` hydration are retired; the E2E suite verifies those files are removed/not recreated while `SyncMarkdownConsole` and live `/api/state` serve the Interactive HQ Console.
 
 ---
 
@@ -16,7 +17,7 @@
 | **CUJ-5** | Approval-Bound Outbound Execution & Tamper Rejection | `hq hook pre-tool`, `hq propose`, `hq approve`, `hq reject` | `TestCUJ5_ApprovalBoundOutboundExecution` |
 | **CUJ-6** | Parallel Multi-Repo Git Worktree Lifecycle & Orphan Prune | `hq worktree add`, `hq worktree list`, `hq worktree attach`, `hq worktree remove`, `hq worktree prune` | `TestCUJ6_ParallelWorktreeLifecycle`, `TestCUJ_MultiWorktreeLifecycleAndOrphanPrune` |
 | **CUJ-7** | Quarantined Inbox Drop & 0-Token Heartbeat Gatekeeper | `hq heartbeat`, `local/inbox/` | `TestCUJ7_InboxRoutingAndHeartbeatGatekeeper` |
-| **CUJ-8** | Zero-Token Per-Turn Journaling & Live Console Sync | `hq hook stop`, `local/CONSOLE.md`, `hq_console.md` | `TestCUJ8_TurnJournalingAndLiveConsoleSync` |
+| **CUJ-8** | Zero-Token Per-Turn Journaling & Live Console Sync | `hq hook stop`, live `/api/state` | `TestCUJ8_TurnJournalingAndLiveConsoleSync` |
 | **CUJ-9** | Engine Upgrade & Non-Destructive Vault Migration | `hq upgrade`, `hq migrate` | `TestCUJ9_EngineUpgradeAndVaultMigration` |
 | **CUJ-10** | Front Desk Non-Blocking Guardrails | `hq hook pre-tool`, `internal/hooks` | `TestCUJ10_FrontDeskNonBlockingEnforcement` |
 | **CUJ-11** | Subagent Lifecycle & Task Board Tracking | `hq hook pre-tool`, `invoke_subagent`, `manage_subagents` | `TestCUJ11_SubagentLifecycleAndTaskboardTracking` |
@@ -52,7 +53,7 @@
 | **CUJ-40** | Layer-1 Task Board Isolation & Nested Child Filtering | `hq hook pre-tool|session-start|stop`, `hq adopt`, `hq tasks clean-nested` | `TestCUJ40_Layer1TaskBoardIsolationCLI` |
 | **CUJ-41** | Pluggable Workspace Providers: Pack Contract, Home-Placement Spawn, Provider-Delegated Archive & Workspace Hygiene | `hq extension lint`, `hq workspace`, `hq spawn --workspace`, `hq archive`, `hq hook pre-tool`, `hq hook session-start` | `TestCUJ41_PluggableWorkspaceProviders` |
 | **CUJ-42** | Unified Session Authorization Lattice, Quarantine Hardening & Asymmetric Interactive Presets | `internal/authz`, `hq hook pre-tool`, `hq status`, `hq brief format-quarantined` | `TestCUJ42_UnifiedAuthzLatticeAndQuarantineHardening` |
-| **CUJ-43** | Scoped Delegate Read-Only Investigation, Curated Public Status & Ring-0 Egress Gateway | `hq delegate poll|read-request|read-task|run|reply|audit`, `hq progress save --public-status`, `CONSOLE.md` | `TestCUJ43_ScopedDelegateReadOnlyCuratedStatusAndEgress` |
+| **CUJ-43** | Scoped Delegate Read-Only Investigation, Curated Public Status & Ring-0 Egress Gateway | `hq delegate poll|read-request|read-task|run|reply|audit`, `hq progress save --public-status`, `:4242/` | `TestCUJ43_ScopedDelegateReadOnlyCuratedStatusAndEgress` |
 | **CUJ-44** | CaMeL `queue_only` Task Nudge (0-Token Fast Path + Zone-2 Delivery) & Non-Widening Configure | `hq delegate poll|show|configure|ack-nudge`, `hq hook session-start`, `hq approve` | `TestCUJ44_CaMeLQueueOnlyNudgeAndNonWideningConfigure` |
 | **CUJ-45** | 0-Token Pulse Look-Ahead (`D1`–`D10`), 3-State Goal Readiness & 3m Outbox Burst Coalescing | `hq goals checklist|park`, `hq pulse precheck`, `hq outbox add|eval` | `TestCUJ45_PulseAnticipationReadinessAndBurstCoalescing` |
 | **CUJ-46** | 1-Tap `DecisionOption` Cards, Ring-0 Taint Safety, Proposal Restage, `hq cancel` & Noisy-Interrupt RSI | `hq outbox act`, `hq approvals expired|restage`, `hq cancel`, `hq rsi mine` | `TestCUJ46_DecisionOptionCardsTaintSafetyAndProposalRestage` |
@@ -74,7 +75,7 @@
 
 ### CUJ-1: Vault Bootstrap, Idempotency & Health Check
 1. **Initial Bootstrap (`hq init`):**
-   - Creates `local/` with `USER.md`, `MEMORY.md`, `config.yaml`, `triggers.yaml`, `.gitignore`, `CONSOLE.md`, all required subdirectories (`inbox/`, `notes/`, `worktrees/`, `repos/`, `private/{ledger,taxes}/`, `memory/{pending,outbox,proposals,journal}/`), and an isolated `local/.git` repository.
+   - Creates `local/` with `USER.md`, `MEMORY.md`, `config.yaml`, `triggers.yaml`, `.gitignore`, all required subdirectories (`inbox/`, `notes/`, `worktrees/`, `repos/`, `private/{ledger,taxes}/`, `memory/{pending,outbox,proposals,journal}/`), and an isolated `local/.git` repository *(retired `CONSOLE.md` is not created)*.
 2. **Idempotency Guarantee:**
    - Re-running `hq init` after a user customizes `local/USER.md` or `local/MEMORY.md` **must never overwrite** existing files.
 3. **Health Diagnostics (`hq doctor`):**
@@ -138,7 +139,7 @@
 2. **Quarantine Inbox Router:** Files dropped into `local/inbox/` are classified (`*.csv/*.ofx` → `ledger-ingest`, tax PDFs → `tax-prep`, SEC filings → `thesis-check`, other files → `inbox-triage`), moved atomically to `local/inbox/queued/`, and dispatched to background Flash tasks.
 
 ### CUJ-8: Zero-Token Per-Turn Journaling & Live Console Sync
-1. **`hq hook stop`:** Parses the JSONL transcript in 0 LLM tokens, extracts `toolsUsed`, `filesModified`, and single-line sanitized `responseSummary`, writes `local/memory/journal/YYYY-MM-DD/<convId>-<execNum>.json`, and refreshes `local/CONSOLE.md` and the Front Desk's `hq_console.md`.
+1. **`hq hook stop`:** Parses the JSONL transcript in 0 LLM tokens, extracts `toolsUsed`, `filesModified`, and single-line sanitized `responseSummary`, writes `local/memory/journal/YYYY-MM-DD/<convId>-<execNum>.json`, and refreshes live Console state (`/api/state` and cached Radar counts).
 
 ---
 
@@ -223,7 +224,7 @@
 
 ## CUJ-18: Automated CI/CD Pipeline, PII/Vault Guard & Harness/Go/Markdown Gate
 1. **Mathematical PII & Vault Boundary Scanner (`hq ci check-pii`):** Enforces all 6 invariants (P1 forbidden `local/` paths, P2 `.gitignore` & no gitlink submodule on `local/`, P3 workstation home path freedom, P4 secret/token/SSN regexes, P5 strict synthetic email allowlist, P6 contextual PII & real `spaces/<id>` guard) across staged diffs (`--staged`), the full tracked tree, and commit history (`--history`).
-2. **Agent Harness, Go, Markdown & Anti-Slop Regression Contracts (`hq ci check-harness`):** Verifies Gate H1 (Skill catalog, YAML frontmatter, `<=150` lines, `<!-- rsi:rule -->` schema), Gate H2-A/H2-B/H2-C (single-source `.agents/plugins/agy-hq/hooks.json` contract, `plugin.json` == `version.Version` SemVer parity, sidecar `main.mjs` byte parity, and `PreToolUse` security/credential-guard/quarantine/Front-Desk matrix), Gate H3 (`kernel.ResolveModel`, `kernel.ClassifyInboxFile`, and `templates/triggers.yaml` integrity), Gate H4-A (`gofmt -s` formatting + zero-external-dependency `go.mod` contract), Gate H4-B (balanced Markdown code fences, zero conflict markers, valid relative links/images across all tracked `.md` files, and 100% `docs/README.md` index coverage), and Gate H5 (`H5-A` zero production `"testing"` imports, `H5-B` zero dead unexported symbols via `go/types`, `H5-C` zero unlocked raw `os.WriteFile` on lock-ranked Vault JSON stores, `H5-D` full console sidecar byte/mode parity, `H5-E` `TestCUJ*` E2E-to-Doc parity, and `H5-F` monolith file LOC ceiling ratchet).
+2. **Agent Harness, Go, Markdown & Anti-Slop Regression Contracts (`hq ci check-harness`):** Verifies Gate H1 (Skill catalog, YAML frontmatter, `<=150` lines, `<!-- rsi:rule -->` schema), Gate H2-A/H2-B/H2-C (single-source `.agents/plugins/agy-hq/hooks.json` contract, `plugin.json` == `version.Version` SemVer parity, sidecar `main.mjs` byte parity, and `PreToolUse` security/credential-guard/quarantine/Front-Desk matrix), Gate H3 (`kernel.ResolveModel`, `kernel.ClassifyInboxFile`, and `templates/triggers.yaml` integrity), Gate H4-A (`gofmt -s` formatting + zero-external-dependency `go.mod` contract), Gate H4-B (balanced Markdown code fences, zero conflict markers, valid relative links/images across all tracked `.md` files, and 100% `docs/README.md` index coverage), and Gate H5 (`H5-A` zero production `"testing"` imports, `H5-B` zero dead unexported symbols via `go/types`, `H5-C` zero unlocked raw `os.WriteFile` on lock-ranked Vault JSON stores, `H5-D` full console sidecar byte/mode parity, `H5-E` `TestCUJ*` E2E-to-Doc parity, `H5-F` monolith file LOC ceiling ratchet, `H5-G` neutral `internal/needsme` import direction, and `H5-H` `taint.Mark*` production call-site allowlist).
 3. **Local Git Hook Enforcement (`hq ci install-hooks` / `pre-commit` / `pre-push`):** Automatically installs `.git/hooks/pre-commit` and `.git/hooks/pre-push` and rejects commits containing leaked PII/credentials, unformatted Go files, or broken Markdown links before they leave the developer workstation.
 
 ---
@@ -380,7 +381,7 @@
 
 ## CUJ-43: Scoped Delegate Read-Only Investigation, Curated Public Status & Ring-0 Egress Gateway ([RFC-0026](../design/0026-declarative-scoped-delegates.md))
 1. **Opaque Ingress & Curated Read Mediation (`hq delegate poll|read-request|read-task|run`):** Polls SHA-256-pinned `hq-delegate-transport/v1` transports, persists raw peer prose strictly in LLM-invisible `local/private/delegates/requests/`, spawns tainted `scoped_delegate` workers with a `<= 2048 B` Grant Banner (zero private Vault memory), serves ONLY explicitly curated `## Public Status` (`hq progress save --public-status`) and projected workspace views, and scrubs + nonce-fences stdout from SHA-256-pinned `Targets["delegates"]` commands under per-request run caps.
-2. **Defense-in-Depth Egress & Audit Surfaces (`hq delegate reply --body-b64`, `hq delegate audit`, `CONSOLE.md`):** Decodes multiline `--line` / `--body-b64` replies without enabling `write_file`, blocks secrets, non-granted task slugs, sensitive terms, and commitment patterns (failing closed to 1-tap FD3 `apply-reply` approval), delivers clean replies bound to `(request_id, origin_thread)`, and surfaces read-only telemetry in `CONSOLE.md` and `:4242`.
+2. **Defense-in-Depth Egress & Audit Surfaces (`hq delegate reply --body-b64`, `hq delegate audit`):** Decodes multiline `--line` / `--body-b64` replies without enabling `write_file`, blocks secrets, non-granted task slugs, sensitive terms, and commitment patterns (failing closed to 1-tap FD3 `apply-reply` approval), delivers clean replies bound to `(request_id, origin_thread)`, and surfaces read-only telemetry in `:4242`.
 
 ---
 
@@ -410,7 +411,7 @@
 
 ## CUJ-48: 5-Tab Console UX, Per-Turn Multi-Model Token Calibration, Disjoint Tree Attribution, `512k` Ceiling & Dual-Artifact Front Desk Lifecycle ([RFC-0030](../design/0030-console-ux-token-audit.md))
 1. **Per-Turn Model Pricing, `512k` Ceiling & `24h` Calibrated Anomalies (`hq obs tokens|top|anomalies`):** Sorts turn journals numerically (`-2.json` vs `-10.json`), attributes multi-model conversations per turn (`claude-opus-5-5-high` vs `gemini-4-neon-medium`), ranks disjoint root trees without child subagent double-counting, reports a `512k` host compaction ceiling alongside Front Desk `120k`/`160k`/`180k` cold-cache wakeup thresholds, and scopes live `A2`/`A3`/`A4` anomalies to `24h` (`ColdStartInputTokens`, `PlannerSteps`).
-2. **Single-Template 5-Tab Console (Live Sidecar + Mobile Artifact Pane) & `0`-Read `{{HQ_SYNC}}` Lifecycle (`:4242/`, `hq_console_live.html`, `/living-spaces/hq-console/raw`, `hq hook session-start|pre-tool`, `hq claim-desk`):** Renders `console.html` (**Needs Me, Work, Memory, Tokens, Ops**) in Live Mode on `:4242` / Sidecar and Static Snapshot Mode (`data-static-mode="1"`, zero external fetches, 1-tap `Copy` CLI actions, strict `default-src 'none'` CSP) into `hq_console_live.html` and `living_spaces/hq-console/index.html`, hydrates Turn-1 `write_file(..., Content="{{HQ_SYNC}}")` for both `hq_console.md` and `hq_console_live.html` in `0` `read_file` calls, and retires all 4 files cleanly on Front Desk rotation.
+2. **Single-Template 5-Tab Live Console & Retirement Invariant (`:4242/`, `hq hook session-start|pre-tool`, `hq claim-desk`):** Renders `console.html` (**Needs Me, Work, Memory, Tokens, Ops**) on `:4242` / Sidecar, rejects retired `{{HQ_SYNC}}` writes to `hq_console.md` / `hq_console_live.html`, and removes any leftover static console artifacts on sync and Front Desk rotation *(static `StaticMode` / `hq_console_live.html` retired in RFC-0039 Call #4)*.
 
 ---
 
@@ -487,7 +488,7 @@
 
 ## CUJ-61: Unified Observability Infrastructure (`internal/obs` + `internal/obs/metrics`), Latency Scorecards & SLOs ([RFC-0035](../design/0035-generic-telemetry-and-hot-path-optimization.md))
 1. **Single Push+Pull Observability Spine (`TestCUJ61_UnifiedObsMetricsLatencyAndSLOs`, `hq obs metrics --include-turns`, `hq obs latency`):** Records lock-free daily JSONL runtime metrics (`hook.*`, `cli.*`, `console.sync`, `spawn.*`, `daemon.*`, `memory.search`, `obs.summary_cache`, `store.lock_wait`) under `<vault>/memory/obs/metrics/` with strict non-PII attribute sanitization, projects transcript-indexed token and LLM/tool turn-latency records (`agent.turn.*`) through the exact same `metrics.Aggregate` + SLO evaluator, and exposes both `hq obs metrics` and curated `hq obs latency` scorecards.
-2. **Doctor & Console Surfacing (`hq doctor`, `hq console`, `hq_console_live.html`):** Evaluates 24h harness SLOs in `hq doctor` (`Harness Telemetry & SLOs`) and renders the `System Telemetry & Latency (24h)` Ops card alongside per-model `Turn p50 (LLM/Tool)` latency in the Tokens tab across both Live and Static Snapshot console modes.
+2. **Doctor & Console Surfacing (`hq doctor`, `hq console`, `:4242/`):** Evaluates 24h harness SLOs in `hq doctor` (`Harness Telemetry & SLOs`) and renders the `System Telemetry & Latency (24h)` Ops card alongside per-model `Turn p50 (LLM/Tool)` latency in the live Tokens tab.
 
 ---
 

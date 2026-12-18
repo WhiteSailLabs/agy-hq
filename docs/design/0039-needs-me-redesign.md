@@ -1,6 +1,6 @@
 # Product & Architecture Redesign: `Needs Me` Tab (`agy-hq` Console)
 
-- **Status:** Approved (In Implementation — RFC-0039; Judgment Calls #1–#3 accepted, Call #4 offline-snapshot retirement tracked separately)
+- **Status:** Implemented (Phases 0–4 shipped; Judgment Calls #1–#3 accepted and Call #4 static console retirement shipped — see [§12](#12-open-judgment-calls))
 - **Baseline:** `agy-hq` `main` @ `dd75592` · Pure Go stdlib (`0` external deps)
 - **Live-Vault Snapshot:** `2026-12-17T23:40Z` (anonymized counts/shapes only; strictly read-only)
 - **Stance:** Decisive product redesign merging **Prepared for You** (RFC-0038) and **Quick Decisions** (RFC-0027) into one honest, obligation-based surface. Zero repository files or `<vault>/` state were modified.

@@ -1,6 +1,6 @@
 # RFC-0007: Front Desk Initialization & Handover Lifecycle Hardening
 
-- **Status:** Implemented (Verified by `TestCUJ13_FrontDeskInitHardeningAndTriggerArming`)
+- **Status:** Implemented (Verified by `TestCUJ13_FrontDeskInitHardeningAndTriggerArming`; note: static `hq_console.md` pinning was later retired in [RFC-0039](0039-needs-me-redesign.md) Call #4)
 - **Related Docs:** [RFC-0001](0001-vault-and-task-isolation.md), [RFC-0002](0002-memory-and-consolidation.md), [RFC-0004](0004-heartbeat-and-channels.md), [AGENTS.md](../../AGENTS.md)
 
 ---

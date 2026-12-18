@@ -39,7 +39,7 @@ flowchart TB
     GCHAT["Connectors, Monitors & Channel Bridges (RFC-0008, RFC-0017a, RFC-0023, RFC-0031)\n• Modular connectors (hq watch), SSRF-firewalled monitors (hq monitor) & hq-channel-bridge/v1\n• Headless Chrome CDP WebSocket (127.0.0.1:9222), quarantined readers & 1-step staging"]
     RSI["Recursive Self-Improvement Engine v2 (RFC-0010, RFC-0029)\n• Impact-weighted mining, Critic 1-2 & 6-case safety probes, held-out ratchet"]
     OBS["Token & Latency Observability (RFC-0012, RFC-0030)\n• Stat-cached per-turn transcript burn, subagent DAG, 512k ceiling & budget guards"]
-    CI["CI/CD & Harness Contracts (RFC-0011, RFC-0013)\n• Mathematical PII guards (P1-P6) & Harness gates (H1-H5F)"]
+    CI["CI/CD & Harness Contracts (RFC-0011, RFC-0013)\n• Mathematical PII guards (P1-P6) & Harness gates (H1-H5-H)"]
   end
 
   subgraph AgentLayer["4. Antigravity Agent Sessions (PRD-0002)"]
@@ -78,7 +78,7 @@ To deliver genuine 24/7 proactive personal assistance without requiring open IDE
 
 - **OS Service Management:** Installed and uninstalled via `./bin/hq daemon install`, `./bin/hq daemon status`, and `./bin/hq daemon uninstall`.
   - On **macOS**: Configures a user LaunchAgent in `~/Library/LaunchAgents/com.antigravity.agy-hq.plist` (`Label`: `com.antigravity.agy-hq`) with `RunAtLoad` and `KeepAlive`.
-  - On **Linux**: Configures a user systemd service unit in `~/.config/systemd/user/agy-hq.service` with automatic restarts and journal logging.
+  - On **Linux**: Configures a user systemd service unit in `~/.config/systemd/user/agy-hq.service` with automatic restarts, journal logging, and bounded RSS limits (`MemoryHigh=2G`, `MemoryMax=4G`).
 - **Zero-Token Idle Pre-Checks (RFC-0004, RFC-0018, RFC-0027, RFC-0031):** The daemon executes five pure-Go tickers in `cmd/hq/ops_cli.go` (zero `fsnotify` or external dependencies) consuming 0 LLM tokens when idle:
   1. **15-Second Fast-Tick Poller:** Sweeps due `timers`, routes `local/inbox/` drops (`*.csv` → `ledger-ingest`, tax PDFs → `tax-prep`, SEC filings → `thesis-check`, general → `inbox-triage` into `local/inbox/queued/`), dispatches `delegates`, drains durable `events` and `outbox` deliveries (with Phase B corroboration), and polls `channel` bridges.
   2. **30-Second Gatekeeper Cron & Workspace Maintenance:** Evaluates declarative schedules (`local/triggers.yaml` cursor pre-checks under `CRON_TZ=ACTIVE`) and reconciles workspace ownership leases.
@@ -103,14 +103,14 @@ flowchart TD
 
 - **Zero Source/Worktree Edits:** Direct file modifications (`edit_file`, `write_file`) in source code or worktrees are hard-blocked by `PreToolUse` on the Front Desk thread.
 - **Zero Heavy Build/Test Suites:** Commands like `go test`, `go build`, `npm test`, `npm run build`, `pnpm test`, `pytest`, `cargo test`, or `cargo build` are rejected inline; they must be executed inside dedicated subagents or task worktrees.
-- **Inline Lookup Cap:** Inline research tool calls (`read_file`, grep, find, shell lookups) are capped at **3 calls per turn**. (Turn-1 initialization housekeeping reads of `local/CONSOLE.md`, `hq_console.md`, and `local/triggers.yaml` are explicitly exempted).
-- **Silent Ledger Discipline:** Subagent logs, quota counters, and task board tables stay strictly inside the live `hq_console.md` artifact; the Front Desk only delivers synthesized executive takeaways upon task completion.
+- **Inline Lookup Cap:** Inline research tool calls (`read_file`, grep, find, shell lookups) are capped at **3 calls per turn**. (Housekeeping reads of `local/triggers.yaml`, `SKILL.md`, and RSI overlay rules under `memory/rsi/rules/` are exempted, along with legacy retired console filenames for compatibility).
+- **Silent Ledger Discipline:** Subagent logs, quota counters, and task board tables stay strictly inside the live Interactive HQ Console (`sidecar://agy-hq-console/` / `http://127.0.0.1:4242`); the Front Desk only delivers synthesized executive takeaways upon task completion.
 
 ---
 
 ## 5. Task Conversation Lifecycle State Machine
 
-Task conversations and subagents move through a deterministic lifecycle tracked in `local/memory/tasks.json` and mirrored in the live `hq_console.md` Task Board:
+Task conversations and subagents move through a deterministic lifecycle tracked in `local/memory/tasks.json` and mirrored in the live HQ Console Task Board:
 
 ```mermaid
 stateDiagram-v2
@@ -127,7 +127,7 @@ stateDiagram-v2
 
 | State | Transition Trigger | Actions Taken |
 |---|---|---|
-| **`🟢 active`** | `hq spawn --task=<slug>`, `invoke_subagent`, or `hq adopt` | Allocates isolated worktree (`local/worktrees/<repo>-<task>/`), registers task in `tasks.json`, syncs `hq_console.md`. |
+| **`🟢 active`** | `hq spawn --task=<slug>`, `invoke_subagent`, or `hq adopt` | Allocates isolated worktree (`local/worktrees/<repo>-<task>/`), registers task in `tasks.json`, refreshes live Console state. |
 | **`✅ completed`** | `hq complete <slug-or-id>` or child subagent `Stop` hook | Updates task status to `completed`, preserves summary and timing, updates Task Board. |
 | **`📦 archived`** | `hq archive <slug-or-id>` | Moves completed task to archived section on Task Board, freeing active view space while preserving history. |
 | **`🟢 active` (reopened)** | `hq reopen <slug-or-id>` | Restores archived task back to active state for further work. |
@@ -137,7 +137,7 @@ stateDiagram-v2
 
 To prevent hierarchical agent swarms from exhausting quota and flooding the UI task board with transient child workers, `agy-hq` enforces a strict **Layer-1 Taskboard Invariant**:
 
-- **Layer 1 Tasks (`local/memory/tasks.json` & `hq_console.md`):**
+- **Layer 1 Tasks (`local/memory/tasks.json`):**
   Only direct tasks orchestrated by the user or the Front Desk coordinator count toward the Task Board and daily background spawn quota (`maxDailySpawns: 15`):
   1. Direct subagents dispatched from the Front Desk via `invoke_subagent` or `hq spawn --subagent`.
   2. Dedicated sidebar Task Conversations spawned via `./bin/hq spawn --task=<slug>`.
@@ -148,7 +148,7 @@ To prevent hierarchical agent swarms from exhausting quota and flooding the UI t
   - They do **not** consume or increment the top-level daily spawn quota.
   - They do **not** generate standalone task status cards on the Front Desk.
 - **Hot/Cold Lifecycle & Compaction (RFC-0009):**
-  The Task Board maintains a fixed display budget in `hq_console.md` (100% active tasks shown, capped completed/dormant). The nightly consolidation workflow (`/sleep-consolidate`) runs `./bin/hq tasks compact` to rotate completed (>24h) and dormant (>48h) tasks from `tasks.json` into cold append-only storage (`local/memory/tasks_archive.jsonl`). If an archived task is revived via `./bin/hq reopen <slug>`, the microkernel transparently recalls it from cold storage back to `tasks.json`.
+  The Task Board maintains a fixed display budget in the live Console (100% active tasks shown, capped completed/dormant). The nightly consolidation workflow (`/sleep-consolidate`) runs `./bin/hq tasks compact` to rotate completed (>24h) and dormant (>48h) tasks from `tasks.json` into cold append-only storage (`local/memory/tasks_archive.jsonl`). If an archived task is revived via `./bin/hq reopen <slug>`, the microkernel transparently recalls it from cold storage back to `tasks.json`.
 
 ---
 
@@ -165,8 +165,14 @@ To support Google Chat across both Google Workspace and personal `@gmail.com` ac
      ./bin/hq gchat propose --to="Project Launch Space" --body="Hello team"
      ```
    - Automatically resolves names via fuzzy cache (`spaces_cache.json`) or PeopleKit search, pre-warms the target space tab in headless Chrome, drafts the message, and stages a SHA-256 bound `gchat_send` proposal (`local/memory/pending/<id>.json`).
-3. **Quarantine Reader Gate (`hq gchat read-quarantined`):**
-   - Full message body inspection is restricted to quarantined subagents. Calling `read-quarantined` permanently flags the conversation ID in `local/private/taint/<sha256(convID)>.json` and `local/private/taint/ledger.jsonl` (retaining `tainted_sessions.json` strictly as a 1-release read-only fallback).
+3. **Quarantine Reader Gate & RFC-0040 Self-Taint Allowlist (`hq reader`, `hq gchat read-quarantined`, `hq watch read`, `hq call transcript`):**
+   - Full raw-body inspection inside agent sessions is gated by `authorizeSelfTaintRead` (`cmd/hq/reader_cli.go`, RFC-0040 §3.3). It unconditionally blocks `[HQ] Front Desk` and active Morning Brief synthesizer sessions (holding an active brief lease or unexpired issued brief reader token), and rejects plain `invoke_subagent` subagents and ordinary untainted tasks. Reads are permitted only through the **5-branch self-taint allowlist**:
+     1. A watcher-leased worker (`connector:*` event lease) or `hq watch read --spawn-token=<tok>`.
+     2. A dedicated active/idle, unfenced `task` stamped with a matching `ReaderFor` anchor, opened from an untainted interactive session via `hq reader open (--item=<id> | --call=<id> | --gchat=<space> [--account=...] [--thread=...])` (blocked for subagents, `[Auto]`, and tainted sessions).
+     3. A fresh, non-task, non-watcher-leased child subagent consuming a per-batch Morning Brief `--brief-reader-token=<tok>` (for `hq watch read` only, persisted hashed in `local/private/taint/brief_reader_tokens.json`).
+     4. A fresh, unopened user chat (not a subagent, `[Auto]` attempt, archived session, or existing task) consuming a single-use, 10-minute, target-scoped `--reader-token=<tok>` minted from an **interactive host terminal** when the host runtime is offline (blocked inside agent sessions) via `hq reader mint-token (--item=<id> | --call=<id> | --gchat=<space> [--account=...] [--thread=...])` (persisted hashed in `local/private/taint/reader_tokens.json`).
+     5. An already-tainted caller relying on downstream exact-scope checks (cannot pass `--brief-reader-token` or `--reader-token` to widen scope).
+   - Completing an authorized read permanently flags the conversation ID in `local/private/taint/<sha256(convID)>.json` and `local/private/taint/ledger.jsonl` (retaining `tainted_sessions.json` strictly as a 1-release read-only fallback).
    - Tainted sessions deny `search_web`, `grep_search`, `find_by_name`, `write_file`, `edit_file`, `invoke_subagent`, `send_message`, `schedule`, and `call_mcp_tool` by default, restrict `read_file` to authorized `SKILL.md` files and the session's own artifact directory (denying `local/private/**` and `local/MEMORY.md`), and restrict `run_command` strictly to newline-free allowlisted `hq` verbs (`watch read|query|ack`, `offer stage`, `outbox add`, `timers set`, `goals mark-replied`, `memory lookup`, `brief format-quarantined`, `gchat read|read-quarantined|triage-result`)—explicitly denying `hq gchat draft`, `hq monitor add`, and `hq propose` so tainted outbound intents must pass through `hq offer stage`.
 4. **1-Tap Mobile Approval:**
    - Outbound messages are presented via `ask_question` with exact SHA-256 prefixes and recipient previews, executed deterministically by `./bin/hq approve <id> --sha256=<prefix>` with zero LLM intervention.
@@ -175,14 +181,13 @@ To support Google Chat across both Google Workspace and personal `@gmail.com` ac
 
 ## 7. Interactive Web UI Console & Antigravity Sidecar (Port 4242)
 
-The HQ Console provides real-time visibility and control across both Desktop and Mobile Remote Control through an embedded Go HTTP microkernel (`internal/webui/webui.go`):
+The HQ Console provides real-time visibility and control through an embedded Go HTTP microkernel (`internal/webui/webui.go`) and `AF_UNIX` sidecar bridge:
 
-1. **Dual-Mode Access (5-Tab Console: Needs Me, Work, Memory, Tokens, Ops):**
-   - **Antigravity Aux Pane Sidecar:** Registered in [`.agents/plugins/agy-hq/sidecars/agy-hq-console/sidecar.json`](../.agents/plugins/agy-hq/sidecars/agy-hq-console/sidecar.json) via URI `sidecar://agy-hq-console/`. Automatically mounts alongside the chat conversation in the Antigravity desktop IDE.
-   - **Standalone Web UI & Mobile Static Snapshot (`hq_console_live.html`):** Served directly by `./bin/hq daemon` and `./bin/hq webui` on `http://127.0.0.1:4242` in Live Mode, and compiled from the same `console.html` template into `<artifactDir>/hq_console_live.html` (`StaticMode`, zero network fetches, 1-tap `Copy` CLI actions) for Antigravity Mobile Remote Control.
-2. **Deterministic Zero-Token Dual-Artifact Console Sync (`{{HQ_SYNC}}`):**
-   - On every lifecycle hook event (`SessionStart`, `PreToolUse`, `Stop`) and background daemon heartbeat tick, `webui.SyncMarkdownConsole` regenerates `local/CONSOLE.md`, `<artifactDir>/hq_console.md`, and `<artifactDir>/hq_console_live.html` (plus `.metadata.json` and mirrored `space_<slug>.html` Living Space artifacts) in 0 LLM tokens.
-   - On Turn 1, `PreToolUse` hydrates `write_file(..., Content="{{HQ_SYNC}}")` for both `hq_console.md` and `hq_console_live.html` with 0 `read_file` calls (`consolePinned` & `liveConsolePinned` in `front_desk.json`).
+1. **Live 5-Tab Console (`Needs Me`, `Work`, `Memory`, `Tokens`, `Ops`):**
+   - **Antigravity Aux Pane Sidecar:** Registered in [`.agents/plugins/agy-hq/sidecars/agy-hq-console/sidecar.json`](../.agents/plugins/agy-hq/sidecars/agy-hq-console/sidecar.json) via URI `sidecar://agy-hq-console/`. Automatically mounts alongside the chat conversation in the Antigravity desktop IDE and proxies over the sandboxed `AF_UNIX` console socket.
+   - **Standalone Web UI:** Served directly by `./bin/hq daemon` and `./bin/hq webui` on `http://127.0.0.1:4242`. *(Legacy static console files `CONSOLE.md`, `hq_console.md`, `hq_console_live.html`, `living_spaces/hq-console/index.html`, and `StaticMode` were retired in RFC-0039 Call #4.)*
+2. **Deterministic Zero-Token Console State Sync (`webui.SyncMarkdownConsole`):**
+   - On relevant lifecycle hooks (`SessionStart`, `PreToolUse` on state mutations, `Stop`) and background daemon ticks, `webui.SyncMarkdownConsole` invalidates the live Console cache (delegating asynchronously to `hq daemon` when active), reconciles Front Desk and approval state, refreshes `local/memory/radar/needs_me_counts.json`, removes any leftover retired static console files, and mirrors custom user Living Spaces (`space_<slug>.html`) into the active Front Desk artifact directory in 0 LLM tokens.
 3. **Live Dashboard Telemetry:**
    - **Pending Approvals Queue:** Displays staged outbound actions (`prop-*`) with 1-click deterministic execution buttons verified against SHA-256 hashes.
    - **Tiered Task Board:** Displays active tasks, model tiers, worktrees, and elapsed time with hot/cold archive counters.
@@ -241,17 +246,17 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Root Git
 ├── .gitignore                         # Ignores /local/, /bin/, and *.secret*
 ├── AGENTS.md                          # agy-hq contributor & architecture invariants (OS rules live in .agents/plugins/agy-hq/rules/AGENTS.md)
 ├── go.mod                             # Pure-stdlib Go module for bin/hq (go 1.24, 0 external deps)
-├── cmd/hq/                            # CLI: init | hook | daemon | webui | propose | approve | reject | approvals | cancel | status | doctor | version | vault-path | plugin | skill | console | migrate | upgrade | memory | outbox | ideas | goals | tz | monitor | spaces | space | pulse | events | timers | triggers | progress | exec-sandboxed | dispatch | extension | channel | delegate | connector | watch | offer | brief | sidecar | worktree | workspace | gchat | spawn | subagent | tasks | complete | archive | reopen | adopt | claim-desk | release-desk | heartbeat | obs | models | rsi | ci
-├── internal/                          # Go microkernel packages (38 packages)
+├── cmd/hq/                            # CLI: init | hook | daemon | webui | propose | approve | reject | approvals | cancel | status | doctor | version | vault-path | plugin | skill | console | migrate | upgrade | memory | outbox | ideas | goals | tz | monitor | spaces | space | pulse | radar | rules | events | timers | triggers | progress | exec-sandboxed | dispatch | extension | channel | delegate | connector | watch | reader | offer | brief | sidecar | worktree | workspace | gchat | call | spawn | subagent | tasks | complete | archive | reopen | adopt | claim-desk | release-desk | heartbeat | obs | models | rsi | ci | completion
+├── internal/                          # Go microkernel packages (43 packages, plus e2e/)
 │   ├── approvals/                     # SHA-256 pending queue, 24h TTL, contextual-PII badge & policy engine
 │   ├── authz/                         # Unified 5-axis Session Authorization Lattice & NI-1..NI-4 (RFC-0026)
 │   ├── brief/                         # Lease-based Morning Brief packet assembly & commit (RFC-0017c)
 │   ├── channels/                      # Vendor-neutral hq-channel-bridge/v1 supervisor & callbacks (RFC-0023)
-│   ├── ci/                            # CI/CD PII scanners (P1-P6), harness & anti-slop gates (H1-H5F)
+│   ├── ci/                            # CI/CD PII scanners (P1-P6), harness & anti-slop gates (H1-H5-H)
 │   ├── connector/                     # Modular JSON-RPC/CLI connector profiles & instances (RFC-0017a)
 │   ├── delegates/                     # Declarative JSONC scoped delegates, CaMeL nudges & egress gateway (RFC-0026)
 │   ├── doctor/                        # Diagnostic checks for sandbox, CLI, and Vault health
-│   ├── e2e/                           # Black-box E2E tests for CUJs 1–54 (56 TestCUJ* functions)
+│   ├── e2e/                           # Black-box E2E tests for CUJs 1–63 (65 TestCUJ* functions)
 │   ├── events/                        # Durable crash-safe Event Inbox & webhook tokens (RFC-0018)
 │   ├── extension/                     # Companion hq-extension.json pack discovery & trust pinning (RFC-0017d)
 │   ├── gchat/                         # Decoupled Google Chat CDP WebSocket & REST transports
@@ -261,31 +266,36 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Root Git
 │   ├── kernel/                        # Trigger gatekeepers, active TZ, goals/SLA sweep, worker pool, daemon installer, quota breaker
 │   ├── living/                        # Composable Living Spaces & CSP-sandboxed compiler (RFC-0027)
 │   ├── monitors/                      # Ephemeral Goal-bound SSRF-firewalled live monitors (RFC-0031)
-│   ├── obs/                           # Token, prefix-cache, latency & context observability engine (RFC-0012, RFC-0030)
+│   ├── needsme/                       # Neutral read-only Needs Me aggregator & routing projection (RFC-0039, RFC-0040; Gate H5-G)
+│   ├── obs/                           # Token, prefix-cache, latency, metrics/ & bounded-RSS observability engine (RFC-0012, RFC-0030, RFC-0035)
 │   ├── offer/                         # Taint-safe outbound offer gateway with /dev/fd/3 & participant locks (RFC-0017b)
 │   ├── outbox/                        # 4-tier attention router, Quiet Hours, corroboration & Ideas feed (RFC-0014, RFC-0031)
 │   ├── plugin/                        # Project & global plugin packaging, SemVer & sidecar sync (RFC-0015)
-│   ├── pulse/                         # 0-token proactive look-ahead anticipation engine D1-D10 (RFC-0027)
+│   ├── proactive/                     # Prep-first attention scorer & explicit/learned rules (RFC-0038)
+│   ├── pulse/                         # 0-token proactive look-ahead anticipation engine D1-D10 & mutes (RFC-0027, RFC-0039)
+│   ├── radar/                         # Intraday top-of-mind radar, calendar cache & presence gating (RFC-0038)
 │   ├── redact/                        # Shared zero-dep leaf PII, secret, path & Unicode sanitizer (RFC-0026)
 │   ├── routing/                       # Model-agnostic ParseModelID, 6-tier complexity & StepDown router (RFC-0032)
 │   ├── rsi/                           # RSI v2 impact-weighted mining, safety probes & held-out ratchet (RFC-0029)
 │   ├── sandbox/                       # OS credential & network-isolated command sandbox (RFC-0018)
 │   ├── store/                         # Rank-ordered lock manager & atomic JSON/JSONL/artifact persistence
-│   ├── taint/                         # Fail-closed O_EXCL provenance taint records & session grants (RFC-0017b)
+│   ├── taint/                         # Fail-closed O_EXCL provenance taint records, grants, anchors & reader tokens (RFC-0017b, RFC-0040)
 │   ├── timers/                        # Durable one-shot & recurring follow-up timers (RFC-0018)
 │   ├── transcript/                    # Shared streaming JSONL transcript parser for hooks, obs, vault & rsi (RFC-0029)
 │   ├── vault/                         # Memory v2, 4-layer topics, BM25 search, entities, surgical forget, profile & facts
 │   ├── version/                       # Canonical SemVer & embedded VCS commit metadata
-│   ├── watcher/                       # Cursor-locked 0-token connector watcher engine (RFC-0017a)
+│   ├── voice/                         # Gemini Live voice-call session engine & transports (RFC-0034)
+│   ├── watcher/                       # Cursor-locked 0-token connector watcher & pre-staging engine (RFC-0017a, RFC-0036)
 │   ├── webui/                         # Interactive 5-Tab Aux Console, Memory inspector & Scheduled Spaces (http://127.0.0.1:4242)
 │   ├── workspace/                     # Pluggable workspace provider seam, ownership ledger & pinned stdio adapter (RFC-0025)
 │   ├── worktree/                      # Isolated git worktree lifecycle manager
+│   ├── ws/                            # Pure-stdlib RFC 6455 WebSocket client/server for voice bridge (RFC-0034)
 │   └── yamlmini/                      # Zero-dependency minimal YAML parser/emitter
-├── templates/                         # Embedded (//go:embed) starter blueprints, 6 opt-in skills (skills/), connectors/ & sidecars/
+├── templates/                         # Embedded (//go:embed) starter blueprints, 8 opt-in skills (skills/), connectors/ & sidecars/
 ├── docs/                              # Documentation Hub (product/, design/, decisions/, guides/, research/)
 ├── .agents/
 │   ├── skills.json                    # Registers private <vault>/skills/ (local/skills) for Antigravity discovery
-│   └── plugins/agy-hq/                # Official plugin bundle (v0.4.0):
+│   └── plugins/agy-hq/                # Official plugin bundle (v0.4.1-dev):
 │       ├── plugin.json                # Plugin manifest & SemVer parity target
 │       ├── hooks.json                 # Single-source Antigravity lifecycle hooks -> $PLUGIN_ROOT / PATH `hq`
 │       ├── README.md & assets/        # Plugin README & icon assets
@@ -303,7 +313,6 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Root Git
     ├── triggers.yaml                  # Declarative cron schedules, 0-token pre-checks & inbox rules
     ├── USER.md                        # Personal profile, preferences, writing voice & goals
     ├── MEMORY.md                      # Consolidated Active Priorities index (<= 40 lines / <= 2,200 bytes)
-    ├── CONSOLE.md                     # Live status artifact & task board template
     ├── skills/                        # Opt-in user-space & starter skills installed via `hq skill add`
     ├── console_spaces/                # Custom schedule-aware Console Space YAML cards (RFC-0014)
     ├── living_spaces/                 # Composable Living Space specs & compiled HTML bundles (RFC-0027)
@@ -327,6 +336,7 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Root Git
         ├── obs/, rsi/                 # Token observability state & RSI v2 hypotheses/rules/canaries
         ├── journal/YYYY-MM-DD/        # Monotonic per-turn execution journals
         ├── tasks.json                 # Tracked Layer-1 task conversations & lifecycle states
+        ├── task_links.json            # Workstream route pins, suppressions, ledger, readerSeen & filedRules (RFC-0040)
         ├── tasks_archive.jsonl        # Cold storage for archived tasks (RFC-0009)
         ├── workspaces.json            # Provider workspace ownership ledger, writer leases & status cache (RFC-0025)
         ├── nested_conversations.json  # Ephemeral child subagent processes
@@ -335,6 +345,7 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Root Git
         ├── gchat/                     # Google Chat spaces cache, drafts, and session state (RFC-0008)
         ├── pending/                   # Staged proposals for 1-tap approval (RFC-0003)
         ├── proposals/                 # Full proposal metadata and execution logs
-        ├── outbox/                    # Executed proposals and delivery payloads
+        ├── outbox/                    # Outbox items, prepared briefs & delivery state
+        ├── pulse/, radar/, rules/     # Pulse state/mutes/calendar cache, radar focus/counts & attention rules
         └── interventions.jsonl        # Cryptographic execution and intervention audit trail
 ```

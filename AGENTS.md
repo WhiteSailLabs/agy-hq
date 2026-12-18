@@ -19,7 +19,7 @@ Welcome to the **`agy-hq` (Headquarter)** engine and plugin source repository.
 
 3. **Pre-Submit Local CI Gate & Zero-Dirty-Tree Auto-Push Invariant:**
    - Routine git commits and pushes to this repository (`git push origin main` or `git push -u origin hq/<task>`) are **exempt** from `hq propose` approval once:
-     1. `go build -o ./bin/hq ./cmd/hq && ./bin/hq ci pre-push` passes `100%` (`P1`–`P6` PII checks, `H1`–`H5F` skill/hook/plugin/Go/Markdown/anti-slop/CUJ/LOC contracts, `agy plugin validate --strict .agents/plugins/agy-hq`, `go vet ./...`, and all unit + CUJ E2E tests).
+     1. `go build -o ./bin/hq ./cmd/hq && ./bin/hq ci pre-push` passes `100%` (`P1`–`P6` PII checks, `H1`–`H5-H` skill/hook/plugin/Go/Markdown/anti-slop/CUJ/LOC/import-direction/taint-allowlist contracts, `agy plugin validate --strict .agents/plugins/agy-hq`, `go vet ./...`, and all unit + CUJ E2E tests).
      2. Pre-commit checks (`./bin/hq ci pre-commit`) pass cleanly.
      3. Feature branches are cleanly rebased onto `origin/main` before merging.
    - Every subagent and task conversation modifying `agy-hq` must ensure `git status -s` is completely clean and pushed to `origin` before ending a turn.

@@ -1,6 +1,6 @@
 # Dynamic Quick Actions & Workstream Routing (`Needs Me`)
 
-- **Status:** Approved (minimal §5.1 seam landed in RFC-0039; Phases A–C implemented on live-only Console after Call #4)
+- **Status:** Implemented (minimal §5.1 seam landed in RFC-0039; Phases A–C shipped on live-only Console after Call #4)
 - **Baseline:** `agy-hq` `main` @ `0778ebe` (post-RFC-0039 + Call #4 static console retirement) · Pure Go stdlib (`0` external deps) · `2026-12-18`
 - **Stance:** Keep **verbs** as a closed, Ring-0-typed registry and put **flexibility** in read-time synthesis over existing trusted stores. Model a "workstream" as a zero-token projection (not a fifth stored entity), enforce a strict taint boundary so forwarding never launders prompt injection or bricks live coding tasks, and land only a tiny (~45 LOC), behavior-neutral seam in RFC-0039 Phases 1–2.
 - **Co-Design:** Two live independent deep-tier review rounds — Round 1 independent design, followed by a fresh Round 2 adversarial review (`F1`–`F17` resolved below). Zero repository, worktree, or Vault state files were edited.

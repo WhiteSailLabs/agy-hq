@@ -67,7 +67,7 @@ This file is the **single source of truth** for tracking what is done, what is i
 - [x] **M2.2 (30m Zero-Token Heartbeat Gatekeeper & Dead-Man's Switch):** Run deterministic pre-checks (`./bin/hq heartbeat` & background loop in `hq daemon`); record `HEARTBEAT_OK (0 LLM tokens)` when idle, enforce `max_daily_spawns: 15`, and alert if `brief-YYYY-MM-DD.md` is missing after 08:00 AM.
 - [x] **M2.3 (Background Daemon Service — `systemd` / `launchd`):** Implement `./bin/hq daemon install`, `status`, and `uninstall` managing LaunchAgent on macOS and systemd user services on Linux for true 24/7 autonomous monitoring.
 - [x] **M2.4 (Front Desk Initialization Hardening & Auto-Arm Daemon — RFC-0007):**
-  - Persistent Turn-1 initialization directive in `SessionStart` until live status artifact card (`hq_console.md`) is pinned.
+  - Persistent Turn-1 initialization directive in `SessionStart` until live status artifact card (`hq_console.md`, *later retired in RFC-0039 Call #4*) is pinned.
   - Automatically arm all declared cron schedules in `local/triggers.yaml` (`morning-brief`, `edgar-close-watch`, `sleep-consolidate`).
   - Track `schedule` and `manage_task` calls in `PreToolUse` and reconcile armed triggers.
   - Exempt Turn-1 initialization housekeeping reads from the Front Desk lookup cap.
@@ -88,7 +88,7 @@ This file is the **single source of truth** for tracking what is done, what is i
 
 ### M3: Production Integrations, Platform Extensibility, Security Lattice & Proactive v3
 *Goal: Scale `agy-hq` with hybrid Google Chat transport, tiered task board management, embedded sidecar console, recursive self-improvement, CI defense-in-depth, global plugin packaging, modular connectors/bridges/workspaces, Memory v2, unified `authz` & scoped delegates, Muse proactive actions, live voice bridge, unified telemetry, and watcher daemon pre-staging.*
-- **Specs:** [RFC-0008](design/0008-gchat-integration.md)–[RFC-0036](design/0036-watcher-daemon-prestaging.md) (`RFC-0020` superseded by `RFC-0027`)
+- **Specs:** [RFC-0008](design/0008-gchat-integration.md)–[RFC-0040](design/0040-needs-me-dynamic-actions-and-routing.md) (`RFC-0020` superseded by `RFC-0027`)
 
 - [x] **M3.1 (Decoupled Google Chat Integration — RFC-0008):**
   - Hybrid transport in `internal/gchat/`: Workspace OAuth REST API v1 + personal `@gmail.com` `--headless=new` Chrome CDP WebSocket transport (`127.0.0.1:9222`) with network jail and isolated profile in `local/private/gchat/chrome-profile`.
@@ -96,13 +96,13 @@ This file is the **single source of truth** for tracking what is done, what is i
   - Quarantined reader gate (`hq gchat read-quarantined`) with session tainting (`local/memory/tainted_sessions.json`, *later hardened to `local/private/taint/` and `hq offer stage` in RFC-0017b*) to neutralize prompt injection.
   - Guided 1-time Chrome login with remote phone prompt support (`hq gchat login --remote`).
 - [x] **M3.2 (Scalable Task Board & Layer-1 Hierarchy — RFC-0009):**
-  - Layer-1 invariant: only top-level tasks and direct Front Desk subagents tracked in `tasks.json` and `hq_console.md`; child subagents tracked ephemerally in `nested_conversations.json`.
+  - Layer-1 invariant: only top-level tasks and direct Front Desk subagents tracked in `tasks.json` and `hq_console.md` *(static artifact later retired in RFC-0039 Call #4)*; child subagents tracked ephemerally in `nested_conversations.json`.
   - Two-tier hot/cold storage (`tasks.json` + `tasks_archive.jsonl`) with seamless cold recall via `hq reopen`.
   - CLI management: `hq tasks`, `hq tasks stats`, `hq tasks compact`, `hq tasks pin/unpin`.
 - [x] **M3.3 (Interactive Web UI Console & Antigravity Sidecar):**
   - Embedded Go HTTP server on `127.0.0.1:4242` serving both browser dashboard and Antigravity Aux Pane (`sidecar://agy-hq-console/`).
   - Real-time Task Board, pending approval buttons with SHA-256 verification, git worktree status, and daemon health telemetry.
-  - Zero-token Markdown sync (`webui.SyncMarkdownConsole`) updating `CONSOLE.md` and `hq_console.md` on every hook and heartbeat tick.
+  - Zero-token Markdown sync (`webui.SyncMarkdownConsole`) updating `CONSOLE.md` and `hq_console.md` on every hook and heartbeat tick *(static artifacts later retired in RFC-0039 Call #4; `SyncMarkdownConsole` now refreshes live cache and Radar counts)*.
 - [x] **M3.4 (Custom Domain Watchdogs & Structured Vault Ledgers):**
   - Declarative custom schedules in `local/triggers.yaml` (e.g., `edgar-close-watch`, deal-flow or filing monitors) paired with domain notes in `local/notes/investing/`.
   - Quarantined prospectus/filing extraction and structured retrospective ledgers without user prompting.
@@ -112,7 +112,7 @@ This file is the **single source of truth** for tracking what is done, what is i
 - [x] **M3.6 (Automated CI/CD Pipeline & Regression Harness — RFC-0011):**
   - Two-tier defense-in-depth: local pre-commit/pre-push hooks (`hq ci install-hooks`) and GitHub Actions workflow (`.github/workflows/ci.yml`).
   - Mathematical 6-invariant PII scanner (`hq ci check-pii [--history]`) and Harness contract verifier (`hq ci check-harness`).
-  - Accelerated CUJ E2E suite (`internal/e2e/cuj*_test.go`, sharing a `sync.Once` binary build across all `56` `TestCUJ*` tests for CUJs 1–54).
+  - Accelerated CUJ E2E suite (`internal/e2e/cuj*_test.go`, sharing a `sync.Once` binary build across all `65` `TestCUJ*` tests for CUJs 1–63).
 - [x] **M3.7 (End-to-End Token & Context Observability — RFC-0012):**
   - Stat-cached transcript token/latency ingestion, ground-truth parent-child subagent DAG reconciliation, and `./bin/hq obs` CLI (`tokens`, `top`, `inspect`, `anomalies`, `budget`, `reconcile`).
   - Automated `SessionStart` 160k Front Desk `/compact` nudge and daily uncached/deep token budget circuit breakers.
@@ -151,7 +151,7 @@ This file is the **single source of truth** for tracking what is done, what is i
 - [x] **M3.22 (RSI Engine v2 — RFC-0029, `CUJ-49`):**
   - Shared `internal/transcript` spine, impact-weighted multi-signal mining, Critic 1–2 safety gating, risk-tiered 6-case behavioral probes, held-out ratchet (`hq rsi eval`), `stage-nightly`, tombstones, and `hq rsi compact`.
 - [x] **M3.23 (Token Observability Calibration & Unified 5-Tab Console UX — RFC-0030, `CUJ-48`):**
-  - Per-turn multi-model attribution & USD cost formatting, `512k` context ceiling calibration, unified 5-tab `console.html` (Needs Me, Work, Memory, Tokens, Ops) in Live & Static Artifact (`hq_console_live.html`) modes, and `0`-read `{{HQ_SYNC}}` dual-artifact lifecycle sync.
+  - Per-turn multi-model attribution & USD cost formatting, `512k` context ceiling calibration, unified 5-tab `console.html` (Needs Me, Work, Memory, Tokens, Ops) in Live & Static Artifact (`hq_console_live.html`) modes, and `0`-read `{{HQ_SYNC}}` dual-artifact lifecycle sync *(static snapshot mode & `{{HQ_SYNC}}` later retired in RFC-0039 Call #4)*.
 - [x] **M3.24 (Active Timezone, Ephemeral Live Monitors, Corroboration & Family Intake — RFC-0031, `CUJ-50`–`CUJ-53`):**
   - Travel-aware `hq tz` (`CRON_TZ=ACTIVE` + `quiet_hours.follow_active_tz`), SSRF-firewalled `internal/monitors/` (`hq monitor`, `hq goals watch`), Phase B `Verify-Before-Interrupt` connector corroboration & late-arrival auto-reconciliation, and 1-step `hq goals update-leg` / `hq space note` family intake.
 - [x] **M3.25 (Model-Agnostic Multi-Agent Routing & Round-4 Compaction — RFC-0032, `CUJ-54`):**
@@ -166,6 +166,12 @@ This file is the **single source of truth** for tracking what is done, what is i
   - Protected `<vault>/private/watch_stage/{threads,queries}/` (`NI-4`, opaque `gzip+base64` at rest, schema `v14`), synchronous `RegisteredWatchPrestage` + `desktop_piggyback.go` refresh, and offline sandbox `hq watch read` / `hq offer stage` / `hq watch query freebusy`.
 - [x] **M3.30 (Front Desk Native `schedule` Guardrail & `hq timers` Upgrade — `CUJ-64`–`CUJ-65`):**
   - `PreToolUse` blocks UI-blocking native `schedule` calls on `[HQ] Front Desk`, routing durable follow-ups and recurring watches through `hq timers set` (`WhenIdle` delivery + console rendering across `65` automated CUJs).
+- [x] **M3.31 (Ring-0 Phase 0a–0c, Live Radar & Prep-First Work-Ahead — RFC-0038):**
+  - Shipped Phase 0a–0c Ring-0 security hardening (`S-1`–`S-10`), `internal/radar/` intraday focus & calendar presence gating, `internal/proactive/` prep-first scorer & split rules (`hq rules`), `work-ahead-prep` starter skill, `github` GraphQL connector starter, sandboxed `AF_UNIX` console sidecar (`c.sock`), and outcome grader / orphan GC.
+- [x] **M3.32 (Unified `Needs Me` Redesign & Static Console Retirement — RFC-0039):**
+  - Unified `Prepared for You` and `Quick Decisions` into `SIGN` / `DECIDE` / `LATER` backed by pure `outbox.Classify`, neutral `internal/needsme/` (Gate `H5-G`), `needs_me.partial.html` keyed patching, exact 64-hex constant-time HTTP approval verification, deterministic `pulse/mutes.json`, and reversible `hq outbox sweep`; retired static `CONSOLE.md`, `hq_console.md`, `hq_console_live.html`, `living_spaces/hq-console/index.html`, and `StaticMode` (Call #4).
+- [x] **M3.33 (Dynamic Actions, Workstream Routing & Bounded `ObsIndex` RSS — RFC-0040):**
+  - Added read-time workstream routing over `memory/task_links.json`, taint-safe `popover_note` forwarding with strict `WhenIdle` delivery, `hq reader open|mint-token` + `brief_reader_tokens.json` / `reader_tokens.json`, CI Gate `H5-H` (`taint.Mark*` allowlist), Phase C `unlink_task` / `LATER` filing rules / `open_space`, and bounded `ObsIndex` RSS (`PruneOldTurns`, `ReleaseIdleIndexes`, `MemoryHigh=2G`/`MemoryMax=4G`).
 
 ---
 

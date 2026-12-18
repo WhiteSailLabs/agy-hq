@@ -71,7 +71,7 @@ Once `hq call doctor` reports all `[PASS]`, simply ask your Antigravity agent in
 4. **Post-Call Recap (Taint-Free):**
    - Completed calls automatically post their typed outcome (`scheduled`, `quote_received`, `voicemail`, `needs_owner`, etc.) to your outbox.
    - Run `hq call summarize [--call=<id>]` for a structured, taint-free recap extracted in-binary via Gemini Flash.
-   - Only run `hq call transcript` inside a dedicated subagent if you explicitly need verbatim lines (reading raw transcripts marks the calling LLM session `tainted`).
+   - If you explicitly need verbatim lines inside an agent session, **do not** run `hq call transcript` in `[HQ] Front Desk`, your main task, or a plain subagent (RFC-0040 blocks self-tainting reads there). Open a dedicated reader from an untainted interactive session via `hq reader open --call=<id>` — or, if the host runtime is offline (exit `2`), run `hq reader mint-token --call=<id>` in an interactive host terminal and paste the printed `hq call transcript --call=<id> --reader-token=<tok>` command (single-use, 10-minute TTL) into a fresh, unopened user chat. Reading a raw transcript inside an agent session permanently marks that reader `tainted` (you can also run `hq call transcript --call=<id>` directly in a host terminal outside any agent session).
 
 ---
 

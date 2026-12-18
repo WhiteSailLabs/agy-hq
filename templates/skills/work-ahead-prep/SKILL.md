@@ -14,13 +14,13 @@ Prepare concise, decision-ready briefs for trusted local proactive findings with
 ## Scope & Safety Boundaries
 
 - **Positive Detector Allowlist Only:** Runs strictly on untainted findings from `D7:waiting_sla_breach`, `D9:workspace_review_pulse`, and **self-organized** `D1:pre_meeting_prep` (`organizerSelf == true`). Never process externally organized invites, tainted items, or untrusted proposals.
-- **Minimal Read-Only CLI Allowlist:** Only single canonical `hq` commands permitted by the work-ahead-prep allowlist may execute (`status`, `goals list|due`, `tasks list`, `workspace list|status`, `memory lookup|search`, `outbox list|add`, `propose`, `offer stage`). Never use shell chaining, pipes, MCP tools, browser tools, `write_file`, or `edit_file`.
+- **Minimal Read-Only CLI Allowlist:** Only single canonical `hq` commands permitted by the work-ahead-prep allowlist may execute (`status`, `goals list|due`, `workspace list|status`, `memory lookup|search`, `outbox list|add`, `propose`, `offer stage`). Never use shell chaining, pipes, MCP tools, browser tools, `write_file`, or `edit_file`.
 - **Reversible Prep Only:** Never execute sends, merges, or approvals directly. Stage optional outbound drafts via `hq propose` (or `hq offer stage`) so the user approves with 1 tap.
 - **No Plan-Only Interrupts:** Complete all read-only lookups first and set `"prepCompleted": true` inside `--prep-json` (or `--prep-b64`, `<= 6 KiB` decoded). Plan-only items (`prepCompleted: false`) downgrade to `brief_rollup`.
 
 ## Steps
 
-1. **Inspect Trigger Scope:** Read the leased trigger context (`entity_key`, `scope`, and matched goal/workspace/meeting ID) and check existing state via `hq goals list`, `hq workspace status`, `hq tasks list`, or `hq memory lookup "<counterparty>"`.
+1. **Inspect Trigger Scope:** Read the leased trigger context (`entity_key`, `scope`, and matched goal/workspace/meeting ID) and check existing state via `hq goals list`, `hq workspace status`, `hq status`, or `hq memory lookup "<counterparty>"`.
 2. **Stage Optional Follow-Up (When Actionable):**
    - For `D7` (overdue counterparty reply), stage a crisp follow-up nudge via `hq propose` (or `hq offer stage`) referencing only verified workspace/goal context.
    - For `D9` (workspace needs owner action), summarize exact pending review/change IDs and the next reversible step.
