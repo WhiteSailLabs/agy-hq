@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,43 +58,43 @@ type ToolTimingStat struct {
 // TurnMetrics captures token burn, prefix cache efficiency, context watermarks, and 3-part latency for a single turn.
 type TurnMetrics struct {
 	TurnIndex                int                       `json:"turnIndex"`
-	StepStartIdx             int                       `json:"stepStartIdx"`
-	StepEndIdx               int                       `json:"stepEndIdx"`
-	StepCount                int                       `json:"stepCount"`
-	PlannerSteps             int                       `json:"plannerSteps"`
-	StartedAt                string                    `json:"startedAt"`
-	EndedAt                  string                    `json:"endedAt"`
-	TriggerKind              string                    `json:"triggerKind"` // "user" | "schedule" | "subagent_callback" | "system_wakeup"
+	StepStartIdx             int                       `json:"stepStartIdx,omitempty"`
+	StepEndIdx               int                       `json:"stepEndIdx,omitempty"`
+	StepCount                int                       `json:"stepCount,omitempty"`
+	PlannerSteps             int                       `json:"plannerSteps,omitempty"`
+	StartedAt                string                    `json:"startedAt,omitempty"`
+	EndedAt                  string                    `json:"endedAt,omitempty"`
+	TriggerKind              string                    `json:"triggerKind,omitempty"` // "user" | "schedule" | "subagent_callback" | "system_wakeup"
 	PromptPreview            string                    `json:"promptPreview,omitempty"`
 	Model                    string                    `json:"model,omitempty"`
 	ModelTier                string                    `json:"modelTier,omitempty"`
-	InputTokens              int64                     `json:"inputTokens"`
-	CacheReadTokens          int64                     `json:"cacheReadTokens"`
-	OutputTokens             int64                     `json:"outputTokens"`
-	UncachedTokens           int64                     `json:"uncachedTokens"`
-	GrossTokens              int64                     `json:"grossTokens"`
-	CacheHitRatio            float64                   `json:"cacheHitRatio"`
+	InputTokens              int64                     `json:"inputTokens,omitempty"`
+	CacheReadTokens          int64                     `json:"cacheReadTokens,omitempty"`
+	OutputTokens             int64                     `json:"outputTokens,omitempty"`
+	UncachedTokens           int64                     `json:"uncachedTokens,omitempty"`
+	GrossTokens              int64                     `json:"grossTokens,omitempty"`
+	CacheHitRatio            float64                   `json:"cacheHitRatio,omitempty"`
 	FirstStepCHR             float64                   `json:"firstStepChr,omitempty"`
 	ColdStartInputTokens     int64                     `json:"coldStartInputTokens,omitempty"`
-	PeakContextTokens        int64                     `json:"peakContextTokens"`
-	CurrentContextTokens     int64                     `json:"currentContextTokens"`
+	PeakContextTokens        int64                     `json:"peakContextTokens,omitempty"`
+	CurrentContextTokens     int64                     `json:"currentContextTokens,omitempty"`
 	CompactedPendingNextTurn bool                      `json:"compactedPendingNextTurn,omitempty"`
-	CompactionCount          int                       `json:"compactionCount"`
+	CompactionCount          int                       `json:"compactionCount,omitempty"`
 	SessionInitMs            int64                     `json:"initMs,omitempty"`
-	LLMLatencyMs             int64                     `json:"llmLatencyMs"`
+	LLMLatencyMs             int64                     `json:"llmLatencyMs,omitempty"`
 	FirstLLMLatencyMs        int64                     `json:"firstLlmMs,omitempty"`
 	LLMCallMaxMs             int64                     `json:"llmCallMaxMs,omitempty"`
-	ToolLatencyMs            int64                     `json:"toolLatencyMs"`
-	HumanWaitMs              int64                     `json:"humanWaitMs"`
-	ActiveLatencyMs          int64                     `json:"activeLatencyMs"`
+	ToolLatencyMs            int64                     `json:"toolLatencyMs,omitempty"`
+	HumanWaitMs              int64                     `json:"humanWaitMs,omitempty"`
+	ActiveLatencyMs          int64                     `json:"activeLatencyMs,omitempty"`
 	FinalPlannerAt           string                    `json:"finalPlannerAt,omitempty"`
 	FinalLLMClosed           bool                      `json:"finalLlmClosed,omitempty"`
 	ToolsUsed                []string                  `json:"toolsUsed,omitempty"`
 	ToolTimings              map[string]ToolTimingStat `json:"toolTimings,omitempty"`
 	HasWriteOrEdit           bool                      `json:"hasWriteOrEdit,omitempty"`
 	ToolErrorCount           int                       `json:"toolErrorCount,omitempty"`
-	QuotaUnits               float64                   `json:"quotaUnits"`
-	EstCostUSD               float64                   `json:"estCostUsd"`
+	QuotaUnits               float64                   `json:"quotaUnits,omitempty"`
+	EstCostUSD               float64                   `json:"estCostUsd,omitempty"`
 	CacheSavedUSD            float64                   `json:"cacheSavedUsd,omitempty"`
 }
 
@@ -524,20 +526,31 @@ type journalDateCacheEntry struct {
 }
 
 type obsMemCacheEntry struct {
-	idx           *ObsIndex
-	indexStamp    fileStatStamp
-	metaStamps    obsMetaStamps
-	brainDir      string
-	lastCheckedAt time.Time
-	lastSavedAt   time.Time
-	dirtyOnDisk   bool
-	journalByDate map[string]journalDateCacheEntry
-	archiveByFile map[string]journalArchiveCacheEntry
+	idx            *ObsIndex
+	indexStamp     fileStatStamp
+	metaStamps     obsMetaStamps
+	brainDir       string
+	lastCheckedAt  time.Time
+	lastAccessedAt time.Time
+	lastSavedAt    time.Time
+	dirtyOnDisk    bool
+	journalByDate  map[string]journalDateCacheEntry
+	archiveByFile  map[string]journalArchiveCacheEntry
 }
 
-// DefaultDaemonIndexSaveInterval bounds how often a long-lived daemon flushes obs/index.json
-// to disk while keeping the full updated index live in memory and summary_cache.json fresh.
-const DefaultDaemonIndexSaveInterval = 5 * time.Minute
+const (
+	// DefaultDaemonIndexSaveInterval bounds how often a long-lived daemon flushes obs/index.json
+	// to disk while keeping the full updated index live in memory and summary_cache.json fresh.
+	DefaultDaemonIndexSaveInterval = 5 * time.Minute
+	// DefaultDaemonIndexIdleTTL evicts the parsed in-memory ObsIndex after idle periods once
+	// dirty changes are flushed, keeping steady-state daemon RSS low while summary_cache.json serves reads.
+	DefaultDaemonIndexIdleTTL = 2 * time.Minute
+	// DefaultObsTurnRetention retains per-turn records for the full 30-day window (+1d TZ buffer).
+	// Older conversations keep their materialized Self/Tree rollups without per-turn arrays.
+	DefaultObsTurnRetention = 31 * 24 * time.Hour
+	// DefaultObsToolTimingRetention retains per-turn ToolTimings maps for recent turn-anatomy windows.
+	DefaultObsToolTimingRetention = 14 * 24 * time.Hour
+)
 
 var (
 	obsCacheMu         sync.Mutex
@@ -594,6 +607,112 @@ func FlushDirtyIndexes(vaultDir string) error {
 		mem.dirtyOnDisk = false
 	}
 	return firstErr
+}
+
+// ReleaseIdleIndexes flushes and evicts parsed in-memory ObsIndex entries that have not been
+// accessed within maxIdle, returning memory to the OS via runtime.GC + debug.FreeOSMemory.
+func ReleaseIdleIndexes(vaultDir string, maxIdle time.Duration) int {
+	if maxIdle <= 0 {
+		return 0
+	}
+	target := ""
+	if strings.TrimSpace(vaultDir) != "" {
+		target = filepath.Clean(vaultDir)
+	}
+	now := time.Now()
+	released := 0
+	obsCacheMu.Lock()
+	for cleanVault, mem := range obsMemByV {
+		if target != "" && cleanVault != target {
+			continue
+		}
+		if mem == nil || mem.idx == nil {
+			continue
+		}
+		lastUse := mem.lastAccessedAt
+		if lastUse.IsZero() {
+			lastUse = mem.lastCheckedAt
+		}
+		if !lastUse.IsZero() && now.Sub(lastUse) < maxIdle {
+			continue
+		}
+		if mem.dirtyOnDisk {
+			if err := saveCachedIndex(cleanVault, mem.idx); err != nil {
+				continue
+			}
+			mem.indexStamp = statFileStamp(obsIndexFilePath(cleanVault))
+			mem.lastSavedAt = now
+			mem.dirtyOnDisk = false
+		}
+		mem.idx = nil
+		mem.journalByDate = nil
+		mem.archiveByFile = nil
+		released++
+	}
+	obsCacheMu.Unlock()
+	if released > 0 {
+		runtime.GC()
+		debug.FreeOSMemory()
+	}
+	return released
+}
+
+// PruneOldTurns trims per-turn detail to bound ObsIndex disk and heap footprint without losing
+// materialized Self/Tree rollups: drops Turns for conversations older than retention, clears
+// PromptPreview once Title is resolved, and clears ToolTimings older than toolTimingRetention.
+// Mutates Turns slices copy-on-write so callers holding a shallowCopyObsIndex snapshot stay race-free.
+func PruneOldTurns(idx *ObsIndex, now time.Time, retention, toolTimingRetention time.Duration) (prunedTurns int, changed bool) {
+	if idx == nil || len(idx.Conversations) == 0 {
+		return 0, false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	for cid, cm := range idx.Conversations {
+		if len(cm.Turns) == 0 {
+			continue
+		}
+		lastAt := transcript.ParseStepTime(cm.LastActiveAt)
+		if !lastAt.IsZero() && retention > 0 && now.Sub(lastAt) > retention && (cm.Self.TurnCount > 0 || cm.Self.GrossTokens > 0) {
+			prunedTurns += len(cm.Turns)
+			cm.Turns = nil
+			idx.Conversations[cid] = cm
+			changed = true
+			continue
+		}
+		stripPreview := strings.TrimSpace(cm.Title) != ""
+		cloned := false
+		for i := range cm.Turns {
+			t := cm.Turns[i]
+			dropPreview := stripPreview && t.PromptPreview != ""
+			dropTools := false
+			if toolTimingRetention > 0 && len(t.ToolTimings) > 0 {
+				if ts := turnEffectiveTime(t); !ts.IsZero() && now.Sub(ts) > toolTimingRetention {
+					dropTools = true
+				}
+			}
+			if !dropPreview && !dropTools {
+				continue
+			}
+			if !cloned {
+				cp := make([]TurnMetrics, len(cm.Turns))
+				copy(cp, cm.Turns)
+				cm.Turns = cp
+				cloned = true
+			}
+			if dropPreview {
+				cm.Turns[i].PromptPreview = ""
+			}
+			if dropTools {
+				cm.Turns[i].ToolTimings = nil
+			}
+		}
+		if cloned {
+			idx.Conversations[cid] = cm
+			changed = true
+		}
+	}
+	return prunedTurns, changed
 }
 
 const currentObsIndexVersion = 10
@@ -1040,6 +1159,7 @@ func LoadOrRefreshIndex(vaultDir string) (*ObsIndex, error) {
 		obsMemByV[cleanVault] = mem
 		hasMem = false // force at least one DAG/stat verification pass after disk load
 	} else if !store.InGoTest() && now.Sub(mem.lastCheckedAt) < 10*time.Second && mem.metaStamps == metaStamps {
+		mem.lastAccessedAt = now
 		span.Attr("cache", "mem_hit")
 		return shallowCopyObsIndex(mem.idx), nil
 	}
@@ -1114,6 +1234,12 @@ func LoadOrRefreshIndex(vaultDir string) (*ObsIndex, error) {
 		span.MarkSince("dag_ms", tDAG)
 	}
 
+	if !store.InGoTest() {
+		if _, pruned := PruneOldTurns(idx, now, DefaultObsTurnRetention, DefaultObsToolTimingRetention); pruned {
+			dirty = true
+		}
+	}
+
 	if dirty {
 		span.Attr("dirty", "true")
 		mem.dirtyOnDisk = true
@@ -1150,6 +1276,7 @@ func LoadOrRefreshIndex(vaultDir string) (*ObsIndex, error) {
 	}
 	mem.metaStamps = metaStamps
 	mem.lastCheckedAt = now
+	mem.lastAccessedAt = now
 	return shallowCopyObsIndex(idx), nil
 }
 
@@ -1316,7 +1443,31 @@ func BuildSummaryReport(vaultDir, sinceFilter, groupBy string, now time.Time) (*
 	classifier := routing.NewTierClassifier(vaultDir)
 	convsSeen := make(map[string]bool)
 	for cid, cm := range idx.Conversations {
-		for _, t := range cm.Turns {
+		turns := cm.Turns
+		if len(turns) == 0 && cm.Self.GrossTokens > 0 && cutoff.IsZero() {
+			turns = []TurnMetrics{{
+				EndedAt:         cm.LastActiveAt,
+				Model:           cm.Model,
+				ModelTier:       cm.Tier,
+				StepCount:       cm.Self.StepCount,
+				PlannerSteps:    cm.Self.PlannerSteps,
+				InputTokens:     cm.Self.InputTokens,
+				CacheReadTokens: cm.Self.CacheReadTokens,
+				OutputTokens:    cm.Self.OutputTokens,
+				UncachedTokens:  cm.Self.UncachedTokens,
+				GrossTokens:     cm.Self.GrossTokens,
+				CacheHitRatio:   cm.Self.CacheHitRatio,
+				CompactionCount: cm.Self.CompactionCount,
+				LLMLatencyMs:    cm.Self.LLMLatencyMs,
+				ToolLatencyMs:   cm.Self.ToolLatencyMs,
+				ActiveLatencyMs: cm.Self.ActiveLatencyMs,
+				HumanWaitMs:     cm.Self.HumanWaitMs,
+				QuotaUnits:      cm.Self.QuotaUnits,
+				EstCostUSD:      cm.Self.EstCostUSD,
+				CacheSavedUSD:   cm.Self.CacheSavedUSD,
+			}}
+		}
+		for _, t := range turns {
 			tModel := turnModel(t, cm)
 			tTier := turnModelTier(t, cm, classifier)
 			if turnMatchesCutoff(t, todayCutoff) {

@@ -990,8 +990,8 @@ WorkingDirectory=%s
 ExecStart=%s daemon
 Restart=on-failure
 RestartSec=5
-MemoryHigh=1G
-MemoryMax=2G
+MemoryHigh=2G
+MemoryMax=4G
 Environment=GOMEMLIMIT=512MiB
 Environment=HQ_MANAGED_DAEMON=1
 Environment=HQ_ROOT_DIR=%s

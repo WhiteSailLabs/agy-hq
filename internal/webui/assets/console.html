@@ -395,6 +395,7 @@
   .nm-menu-list { display: flex; flex-direction: column; gap: 2px; }
   .nm-menu-item { background: transparent; border: none; color: var(--hq-text); font-size: 12px; font-weight: 500; text-align: left; padding: 6px 8px; border-radius: 5px; cursor: pointer; width: 100%; justify-content: flex-start; }
   .nm-menu-item:hover { background: var(--hq-card-hover); }
+  .task-summary { margin: 4px 0 8px; color: var(--hq-text-secondary); max-height: 220px; overflow-y: auto; }
   .nm-drawer { border: 1px solid var(--hq-border); border-radius: 8px; background: var(--hq-card-alt); padding: 7px 11px; margin: 8px 0; font-size: 12px; }
   .nm-drawer-warn { border-color: rgba(245, 158, 11, 0.4); }
   .nm-drawer > summary { cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--hq-text-secondary); font-weight: 500; list-style: none; }
@@ -609,7 +610,7 @@
       <div class="muted" style="margin:4px 0">
         Slug: <code>{{.TaskSlug}}</code> · Model: {{.Model}} · Conv: <a href="conversation://{{.ConversationID}}">{{.ConversationID}}</a>{{if taskBadge $.Observability.TaskBadges .ConversationID}} · Tokens: <code>{{taskBadge $.Observability.TaskBadges .ConversationID}}</code>{{end}}
       </div>
-      {{if .LastSummary}}<div class="muted hq-md" data-hq-md="block" style="margin:4px 0 8px;color:var(--hq-text-secondary)">{{.LastSummary}}</div>{{end}}
+      {{if .LastSummary}}<div class="muted hq-md task-summary" data-hq-md="block">{{.LastSummary}}</div>{{end}}
       <div class="actions">
         {{if eq .Status "active"}}
         <button type="button" class="btn btn-approve btn-sm" data-hq-action="complete-task" data-slug="{{.TaskSlug}}">Complete</button>
@@ -3276,7 +3277,7 @@ function renderAllFromState(state) {
           '<div class="meta-row"><strong>' + escapeHTML(t.title) + '</strong>' +
           '<span class="badge ' + badgeClass + '">' + escapeHTML(t.status) + '</span></div>' +
           '<div class="muted" style="margin:4px 0">Slug: <code>' + escapeHTML(t.taskSlug) + '</code> · Model: ' + escapeHTML(t.model) + ' · Conv: <a href="conversation://' + escapeHTML(t.conversationId) + '">' + escapeHTML(t.conversationId) + '</a>' + tokBadgeHtml + '</div>' +
-          (t.lastSummary ? '<div class="muted hq-md" style="margin:4px 0 8px;color:var(--hq-text-secondary)">' + renderRichHTML(t.lastSummary, { block: true, tainted: false }) + '</div>' : '') +
+          (t.lastSummary ? '<div class="muted hq-md task-summary">' + renderRichHTML(t.lastSummary, { block: true, tainted: false }) + '</div>' : '') +
           '<div class="actions">' +
           (t.status === 'active' ? '<button type="button" class="btn btn-approve btn-sm" data-hq-action="complete-task" data-slug="' + escapeHTML(t.taskSlug) + '">Complete</button>' : '') +
           (t.status !== 'archived' ? '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="archive-task" data-slug="' + escapeHTML(t.taskSlug) + '">Archive</button>' : '') +

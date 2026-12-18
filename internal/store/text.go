@@ -112,6 +112,80 @@ func TruncateRunesWithSuffix(s string, maxRunes int, suffix string) string {
 	return string(runes[:maxRunes-len(sufRunes)]) + suffix
 }
 
+// TruncateMarkdownRunes truncates markdown text to at most maxRunes runes without leaving
+// dangling markdown links (`[label](url`), unclosed inline code spans, or unclosed fenced
+// code blocks, appending "..." when shortened.
+func TruncateMarkdownRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	const suffix = "..."
+	const closeFence = "\n```"
+	budget := maxRunes - len([]rune(suffix)) - len([]rune(closeFence))
+	if budget <= 0 {
+		return TruncateRunesWithSuffix(s, maxRunes, suffix)
+	}
+	cut := budget
+	if cut > len(runes) {
+		cut = len(runes)
+	}
+	// Avoid splitting in the middle of a non-whitespace token (e.g. a URL or shortlink) when a
+	// nearby boundary exists within the trailing 80 runes.
+	if cut < len(runes) && !isSpaceRune(runes[cut]) {
+		minCut := cut - 80
+		if minCut < cut/2 {
+			minCut = cut / 2
+		}
+		for i := cut; i > minCut; i-- {
+			if isSpaceRune(runes[i-1]) {
+				cut = i
+				break
+			}
+		}
+	}
+	prefix := strings.TrimRight(string(runes[:cut]), " \t\r\n")
+	// Walk back past any unclosed markdown link `[text](url` or trailing `[text` on the last line.
+	if nl := strings.LastIndexByte(prefix, '\n'); nl >= -1 {
+		tail := prefix[nl+1:]
+		if lb := strings.LastIndexByte(tail, '['); lb >= 0 {
+			after := tail[lb:]
+			if !strings.Contains(after, "]") || (strings.Contains(after, "](") && !strings.Contains(after[strings.Index(after, "]("):], ")")) {
+				prefix = strings.TrimRight(prefix[:nl+1+lb], " \t\r\n")
+			}
+		}
+	}
+	// Close an odd number of fenced code markers (```), or strip an odd inline backtick on the last line.
+	inFence := false
+	for _, line := range strings.Split(prefix, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			inFence = !inFence
+		}
+	}
+	if inFence {
+		return prefix + closeFence + "\n" + suffix
+	}
+	if nl := strings.LastIndexByte(prefix, '\n'); nl >= -1 {
+		tail := prefix[nl+1:]
+		if strings.Count(tail, "`")%2 == 1 {
+			if bt := strings.LastIndexByte(tail, '`'); bt >= 0 {
+				prefix = strings.TrimRight(prefix[:nl+1+bt], " \t\r\n")
+			}
+		}
+	}
+	if prefix == "" {
+		return TruncateRunesWithSuffix(s, maxRunes, suffix)
+	}
+	return prefix + suffix
+}
+
+func isSpaceRune(r rune) bool {
+	return r == ' ' || r == '\t' || r == '\n' || r == '\r'
+}
+
 // ShortConvID returns an 8-character prefix of a trimmed conversation ID (or "unknown" if empty).
 func ShortConvID(id string) string {
 	id = strings.TrimSpace(id)

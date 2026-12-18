@@ -292,6 +292,7 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 							if len(gkActs) > 0 || snapsPublished > 0 || kernel.HasMaterialDispatchActions(acts) {
 								_ = webui.SyncMarkdownConsole(vaultDir)
 							}
+							obs.ReleaseIdleIndexes(vaultDir, obs.DefaultDaemonIndexIdleTTL)
 							sp.End(nil)
 						}(time.Now())
 					} else {
@@ -307,6 +308,7 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 								_, _ = channels.SyncAndFlush(context.Background(), vaultDir, now, *dryRun)
 								_ = webui.SyncMarkdownConsole(vaultDir)
 							}
+							obs.ReleaseIdleIndexes(vaultDir, obs.DefaultDaemonIndexIdleTTL)
 							sp.End(nil)
 						}(time.Now())
 					} else {

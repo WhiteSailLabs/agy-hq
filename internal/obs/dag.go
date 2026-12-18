@@ -483,7 +483,9 @@ func enrichAndBuildDAG(vaultDir string, idx *ObsIndex) bool {
 				}
 			}
 		}
-		cm.Self = RollupTurns(cm.Turns, cm.Self.StepCount)
+		if len(cm.Turns) > 0 {
+			cm.Self = RollupTurns(cm.Turns, cm.Self.StepCount)
+		}
 
 		if turnsChanged || cm.Title != origTitle || cm.TaskSlug != origSlug || cm.Kind != origKind ||
 			cm.Scope != origScope || cm.Tier != origTier || cm.RequestedTier != origReqTier ||

@@ -249,7 +249,7 @@ func parseTranscriptTurnMetrics(transcriptPath string, stepStartIdx int) (transc
 				if inCurrentTurn {
 					tm.CurrentTurnFullResponse = store.TruncateRunesWithSuffix(full, 8000, "...")
 				}
-				tm.LastResponse = store.TruncateRunesWithSuffix(full, 503, "...")
+				tm.LastResponse = store.TruncateMarkdownRunes(full, 2000)
 			}
 			lastPlannerHadTools = len(step.ToolCalls) > 0
 			lastPlannerHadRunCommand = false
@@ -322,7 +322,7 @@ func parseTranscriptTurnMetrics(transcriptPath string, stepStartIdx int) (transc
 					msg := strings.Trim(strings.TrimSpace(rawMsg), "\"")
 					if msg != "" {
 						if strings.TrimSpace(tm.LastResponse) == "" || len(tm.LastResponse) < 20 {
-							tm.LastResponse = store.TruncateRunesWithSuffix(msg, 503, "...")
+							tm.LastResponse = store.TruncateMarkdownRunes(msg, 2000)
 						}
 					}
 				}

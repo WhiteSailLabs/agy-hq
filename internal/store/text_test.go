@@ -27,6 +27,17 @@ func TestTruncateRunesAndWithSuffix(t *testing.T) {
 	if got := TruncateRunesWithSuffix("abcdef", 5, "…"); got != "abcd…" {
 		t.Fatalf("TruncateRunesWithSuffix(unicode ellipsis) = %q, want abcd…", got)
 	}
+
+	md := "See [notes.md](file:///tmp/very-long-path-to-notes.md) and more"
+	gotMD := TruncateMarkdownRunes(md, 40)
+	if strings.Contains(gotMD, "file:///") || !strings.HasSuffix(gotMD, "...") {
+		t.Fatalf("TruncateMarkdownRunes leaked partial link: %q", gotMD)
+	}
+	fenced := "Header\n```go\nfmt.Println(\"hello world long line\")\n```\n"
+	gotFence := TruncateMarkdownRunes(fenced, 35)
+	if strings.Count(gotFence, "```")%2 != 0 {
+		t.Fatalf("TruncateMarkdownRunes left unclosed fence: %q", gotFence)
+	}
 }
 
 func TestShortConvID(t *testing.T) {
