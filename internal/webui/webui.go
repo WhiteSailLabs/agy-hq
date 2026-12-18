@@ -26,6 +26,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/gchat"
 	"github.com/zjshen14/agy-hq/internal/hooks"
 	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/outbox"
@@ -61,35 +62,40 @@ type ScheduleSummaryRow struct {
 
 // DashboardState aggregates live Vault, approval, worktree, provider workspace, task, schedule, journal, quota, observability, spaces, goals, ideas, and doctor state.
 type DashboardState struct {
-	VaultDir       string                         `json:"vaultDir"`
-	UpdatedAt      string                         `json:"updatedAt"`
-	BuildCommit    string                         `json:"buildCommit,omitempty"`
-	LinkRules      []ConsoleLinkRule              `json:"linkRules,omitempty"`
-	Quota          kernel.QuotaState              `json:"quota"`
-	Observability  obs.DashboardSummary           `json:"observability"`
-	Memory         MemoryDashboardSummary         `json:"memory,omitempty"`
-	Pending        []approvals.Proposal           `json:"pending"`
-	Schedules      []ScheduleSummaryRow           `json:"schedules,omitempty"`
-	ActiveSpaces   []ConsoleSpace                 `json:"activeSpaces,omitempty"`
-	Goals          []kernel.Goal                  `json:"goals,omitempty"`
-	OverdueWaits   []kernel.OverdueWaitingSummary `json:"overdueWaits,omitempty"`
-	Ideas          []outbox.OutboxItem            `json:"ideas,omitempty"`
-	Worktrees      []string                       `json:"worktrees"`
-	Workspaces     []workspace.SurfaceEntry       `json:"workspaces,omitempty"` // RFC-0025 provider ledger view (read-only)
-	Tasks          []kernel.ActiveTask            `json:"tasks"`
-	ChannelBridges []channels.BridgeSummary       `json:"channelBridges,omitempty"`
-	Delegates      delegates.DashboardSummary     `json:"delegates,omitempty"`
-	TodayTurns     []hooks.JournalEntry           `json:"todayTurns"`
-	Health         []doctor.CheckResult           `json:"health"`
-	ProactiveV3    ProactiveV3State               `json:"proactiveV3,omitempty"`
-	FlashResult    string                         `json:"flashResult,omitempty"`
-	CSRFToken      string                         `json:"-"`
-	StaticMode     bool                           `json:"-"`
-	TaskSelection  kernel.ConsoleTaskSelection    `json:"-"`
-	Layer1Count    int                            `json:"-"`
-	ColdTaskCount  int                            `json:"-"`
-	frontDesk      kernel.FrontDeskLease
-	hasFrontDesk   bool
+	VaultDir          string                         `json:"vaultDir"`
+	UpdatedAt         string                         `json:"updatedAt"`
+	BuildCommit       string                         `json:"buildCommit,omitempty"`
+	LinkRules         []ConsoleLinkRule              `json:"linkRules,omitempty"`
+	Quota             kernel.QuotaState              `json:"quota"`
+	Observability     obs.DashboardSummary           `json:"observability"`
+	Memory            MemoryDashboardSummary         `json:"memory,omitempty"`
+	Pending           []approvals.Proposal           `json:"pending"`
+	Schedules         []ScheduleSummaryRow           `json:"schedules,omitempty"`
+	ActiveSpaces      []ConsoleSpace                 `json:"activeSpaces,omitempty"`
+	Goals             []kernel.Goal                  `json:"goals,omitempty"`
+	OverdueWaits      []kernel.OverdueWaitingSummary `json:"overdueWaits,omitempty"`
+	Ideas             []outbox.OutboxItem            `json:"ideas,omitempty"`
+	Worktrees         []string                       `json:"worktrees"`
+	Workspaces        []workspace.SurfaceEntry       `json:"workspaces,omitempty"` // RFC-0025 provider ledger view (read-only)
+	Tasks             []kernel.ActiveTask            `json:"tasks"`
+	ChannelBridges    []channels.BridgeSummary       `json:"channelBridges,omitempty"`
+	Delegates         delegates.DashboardSummary     `json:"delegates,omitempty"`
+	TodayTurns        []hooks.JournalEntry           `json:"todayTurns"`
+	Health            []doctor.CheckResult           `json:"health"`
+	ProactiveV3       ProactiveV3State               `json:"proactiveV3,omitempty"`
+	NeedsMe           *NeedsMeClientPayload          `json:"needsMe,omitempty"`
+	NeedsMeHTML       string                         `json:"needsMeHTML,omitempty"`
+	NeedsMeHash       string                         `json:"needsMeHash,omitempty"`
+	StaticNeedsMeHash string                         `json:"-"`
+	NeedsMeView       needsme.View                   `json:"-"`
+	FlashResult       string                         `json:"flashResult,omitempty"`
+	CSRFToken         string                         `json:"-"`
+	StaticMode        bool                           `json:"-"`
+	TaskSelection     kernel.ConsoleTaskSelection    `json:"-"`
+	Layer1Count       int                            `json:"-"`
+	ColdTaskCount     int                            `json:"-"`
+	frontDesk         kernel.FrontDeskLease
+	hasFrontDesk      bool
 }
 
 // IsLoopbackAddr returns true if listenAddr binds strictly to a loopback interface (127.0.0.1, ::1, or localhost).
@@ -664,39 +670,6 @@ func enrichPendingDraftPayload(vaultDir string, p *approvals.Proposal) {
 	}
 }
 
-type vaultStateFingerprint [16]int64
-
-func computeVaultStateFingerprint(vaultDir string) vaultStateFingerprint {
-	var fp vaultStateFingerprint
-	statAt := func(idx int, p string) {
-		st, err := os.Stat(p)
-		if err != nil {
-			fp[idx] = -1
-			return
-		}
-		fp[idx] = st.ModTime().UnixNano() ^ (st.Size() << 13)
-	}
-	mem := filepath.Join(vaultDir, "memory")
-	today := time.Now().Format("2006-01-02")
-	statAt(0, filepath.Join(mem, "pending"))
-	statAt(1, filepath.Join(mem, "tasks.json"))
-	statAt(2, filepath.Join(mem, "quota_state.json"))
-	statAt(3, filepath.Join(mem, "outbox", "items.jsonl"))
-	statAt(4, filepath.Join(mem, "goals.json"))
-	statAt(5, filepath.Join(mem, "front_desk.json"))
-	statAt(6, filepath.Join(mem, "trigger_cursors.json"))
-	statAt(7, filepath.Join(mem, "space_overrides.json"))
-	statAt(8, filepath.Join(vaultDir, "extensions.json"))
-	statAt(9, filepath.Join(vaultDir, "worktrees"))
-	statAt(10, filepath.Join(vaultDir, "config.yaml"))
-	statAt(11, filepath.Join(mem, "journal", today))
-	statAt(12, filepath.Join(mem, "channels"))
-	statAt(13, filepath.Join(vaultDir, "private", "channels"))
-	statAt(14, filepath.Join(mem, "workspaces.json"))
-	fp[15] = computeObsStateStamp(vaultDir) ^ computeMemoryStateStamp(vaultDir)
-	return fp
-}
-
 type stateCacheSlot struct {
 	state       DashboardState
 	fingerprint vaultStateFingerprint
@@ -774,10 +747,6 @@ func loadStateWithObsMaxAge(vaultDir, flashMsg string, obsCacheMaxAge time.Durat
 }
 
 func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.Duration, span *metrics.Span) DashboardState {
-	pending, _ := approvals.List(vaultDir)
-	for i := range pending {
-		enrichPendingDraftPayload(vaultDir, &pending[i])
-	}
 	now := time.Now()
 	wts, _ := worktree.List(vaultDir)
 	tSurf := time.Now()
@@ -802,33 +771,27 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 	span.MarkSince("doctor_ms", tDoc)
 	allGoals, _ := kernel.ListGoals(vaultDir)
 	var activeGoals []kernel.Goal
-	var overdueWaits []kernel.OverdueWaitingSummary
 	for _, g := range allGoals {
-		if g.Status != "active" {
-			continue
-		}
-		activeGoals = append(activeGoals, g)
-		for _, wItem := range g.WaitingOn {
-			if wItem.Status == "replied" {
-				continue
-			}
-			isOverdue := wItem.Status == "nudge_queued" || wItem.Status == "overdue"
-			if wItem.FollowUpAfter != "" {
-				if ft, pErr := time.Parse(time.RFC3339, wItem.FollowUpAfter); pErr == nil && !now.Before(ft) {
-					isOverdue = true
-				}
-			}
-			if isOverdue {
-				overdueWaits = append(overdueWaits, kernel.OverdueWaitingSummary{
-					GoalSlug:  g.Slug,
-					GoalTitle: g.Title,
-					Scope:     g.Scope,
-					Waiting:   wItem,
-				})
-			}
+		if g.Status == "active" {
+			activeGoals = append(activeGoals, g)
 		}
 	}
-	ideas, _ := outbox.List(vaultDir, outbox.TierIdeasFeed, outbox.StatusPending, now)
+	nmView, _ := needsme.LoadView(vaultDir, now, needsme.ViewOptions{
+		Snapshot: &needsme.Snapshot{
+			Workspaces:       wsEntries,
+			WorkspacesLoaded: true,
+			Goals:            allGoals,
+			GoalsLoaded:      true,
+			Tasks:            tasks,
+			TasksLoaded:      true,
+		},
+		EnrichProposal: func(p *approvals.Proposal) {
+			enrichPendingDraftPayload(vaultDir, p)
+		},
+	})
+	pending := nmView.Pending
+	ideas := nmView.IdeaItems
+	overdueWaits := nmView.OverdueWaits
 	activeSpaces, _ := activeSpacesWithCache(vaultDir, now, &spaceWidgetCache{
 		goals:          allGoals,
 		goalsLoaded:    true,
@@ -863,6 +826,8 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		Delegates:      delegates.LoadDashboardSummary(vaultDir),
 		TodayTurns:     turns,
 		Health:         health,
+		NeedsMe:        buildNeedsMePayload(nmView),
+		NeedsMeView:    nmView,
 		FlashResult:    flashMsg,
 		TaskSelection:  sel,
 		Layer1Count:    len(layer1Tasks),

@@ -36,30 +36,11 @@ func enrichProactiveV3State(vaultDir string, state *DashboardState, now time.Tim
 		now = time.Now()
 	}
 	spaces, _ := living.List(vaultDir)
-	expired, _ := approvals.ListExpiredProposals(vaultDir, 7*24*time.Hour, now)
-	prepared := loadPreparedFeedItems(vaultDir, now)
-	preparedIDs := make(map[string]bool, len(prepared))
-	for _, p := range prepared {
-		preparedIDs[p.ID] = true
-	}
-	allInterrupts, _ := outbox.List(vaultDir, outbox.TierInterrupt, "", now)
-	var decisionCards []outbox.OutboxItem
-	for _, it := range allInterrupts {
-		if preparedIDs[it.ID] || len(it.Decisions) == 0 {
-			continue
-		}
-		if it.Status == outbox.StatusPending || it.Status == outbox.StatusDelivered {
-			decisionCards = append(decisionCards, it)
-			if len(decisionCards) >= 10 {
-				break
-			}
-		}
-	}
 	state.ProactiveV3 = ProactiveV3State{
 		LivingSpaces:     spaces,
-		ExpiredProposals: expired,
-		PreparedItems:    prepared,
-		DecisionCards:    decisionCards,
+		ExpiredProposals: state.NeedsMeView.ExpiredRecords,
+		PreparedItems:    state.NeedsMeView.LegacyPrepared,
+		DecisionCards:    state.NeedsMeView.LegacyDecisions,
 		RecentActivity:   kernel.LoadRecentActivity(vaultDir, 10),
 	}
 	for i := range state.Schedules {

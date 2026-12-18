@@ -11,23 +11,25 @@ import (
 
 // Config holds configurable lead times for the RFC-0027 0-token anticipation engine (`pulse:` in config.yaml).
 type Config struct {
-	Enabled           bool            `json:"enabled"`
-	PreMeetingLead    time.Duration   `json:"preMeetingLead"`
-	CountdownHorizons []time.Duration `json:"countdownHorizons"`
-	CutoffLead        time.Duration   `json:"cutoffLead"`
-	MinSlotBuffer     time.Duration   `json:"minSlotBuffer"`
-	StaleDraftAge     time.Duration   `json:"staleDraftAge"`
+	Enabled             bool            `json:"enabled"`
+	PreMeetingLead      time.Duration   `json:"preMeetingLead"`
+	CountdownHorizons   []time.Duration `json:"countdownHorizons"`
+	CutoffLead          time.Duration   `json:"cutoffLead"`
+	MinSlotBuffer       time.Duration   `json:"minSlotBuffer"`
+	StaleDraftAge       time.Duration   `json:"staleDraftAge"`
+	WorkspaceNeedsDwell time.Duration   `json:"workspaceNeedsDwell"`
 }
 
 // DefaultConfig returns locale- and domain-neutral RFC-0027 defaults.
 func DefaultConfig() Config {
 	return Config{
-		Enabled:           true,
-		PreMeetingLead:    30 * time.Minute,
-		CountdownHorizons: []time.Duration{168 * time.Hour, 72 * time.Hour, 24 * time.Hour},
-		CutoffLead:        6 * time.Hour,
-		MinSlotBuffer:     45 * time.Minute,
-		StaleDraftAge:     4 * time.Hour,
+		Enabled:             true,
+		PreMeetingLead:      30 * time.Minute,
+		CountdownHorizons:   []time.Duration{168 * time.Hour, 72 * time.Hour, 24 * time.Hour},
+		CutoffLead:          6 * time.Hour,
+		MinSlotBuffer:       45 * time.Minute,
+		StaleDraftAge:       4 * time.Hour,
+		WorkspaceNeedsDwell: 30 * time.Minute,
 	}
 }
 
@@ -61,6 +63,10 @@ func ParseConfig(content string) Config {
 		case "stale_draft_age":
 			if d, err := time.ParseDuration(val); err == nil && d > 0 {
 				cfg.StaleDraftAge = d
+			}
+		case "workspace_needs_dwell":
+			if d, err := time.ParseDuration(val); err == nil && d >= 0 {
+				cfg.WorkspaceNeedsDwell = d
 			}
 		case "countdown_horizons":
 			items, isList := yamlmini.ParseInlineList(rawVal)

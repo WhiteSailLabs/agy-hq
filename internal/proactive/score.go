@@ -203,14 +203,15 @@ func IsAllowedWorkAheadDetector(detector string, organizerSelf, tainted bool) bo
 	}
 }
 
-// CountActivePrepared counts open (pending/delivered) OutboxItems that completed Stage B prep.
-func CountActivePrepared(items []outbox.OutboxItem) int {
+// CountActivePrepared counts Stage B prepped OutboxItems classified as ask, signoff_context, or fyi (RFC-0039 M13).
+func CountActivePrepared(items []outbox.OutboxItem, ctx outbox.ClassifyContext, now time.Time) int {
 	n := 0
 	for _, it := range items {
 		if !it.PrepCompleted {
 			continue
 		}
-		if it.Status == outbox.StatusPending || it.Status == outbox.StatusDelivered {
+		switch outbox.Classify(it, ctx, now).Disposition {
+		case outbox.DispAsk, outbox.DispSignoffContext, outbox.DispFYI:
 			n++
 		}
 	}

@@ -326,7 +326,7 @@ func DispatchPendingInterruptsUnified(vaultDir string, now time.Time, deliverFn 
 					it.ActionResult = out.ver.ResolutionRef
 				}
 				if downTier == TierSilentLedger {
-					it.Status = StatusDelivered
+					markDelivered(it, nowStr)
 				} else {
 					it.Status = StatusPending
 				}
@@ -338,7 +338,7 @@ func DispatchPendingInterruptsUnified(vaultDir string, now time.Time, deliverFn 
 				if out.gate.Verdict == "drop" {
 					it.Tier = TierSilentLedger
 					it.DowngradedBy = "editorial_gate_drop"
-					it.Status = StatusDelivered
+					markDelivered(it, nowStr)
 				} else {
 					it.Tier = TierBriefRollup
 					it.DowngradedBy = "editorial_gate_rollup"
@@ -370,7 +370,7 @@ func DispatchPendingInterruptsUnified(vaultDir string, now time.Time, deliverFn 
 			it.Title = out.item.Title
 			it.Summary = out.item.Summary
 			it.ProvenanceNote = out.item.ProvenanceNote
-			it.Status = StatusDelivered
+			markDelivered(it, nowStr)
 			it.DeliveryAttempts++
 			it.NextAttemptAt = ""
 			it.LastDeliveryError = ""

@@ -225,9 +225,36 @@ func TestPhase2CWakePredicateHealthGating(t *testing.T) {
 	if err != nil || len(woken) != 0 {
 		t.Fatalf("expected unhealthy connector to prevent wakeup, got %+v err=%v", woken, err)
 	}
-	// Healthy connector wakes immediately on matching signal.
+	// Healthy connector wakes immediately on matching signal without bumping Revision (RFC-0039 M9).
+	beforeWake, err := GetByID(vaultDir, it.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	woken, err = WakeSnoozedItems(vaultDir, sig, func(_, _ string) bool { return true }, now.Add(5*time.Minute))
 	if err != nil || len(woken) != 1 || woken[0].Status != StatusPending || woken[0].WakePredicate != nil {
 		t.Fatalf("expected healthy connector wakeup, got %+v err=%v", woken, err)
+	}
+	if woken[0].Revision != beforeWake.Revision {
+		t.Fatalf("expected Revision unchanged on wake (%d -> %d)", beforeWake.Revision, woken[0].Revision)
+	}
+	// Plain SnoozeUntil wake (WakePredicate == nil) must also wake without bumping Revision.
+	plain, _, err := Add(vaultDir, OutboxItem{
+		Tier:    TierInterrupt,
+		Title:   "Plain snooze",
+		Summary: "Check later",
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snoozedPlain, err := SnoozeWithPredicate(vaultDir, plain.ID, now.Add(1*time.Hour).Format(time.RFC3339), nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wokenPlain, err := WakeSnoozedItems(vaultDir, nil, nil, now.Add(2*time.Hour))
+	if err != nil || len(wokenPlain) != 1 || wokenPlain[0].ID != plain.ID || wokenPlain[0].Status != StatusPending {
+		t.Fatalf("expected plain snooze wakeup, got %+v err=%v", wokenPlain, err)
+	}
+	if wokenPlain[0].Revision != snoozedPlain.Revision {
+		t.Fatalf("expected plain snooze Revision unchanged (%d -> %d)", snoozedPlain.Revision, wokenPlain[0].Revision)
 	}
 }

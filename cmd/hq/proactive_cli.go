@@ -203,6 +203,9 @@ func runOutboxCLI(vaultDir string, args []string) {
 			WakePredicate: prep.WakePredicate,
 			BodyMarkdown:  prep.BodyMarkdown,
 		}
+		if !isTainted && strings.TrimSpace(callerConv) != "" {
+			obItem.SourceConvID = strings.TrimSpace(callerConv)
+		}
 		if isTainted {
 			obItem.Critical = false
 			obItem.Force = false

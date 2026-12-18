@@ -35,9 +35,11 @@ var lockRankedVaultJSONFiles = []string{
 	"watcher/state.json",
 	"monitors/state.json",
 	"pulse/state.json",
+	"pulse/mutes.json",
 	"pulse/calendar_cache.json",
 	"radar/top_of_mind.json",
 	"radar/presence.json",
+	"radar/needs_me_counts.json",
 	"space.json",
 	"workspaces.json",
 	"delegates_state.json",
@@ -278,6 +280,7 @@ func checkGateH5Slop(rootDir string) []HarnessCheckResult {
 	h5dOK, h5dDetail := checkGateH5DSidecarParity(rootDir)
 	h5eOK, h5eDetail := checkGateH5ECUJDocParity(rootDir)
 	h5fOK, h5fDetail := checkGateH5FMonolithLOCCeilings(rootDir)
+	h5gOK, h5gDetail := checkGateH5GNeedsMeImportDirection(ws)
 
 	return []HarnessCheckResult{
 		{Gate: "H5-A", Name: `Zero Production "testing" Imports`, Passed: h5aOK, Detail: h5aDetail},
@@ -286,7 +289,39 @@ func checkGateH5Slop(rootDir string) []HarnessCheckResult {
 		{Gate: "H5-D", Name: "Console Sidecar Directory & Byte/Mode Parity", Passed: h5dOK, Detail: h5dDetail},
 		{Gate: "H5-E", Name: "CUJ E2E-to-Doc Parity (0003-critical-user-journeys)", Passed: h5eOK, Detail: h5eDetail},
 		{Gate: "H5-F", Name: "Monolith File LOC Ceiling Ratchet", Passed: h5fOK, Detail: h5fDetail},
+		{Gate: "H5-G", Name: "Neutral Package Import Direction (needsme)", Passed: h5gOK, Detail: h5gDetail},
 	}
+}
+
+func checkGateH5GNeedsMeImportDirection(ws *slopWorkspace) (bool, string) {
+	if ws.loadErr != nil {
+		return false, fmt.Sprintf("Go workspace load failed: %v", ws.loadErr)
+	}
+	forbiddenCallers := map[string]bool{
+		ws.modPath + "/internal/outbox":    true,
+		ws.modPath + "/internal/kernel":    true,
+		ws.modPath + "/internal/pulse":     true,
+		ws.modPath + "/internal/proactive": true,
+	}
+	needsMePkg := ws.modPath + "/internal/needsme"
+	var violations []string
+	for _, sp := range ws.packages {
+		if !forbiddenCallers[sp.pkgPath] {
+			continue
+		}
+		for _, f := range sp.allFiles {
+			for _, imp := range f.Imports {
+				if strings.Trim(imp.Path.Value, `"`) == needsMePkg {
+					violations = append(violations, relPosPath(ws.rootDir, ws.fset, imp.Pos()))
+				}
+			}
+		}
+	}
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		return false, fmt.Sprintf("forbidden import of internal/needsme: %s", strings.Join(violations, ", "))
+	}
+	return true, "outbox, kernel, pulse, and proactive do not import internal/needsme"
 }
 
 func relPosPath(rootDir string, fset *token.FileSet, p token.Pos) string {

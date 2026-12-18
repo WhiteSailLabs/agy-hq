@@ -16,7 +16,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/kernel"
-	"github.com/zjshen14/agy-hq/internal/outbox"
+	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/redact"
 	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/taint"
@@ -765,27 +765,9 @@ func fetchOutboundTopics(ctx context.Context, vaultDir string, now time.Time, ha
 	return out, anyEligible, latest
 }
 
-func countPreparedOutbox(vaultDir string) int {
-	p := filepath.Join(vaultDir, "memory", "outbox", "items.jsonl")
-	if _, err := os.Stat(p); err != nil {
-		return 0
-	}
-	items, err := outbox.LoadAll(vaultDir)
-	if err != nil {
-		return 0
-	}
-	n := 0
-	for _, it := range items {
-		if it.Status == outbox.StatusPending && (it.Tier == outbox.TierInterrupt || len(it.Decisions) > 0) {
-			n++
-		}
-	}
-	return n
-}
-
 // FormatZone2Section renders the bounded Zone-2 `## Live Top-of-Mind Radar (Last 24h)` block
 // (<= maxBytes, default 550 B) for trusted, non-lean SessionStart contexts.
-// Returns "" with zero lock acquisitions when there are no recent topics and no prepared items.
+// Returns "" with zero lock acquisitions when there are no recent topics and no Needs Me items.
 func FormatZone2Section(vaultDir string, now time.Time, maxBytes int) string {
 	if strings.TrimSpace(vaultDir) == "" {
 		return ""
@@ -797,7 +779,10 @@ func FormatZone2Section(vaultDir string, now time.Time, maxBytes int) string {
 		maxBytes = DefaultZone2MaxBytes
 	}
 	tom := LoadTopOfMind(vaultDir)
-	prepared := countPreparedOutbox(vaultDir)
+	counts, ok := loadCachedNeedsMeCounts(vaultDir, now)
+	if !ok {
+		counts = needsme.LoadCounts(vaultDir, now)
+	}
 	var recent []FocusTopic
 	for _, ft := range tom.Topics {
 		if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(ft.LastActiveAt)); err == nil && now.Sub(ts) > zone2RecencyWindow {
@@ -808,7 +793,7 @@ func FormatZone2Section(vaultDir string, now time.Time, maxBytes int) string {
 			break
 		}
 	}
-	if len(recent) == 0 && prepared == 0 {
+	if len(recent) == 0 && counts.N == 0 {
 		return ""
 	}
 	header := "## Live Top-of-Mind Radar (Last 24h)"
@@ -830,8 +815,8 @@ func FormatZone2Section(vaultDir string, now time.Time, maxBytes int) string {
 		}
 		b.WriteString(line)
 	}
-	if prepared > 0 {
-		qLine := fmt.Sprintf("\n- Prepared Queue: %d ready — open HQ Console", prepared)
+	if counts.N > 0 {
+		qLine := fmt.Sprintf("\n- Needs Me: %d (%d sign · %d decide) — open HQ Console", counts.N, counts.S, counts.A)
 		if b.Len()+len(qLine) <= maxBytes {
 			b.WriteString(qLine)
 		}

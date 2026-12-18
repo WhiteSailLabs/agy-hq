@@ -6,6 +6,146 @@ import (
 	"time"
 )
 
+// InterventionSummary is a single-pass summary of interventions.jsonl merged with in-memory
+// pending and newly expired proposals from ListReadOnly (RFC-0039 §3.3, §8.2).
+type InterventionSummary struct {
+	Expired7d          map[string]bool
+	ExpiredAll         map[string]bool
+	Approved           map[string]bool
+	Reconciled         map[string]bool
+	Rejected           map[string]bool // includes stale_conflict
+	SupersededTerminal map[string]bool // superseded without SupersededBy
+	ForwardedTo        map[string]string
+	ExpiredRecords     []InterventionRecord
+}
+
+// SummarizeInterventions reads interventions.jsonl once and merges `pending` and `newlyExpired`
+// (from ListReadOnly) into the classification sets and unrestaged expired records within `within`.
+func SummarizeInterventions(vaultDir string, pending, newlyExpired []Proposal, within time.Duration, now time.Time) (InterventionSummary, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	sum := InterventionSummary{
+		Expired7d:          make(map[string]bool),
+		ExpiredAll:         make(map[string]bool),
+		Approved:           make(map[string]bool),
+		Reconciled:         make(map[string]bool),
+		Rejected:           make(map[string]bool),
+		SupersededTerminal: make(map[string]bool),
+		ForwardedTo:        make(map[string]string),
+	}
+	recs, err := LoadInterventions(vaultDir)
+	if err != nil {
+		return sum, err
+	}
+	restagedOrResolved := make(map[string]bool)
+	for _, r := range recs {
+		pid := strings.TrimSpace(r.Proposal.ID)
+		dec := strings.ToLower(strings.TrimSpace(r.Decision))
+		if r.Proposal.Metadata != nil {
+			if from := strings.TrimSpace(r.Proposal.Metadata["restagedFrom"]); from != "" && pid != "" {
+				restagedOrResolved[from] = true
+				sum.ForwardedTo[from] = pid
+			}
+		}
+		if pid == "" {
+			continue
+		}
+		switch dec {
+		case "approved":
+			sum.Approved[pid] = true
+		case "reconciled_external":
+			sum.Reconciled[pid] = true
+		case "rejected", "stale_conflict":
+			sum.Rejected[pid] = true
+		case "expired":
+			sum.ExpiredAll[pid] = true
+		case "expired_dismissed", "dismissed":
+			sum.ExpiredAll[pid] = true
+			restagedOrResolved[pid] = true
+		case "restaged":
+			restagedOrResolved[pid] = true
+			if sup := strings.TrimSpace(r.Proposal.SupersededBy); sup != "" {
+				sum.ForwardedTo[pid] = sup
+			}
+		case "superseded":
+			restagedOrResolved[pid] = true
+			if sup := strings.TrimSpace(r.Proposal.SupersededBy); sup != "" {
+				sum.ForwardedTo[pid] = sup
+			} else {
+				sum.SupersededTerminal[pid] = true
+			}
+		}
+	}
+	for _, p := range pending {
+		pid := strings.TrimSpace(p.ID)
+		if p.Metadata != nil {
+			if from := strings.TrimSpace(p.Metadata["restagedFrom"]); from != "" && pid != "" {
+				restagedOrResolved[from] = true
+				sum.ForwardedTo[from] = pid
+			}
+		}
+	}
+	for _, p := range newlyExpired {
+		pid := strings.TrimSpace(p.ID)
+		if p.Metadata != nil {
+			if from := strings.TrimSpace(p.Metadata["restagedFrom"]); from != "" && pid != "" {
+				restagedOrResolved[from] = true
+				sum.ForwardedTo[from] = pid
+			}
+		}
+		if pid != "" {
+			sum.ExpiredAll[pid] = true
+		}
+	}
+
+	seen := make(map[string]bool)
+	for i := len(recs) - 1; i >= 0; i-- {
+		r := recs[i]
+		pid := strings.TrimSpace(r.Proposal.ID)
+		if strings.ToLower(strings.TrimSpace(r.Decision)) != "expired" || pid == "" {
+			continue
+		}
+		if restagedOrResolved[pid] || seen[pid] {
+			continue
+		}
+		if within > 0 {
+			if ts, pErr := time.Parse(time.RFC3339, strings.TrimSpace(r.Timestamp)); pErr == nil && now.Sub(ts) > within {
+				continue
+			}
+		}
+		seen[pid] = true
+		sum.Expired7d[pid] = true
+		sum.ExpiredRecords = append(sum.ExpiredRecords, r)
+	}
+	for _, p := range newlyExpired {
+		pid := strings.TrimSpace(p.ID)
+		if pid == "" || restagedOrResolved[pid] || seen[pid] {
+			continue
+		}
+		expTS := strings.TrimSpace(p.ExpiresAt)
+		if expTS == "" {
+			expTS = now.UTC().Format(time.RFC3339)
+		}
+		if within > 0 {
+			if ts, pErr := time.Parse(time.RFC3339, expTS); pErr == nil && now.Sub(ts) > within {
+				continue
+			}
+		}
+		seen[pid] = true
+		sum.Expired7d[pid] = true
+		cp := p
+		cp.Status = "expired"
+		sum.ExpiredRecords = append(sum.ExpiredRecords, InterventionRecord{
+			Timestamp: expTS,
+			Decision:  "expired",
+			Proposal:  cp,
+			Output:    fmt.Sprintf("Proposal auto-expired at %s (TTL exceeded)", expTS),
+		})
+	}
+	return sum, nil
+}
+
 // ListExpiredProposals returns expired InterventionRecords from interventions.jsonl that have not yet
 // been restaged or explicitly superseded. When within > 0, limits results to records within that age.
 func ListExpiredProposals(vaultDir string, within time.Duration, now time.Time) ([]InterventionRecord, error) {
@@ -99,6 +239,8 @@ func RestageExpiredProposal(vaultDir, expiredID string, now time.Time) (Proposal
 	if now.IsZero() {
 		now = time.Now()
 	}
+	// R3-1: flush any pending proposal visible via ListReadOnly's newlyExpired before reading interventions.
+	_, _ = ExpireStaleProposals(vaultDir, now)
 	recs, err := LoadInterventions(vaultDir)
 	if err != nil {
 		return Proposal{}, err
@@ -174,6 +316,8 @@ func DismissExpiredProposal(vaultDir, expiredID, reason string, now time.Time) e
 	if now.IsZero() {
 		now = time.Now()
 	}
+	// R3-1: flush any pending proposal visible via ListReadOnly's newlyExpired before reading interventions.
+	_, _ = ExpireStaleProposals(vaultDir, now)
 	recs, err := LoadInterventions(vaultDir)
 	if err != nil {
 		return err

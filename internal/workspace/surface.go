@@ -36,6 +36,7 @@ type SurfaceEntry struct {
 	Root          string          `json:"root"`
 	WorkDir       string          `json:"workDir,omitempty"`
 	Ownership     Ownership       `json:"ownership"`
+	CreatedAt     string          `json:"createdAt,omitempty"`
 	CreatedByTask string          `json:"createdByTask,omitempty"`
 	WriterTask    string          `json:"writerTask,omitempty"`
 	LeaseEnforced bool            `json:"leaseEnforced,omitempty"`
@@ -63,6 +64,7 @@ func NewSurfaceEntry(e LedgerEntry) SurfaceEntry {
 		Root:          SanitizeDisplayText(e.Root, 512),
 		WorkDir:       SanitizeDisplayText(e.WorkDir, 512),
 		Ownership:     e.Ownership,
+		CreatedAt:     sanitizeTimestamp(e.CreatedAt),
 		CreatedByTask: SanitizeDisplayText(e.CreatedByTask, 128),
 		WriterTask:    SanitizeDisplayText(e.WriterTask, 128),
 		LeaseEnforced: e.LeaseEnforced,

@@ -51,10 +51,12 @@ type DraftEntry struct {
 
 // State persists deduplication watermarks for `hq pulse` under RankPulse = 32.
 type State struct {
-	SchemaVersion       int               `json:"schemaVersion"`
-	LastRunAt           string            `json:"lastRunAt,omitempty"`
-	FiredKeys           map[string]string `json:"firedKeys,omitempty"`           // dedupKey -> RFC3339
-	WorkspaceNeedsOwner map[string]int    `json:"workspaceNeedsOwner,omitempty"` // wsKey -> last seen NeedsOwner count
+	SchemaVersion         int                 `json:"schemaVersion"`
+	LastRunAt             string              `json:"lastRunAt,omitempty"`
+	FiredKeys             map[string]string   `json:"firedKeys,omitempty"`           // dedupKey -> RFC3339
+	WorkspaceNeedsOwner   map[string]int      `json:"workspaceNeedsOwner,omitempty"` // wsKey -> last seen NeedsOwner count
+	WorkspaceFirstNeedsAt map[string]string   `json:"workspaceFirstNeedsAt,omitempty"`
+	WorkspaceNeedsIDs     map[string][]string `json:"workspaceNeedsIds,omitempty"`
 }
 
 // PrecheckOptions configures `RunPrecheck`.
@@ -93,28 +95,41 @@ func stateLockPath(vaultDir string) string {
 	return filepath.Join(vaultDir, "memory", "pulse", ".pulse.lock")
 }
 
+func readStateUnlocked(vaultDir string) (State, error) {
+	st, rErr := store.ReadJSONOrDefault(statePath(vaultDir), func() State {
+		return State{
+			SchemaVersion:         1,
+			FiredKeys:             make(map[string]string),
+			WorkspaceNeedsOwner:   make(map[string]int),
+			WorkspaceFirstNeedsAt: make(map[string]string),
+			WorkspaceNeedsIDs:     make(map[string][]string),
+		}
+	})
+	if rErr != nil {
+		return st, rErr
+	}
+	if st.FiredKeys == nil {
+		st.FiredKeys = make(map[string]string)
+	}
+	if st.WorkspaceNeedsOwner == nil {
+		st.WorkspaceNeedsOwner = make(map[string]int)
+	}
+	if st.WorkspaceFirstNeedsAt == nil {
+		st.WorkspaceFirstNeedsAt = make(map[string]string)
+	}
+	if st.WorkspaceNeedsIDs == nil {
+		st.WorkspaceNeedsIDs = make(map[string][]string)
+	}
+	return st, nil
+}
+
 // LoadState reads <vault>/memory/pulse/state.json under RankPulse.
 func LoadState(vaultDir string) (State, error) {
 	var st State
 	err := store.With(context.Background(), store.RankPulse, stateLockPath(vaultDir), func(_ context.Context) error {
 		var rErr error
-		st, rErr = store.ReadJSONOrDefault(statePath(vaultDir), func() State {
-			return State{
-				SchemaVersion:       1,
-				FiredKeys:           make(map[string]string),
-				WorkspaceNeedsOwner: make(map[string]int),
-			}
-		})
-		if rErr != nil {
-			return rErr
-		}
-		if st.FiredKeys == nil {
-			st.FiredKeys = make(map[string]string)
-		}
-		if st.WorkspaceNeedsOwner == nil {
-			st.WorkspaceNeedsOwner = make(map[string]int)
-		}
-		return nil
+		st, rErr = readStateUnlocked(vaultDir)
+		return rErr
 	})
 	return st, err
 }

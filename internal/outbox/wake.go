@@ -115,7 +115,8 @@ func EvaluateWakePredicate(wp *WakePredicate, signals []WakeSignal, isHealthy Co
 	return false, ""
 }
 
-// WakeSnoozedItems transitions snoozed items whose WakePredicate fires back to StatusPending under RankOutbox.
+// WakeSnoozedItems transitions snoozed items whose WakePredicate or plain SnoozeUntil fires back
+// to StatusPending under RankOutbox without bumping Revision (RFC-0039 M9).
 func WakeSnoozedItems(vaultDir string, signals []WakeSignal, isHealthy ConnectorHealthFunc, now time.Time) ([]OutboxItem, error) {
 	if now.IsZero() {
 		now = time.Now()
@@ -130,17 +131,25 @@ func WakeSnoozedItems(vaultDir string, signals []WakeSignal, isHealthy Connector
 		dirty := false
 		for i := range items {
 			it := &items[i]
-			if it.Status != StatusSnoozed || it.WakePredicate == nil {
+			if it.Status != StatusSnoozed {
 				continue
 			}
-			shouldWake, reason := EvaluateWakePredicate(it.WakePredicate, signals, isHealthy, now)
+			var shouldWake bool
+			var reason string
+			if it.WakePredicate != nil {
+				shouldWake, reason = EvaluateWakePredicate(it.WakePredicate, signals, isHealthy, now)
+			} else if strings.TrimSpace(it.SnoozeUntil) != "" {
+				if wakeAt, pErr := time.Parse(time.RFC3339, strings.TrimSpace(it.SnoozeUntil)); pErr == nil && !now.Before(wakeAt) {
+					shouldWake = true
+					reason = "snooze_until"
+				}
+			}
 			if !shouldWake {
 				continue
 			}
 			it.Status = StatusPending
 			it.SnoozeUntil = ""
 			it.WakePredicate = nil
-			it.Revision++
 			if it.Revision < 1 {
 				it.Revision = 1
 			}

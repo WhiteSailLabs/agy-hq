@@ -10,12 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/proactive"
 	"github.com/zjshen14/agy-hq/internal/pulse"
@@ -25,8 +25,7 @@ import (
 )
 
 const (
-	maxPreparedFeedItems = 10
-	maxBriefServeBytes   = 256 * 1024
+	maxBriefServeBytes = 256 * 1024
 )
 
 var (
@@ -39,51 +38,6 @@ var preparedThreadSpawner = func(vaultDir, title, prompt, modelID string, onCrea
 	return kernel.SpawnTaskWithOptions(vaultDir, "console-open-thread", "prepared-review", title, prompt, modelID, false, kernel.SpawnTaskOptions{
 		OnCascadeCreated: onCreated,
 	})
-}
-
-func loadPreparedFeedItems(vaultDir string, now time.Time) []outbox.OutboxItem {
-	all, err := outbox.List(vaultDir, "", "", now)
-	if err != nil || len(all) == 0 {
-		return nil
-	}
-	var out []outbox.OutboxItem
-	for _, it := range all {
-		if it.Status != outbox.StatusPending && it.Status != outbox.StatusDelivered {
-			continue
-		}
-		if it.Tier == outbox.TierSilentLedger || it.Tier == outbox.TierIdeasFeed {
-			continue
-		}
-		if !it.PrepCompleted && strings.TrimSpace(it.BriefRelPath) == "" {
-			continue
-		}
-		if it.Revision < 1 {
-			it.Revision = 1
-		}
-		out = append(out, it)
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		aCrit := a.Critical && !a.Tainted
-		bCrit := b.Critical && !b.Tainted
-		if aCrit != bCrit {
-			return aCrit
-		}
-		if (a.DeadlineAt != "") != (b.DeadlineAt != "") {
-			return a.DeadlineAt != ""
-		}
-		if a.DeadlineAt != "" && a.DeadlineAt != b.DeadlineAt {
-			return a.DeadlineAt < b.DeadlineAt
-		}
-		if a.RelevanceScore != b.RelevanceScore {
-			return a.RelevanceScore > b.RelevanceScore
-		}
-		return a.UpdatedAt > b.UpdatedAt
-	})
-	if len(out) > maxPreparedFeedItems {
-		out = out[:maxPreparedFeedItems]
-	}
-	return out
 }
 
 func decodePreparedJSONPost(w http.ResponseWriter, r *http.Request, csrfToken string, dst interface{}) bool {
@@ -139,8 +93,9 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		view, _ := needsme.LoadView(vaultDir, time.Now(), needsme.ViewOptions{})
 		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"items": loadPreparedFeedItems(vaultDir, time.Now()),
+			"items": view.LegacyPrepared,
 		})
 	})
 
@@ -371,6 +326,14 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 				return
 			}
 			slug := uniquePreparedTaskSlug(vaultDir, spec.Slug, cid)
+			readerFor := ""
+			if item.Tainted {
+				if anchor := needsme.CanonicalThreadAnchor(item.Connector, item.Account, item.ThreadKey); anchor != "" {
+					readerFor = anchor
+				} else {
+					readerFor = "item:" + id
+				}
+			}
 			if rErr := kernel.RegisterTask(vaultDir, kernel.ActiveTask{
 				TaskSlug:       slug,
 				Title:          spec.Title,
@@ -383,6 +346,7 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 				LastUpdatedAt:  time.Now().UTC().Format(time.RFC3339),
 				LastSummary:    spec.Summary,
 				Status:         "active",
+				ReaderFor:      readerFor,
 			}); rErr == nil {
 				registered = true
 				registeredSlug = slug

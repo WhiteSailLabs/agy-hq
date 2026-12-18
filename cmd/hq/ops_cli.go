@@ -25,6 +25,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/monitors"
+	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/outbox"
@@ -316,15 +317,11 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 						go func(now time.Time) {
 							defer pulseTickRunning.Store(false)
 							sp := metrics.Begin(vaultDir, "daemon.pulse_tick")
-							runSweep, isWarmup, skipReason := radar.ShouldRunRoutineSweep(vaultDir, now)
-							if !runSweep {
-								metrics.Count(vaultDir, "daemon.pulse_suppressed", 1, metrics.Attr("reason", skipReason))
-								sp.End(nil)
-								return
-							}
-							pRep, pErr := pulse.RunPrecheck(context.Background(), vaultDir, pulse.PrecheckOptions{Now: now, DryRun: *dryRun})
-							var wokenCount int
+							var expiredCount, wokenCount int
 							if !*dryRun {
+								if exp, eErr := approvals.ExpireStaleProposals(vaultDir, now); eErr == nil {
+									expiredCount = len(exp)
+								}
 								wState, _ := watcher.LoadState(context.Background(), vaultDir)
 								isHealthy := func(connID, acct string) bool {
 									if acct == "" {
@@ -344,9 +341,24 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 									wokenCount = len(woken)
 								}
 							}
-							if (pErr == nil && pRep.EmittedCount > 0) || wokenCount > 0 {
-								_, _ = kernel.DispatchOutboxToFrontDesk(vaultDir, now, *dryRun)
-								_, _ = channels.SyncAndFlush(context.Background(), vaultDir, now, *dryRun)
+							runSweep, isWarmup, skipReason := radar.ShouldRunRoutineSweep(vaultDir, now)
+							if !runSweep {
+								if expiredCount > 0 || wokenCount > 0 {
+									_ = webui.SyncMarkdownConsole(vaultDir)
+								}
+								metrics.Count(vaultDir, "daemon.pulse_suppressed", 1, metrics.Attr("reason", skipReason))
+								sp.End(nil)
+								return
+							}
+							pRep, pErr := pulse.RunPrecheck(context.Background(), vaultDir, pulse.PrecheckOptions{Now: now, DryRun: *dryRun})
+							if pErr == nil && !*dryRun {
+								_ = radar.SaveNeedsMeCounts(vaultDir, needsme.LoadCounts(vaultDir, now), now)
+							}
+							if (pErr == nil && pRep.EmittedCount > 0) || wokenCount > 0 || expiredCount > 0 {
+								if (pErr == nil && pRep.EmittedCount > 0) || wokenCount > 0 {
+									_, _ = kernel.DispatchOutboxToFrontDesk(vaultDir, now, *dryRun)
+									_, _ = channels.SyncAndFlush(context.Background(), vaultDir, now, *dryRun)
+								}
 								_ = webui.SyncMarkdownConsole(vaultDir)
 							}
 							if pErr == nil && !*dryRun {

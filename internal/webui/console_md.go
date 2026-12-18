@@ -15,6 +15,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/outbox"
+	"github.com/zjshen14/agy-hq/internal/radar"
 	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/timers"
 )
@@ -639,6 +640,7 @@ func syncMarkdownConsoleWithTrigger(vaultDir string, obsCacheMaxAge time.Duratio
 		}
 	}
 	tHTML := time.Now()
+	_ = radar.SaveNeedsMeCounts(vaultDir, state.NeedsMeView.Counts, tHTML)
 	_ = SyncConsoleLiveArtifact(vaultDir, state, unchangedBody)
 	span.MarkSince("render_html_ms", tHTML)
 	return nil

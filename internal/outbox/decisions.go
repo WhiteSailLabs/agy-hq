@@ -260,19 +260,40 @@ func SnoozeWithPredicate(vaultDir, itemID, snoozeUntil string, pred *WakePredica
 	})
 }
 
-// UndoResolve restores a recently handled/dismissed item back to its prior open status.
-func UndoResolve(vaultDir, itemID, restoreStatus string, now time.Time) (OutboxItem, error) {
-	target := strings.TrimSpace(restoreStatus)
-	if target != StatusPending && target != StatusDelivered {
-		target = StatusDelivered
+// IsConsequentialDecision reports whether a DecisionOption represents an action beyond acknowledgement.
+func IsConsequentialDecision(d DecisionOption) bool {
+	switch strings.ToLower(strings.TrimSpace(d.Kind)) {
+	case ActionApproveProposal, ActionRejectProposal, ActionRestageProposal,
+		ActionSkipChecklist, ActionPromoteGoal, ActionSpawnInvestigation:
+		return true
+	case ActionParkUntil:
+		return strings.TrimSpace(d.GoalSlug) != ""
+	default:
+		return false
 	}
+}
+
+// UndoResolve restores a recently handled, dismissed, or expired item back to its prior open status.
+func UndoResolve(vaultDir, itemID, restoreStatus string, now time.Time) (OutboxItem, error) {
+	reqTarget := strings.TrimSpace(restoreStatus)
 	return mutateItem(vaultDir, itemID, now, func(it *OutboxItem, nowStr string) {
-		if it.Status != StatusActedHandled && it.Status != StatusDismissed {
+		if it.Status != StatusActedHandled && it.Status != StatusDismissed && it.Status != StatusExpired {
 			return
+		}
+		target := reqTarget
+		if target != StatusPending && target != StatusDelivered {
+			if it.Status == StatusExpired && (it.PrevStatus == StatusPending || it.PrevStatus == StatusDelivered) {
+				target = it.PrevStatus
+			} else {
+				target = StatusDelivered
+			}
 		}
 		it.Status = target
 		it.DismissReason = ""
 		it.ActedAt = ""
+		it.AutoClosedAt = ""
+		it.AutoClosedReason = ""
+		it.PrevStatus = ""
 		if it.Revision < 1 {
 			it.Revision = 1
 		}

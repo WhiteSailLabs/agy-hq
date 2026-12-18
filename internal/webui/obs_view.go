@@ -22,6 +22,12 @@ const ConsoleLivingSpaceSlug = "hq-console"
 
 // ConsoleActionCount returns the total number of items awaiting user action in Needs Me.
 func ConsoleActionCount(state DashboardState) int {
+	if state.NeedsMe != nil {
+		return state.NeedsMe.Counts.N
+	}
+	if state.NeedsMeView.Counts.GeneratedAt != "" {
+		return state.NeedsMeView.Counts.N
+	}
 	return len(state.Pending) + len(state.ProactiveV3.ExpiredProposals) + len(state.ProactiveV3.PreparedItems) + len(state.ProactiveV3.DecisionCards)
 }
 
@@ -69,6 +75,7 @@ func StateBootstrapJSON(state DashboardState) template.JS {
 		cp := state
 		cp.CSRFToken = ""
 		cp.TodayTurns = nil
+		cp.NeedsMeHTML = ""
 		payload = cp
 	}
 	b, err := json.Marshal(payload)

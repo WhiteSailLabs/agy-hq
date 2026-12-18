@@ -257,12 +257,17 @@ func WriteBriefFiles(vaultDir, itemID, bodyMarkdown string) (string, error) {
 	return filepath.ToSlash(filepath.Join("memory", "outbox", "briefs", itemID+".html")), nil
 }
 
-func isClosedOutboxStatus(st string) bool {
+// IsClosedStatus reports whether an outbox lifecycle status is terminal (dismissed, acted_handled, promoted, or expired).
+func IsClosedStatus(st string) bool {
 	switch strings.ToLower(strings.TrimSpace(st)) {
-	case StatusDismissed, StatusActedHandled, StatusPromoted:
+	case StatusDismissed, StatusActedHandled, StatusPromoted, StatusExpired:
 		return true
 	}
 	return false
+}
+
+func isClosedOutboxStatus(st string) bool {
+	return IsClosedStatus(st)
 }
 
 // PruneBriefFiles removes brief `.md`/`.html` files older than BriefClosedTTL (14d) for closed/orphan items
@@ -288,6 +293,9 @@ func PruneBriefFiles(vaultDir string, items []OutboxItem, now time.Time) int {
 		}
 		if isClosedOutboxStatus(it.Status) {
 			tsStr := it.ActedAt
+			if it.Status == StatusExpired && strings.TrimSpace(it.AutoClosedAt) != "" {
+				tsStr = it.AutoClosedAt
+			}
 			if tsStr == "" {
 				tsStr = it.UpdatedAt
 			}

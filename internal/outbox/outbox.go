@@ -41,6 +41,7 @@ const (
 	StatusSnoozed      = "snoozed"
 	StatusDismissed    = "dismissed"
 	StatusActedHandled = "acted_handled"
+	StatusExpired      = "expired"
 )
 
 const (
@@ -68,6 +69,7 @@ type AddOptions struct {
 	UpdateExisting  bool
 	UpdateSummary   string
 	EnforcePrepGate bool
+	ReArmOnUpdate   bool
 }
 
 // CoalescedBullet captures a secondary alert merged into a pending burst OutboxItem.
@@ -80,70 +82,78 @@ type CoalescedBullet struct {
 // OutboxItem represents a proactive insight, rollup item, or actionable idea persisted
 // in local/memory/outbox/items.jsonl.
 type OutboxItem struct {
-	ID                     string             `json:"id"`
-	CreatedAt              string             `json:"createdAt"`
-	SourceSkill            string             `json:"sourceSkill"`
-	SourceConvID           string             `json:"sourceConvId,omitempty"`
-	Scope                  string             `json:"scope,omitempty"`
-	Tier                   string             `json:"tier"` // interrupt | brief_rollup | ideas_feed | silent_ledger
-	Title                  string             `json:"title"`
-	Summary                string             `json:"summary"`
-	IncidentKey            string             `json:"incidentKey,omitempty"`
-	EntityKey              string             `json:"entityKey,omitempty"`
-	State                  string             `json:"state,omitempty"`
-	AvailableForDispatchAt string             `json:"availableForDispatchAt,omitempty"`
-	CorrelatedFromID       string             `json:"correlatedFromId,omitempty"`
-	CorrelatedCount        int                `json:"correlatedCount,omitempty"`
-	CoalescedItems         []CoalescedBullet  `json:"coalescedItems,omitempty"`
-	Decisions              []DecisionOption   `json:"decisions,omitempty"`
-	ProposalIDs            []string           `json:"proposalIds,omitempty"`
-	SuggestedSlug          string             `json:"suggestedSlug,omitempty"`
-	Critical               bool               `json:"critical,omitempty"`
-	Force                  bool               `json:"force,omitempty"`
-	Tainted                bool               `json:"tainted,omitempty"`
-	Connector              string             `json:"connector,omitempty"`
-	Account                string             `json:"account,omitempty"`
-	ThreadKey              string             `json:"threadKey,omitempty"`
-	BriefLeaseID           string             `json:"briefLeaseId,omitempty"`
-	BriefLeaseExpiresAt    string             `json:"briefLeaseExpiresAt,omitempty"`
-	BriefLeaseConvID       string             `json:"briefLeaseConvId,omitempty"`
-	DispatchClaimUntil     string             `json:"dispatchClaimUntil,omitempty"`
-	Status                 string             `json:"status"` // pending | dispatching | delivered | promoted | snoozed | dismissed | acted_handled
-	DismissReason          string             `json:"dismissReason,omitempty"`
-	ActionResult           string             `json:"actionResult,omitempty"`
-	ActedAt                string             `json:"actedAt,omitempty"`
-	SnoozeUntil            string             `json:"snoozeUntil,omitempty"`
-	ParkHorizon            string             `json:"parkHorizon,omitempty"`
-	DowngradedBy           string             `json:"downgradedBy,omitempty"`
-	Corroboration          *CorroborationSpec `json:"corroboration,omitempty"`
-	ProvenanceNote         string             `json:"provenanceNote,omitempty"`
-	ReconciledByID         string             `json:"reconciledById,omitempty"`
-	CoalescedCount         int                `json:"coalescedCount,omitempty"`
-	DeliveryAttempts       int                `json:"deliveryAttempts,omitempty"`
-	NextAttemptAt          string             `json:"nextAttemptAt,omitempty"`
-	LastDeliveryError      string             `json:"lastDeliveryError,omitempty"`
-	Revision               int                `json:"revision,omitempty"`
-	PrepCompleted          bool               `json:"prepCompleted,omitempty"`
-	PrepSummary            string             `json:"prepSummary,omitempty"`
-	InShort                string             `json:"inShort,omitempty"`
-	WhyNow                 string             `json:"whyNow,omitempty"`
-	DeadlineAt             string             `json:"deadlineAt,omitempty"`
-	DeadlineCorroborated   bool               `json:"deadlineCorroborated,omitempty"`
-	Evidence               []EvidenceRef      `json:"evidence,omitempty"`
-	BriefRelPath           string             `json:"briefRelPath,omitempty"`
-	RelevanceScore         int                `json:"relevanceScore,omitempty"`
-	SignalFlags            []string           `json:"signalFlags,omitempty"`
-	EditorialVerdict       string             `json:"editorialVerdict,omitempty"`
-	WakePredicate          *WakePredicate     `json:"wakePredicate,omitempty"`
-	Updates                []ItemUpdate       `json:"updates,omitempty"`
-	ConsoleSurfacedAt      string             `json:"consoleSurfacedAt,omitempty"`
-	MobileQueuedAt         string             `json:"mobileQueuedAt,omitempty"`
-	FrontDeskDeliveredAt   string             `json:"frontDeskDeliveredAt,omitempty"`
-	FrontDeskDeferred      bool               `json:"frontDeskDeferred,omitempty"`
-	OutcomeGrade           string             `json:"outcomeGrade,omitempty"`
-	FailureStage           string             `json:"failureStage,omitempty"`
-	BodyMarkdown           string             `json:"-"` // persisted off-row at memory/outbox/briefs/<id>.{md,html}
-	UpdatedAt              string             `json:"updatedAt"`
+	ID                        string             `json:"id"`
+	CreatedAt                 string             `json:"createdAt"`
+	SourceSkill               string             `json:"sourceSkill"`
+	SourceConvID              string             `json:"sourceConvId,omitempty"`
+	Scope                     string             `json:"scope,omitempty"`
+	Tier                      string             `json:"tier"` // interrupt | brief_rollup | ideas_feed | silent_ledger
+	Title                     string             `json:"title"`
+	Summary                   string             `json:"summary"`
+	IncidentKey               string             `json:"incidentKey,omitempty"`
+	EntityKey                 string             `json:"entityKey,omitempty"`
+	State                     string             `json:"state,omitempty"`
+	AvailableForDispatchAt    string             `json:"availableForDispatchAt,omitempty"`
+	CorrelatedFromID          string             `json:"correlatedFromId,omitempty"`
+	CorrelatedCount           int                `json:"correlatedCount,omitempty"`
+	CoalescedItems            []CoalescedBullet  `json:"coalescedItems,omitempty"`
+	Decisions                 []DecisionOption   `json:"decisions,omitempty"`
+	ProposalIDs               []string           `json:"proposalIds,omitempty"`
+	SuggestedSlug             string             `json:"suggestedSlug,omitempty"`
+	Critical                  bool               `json:"critical,omitempty"`
+	Force                     bool               `json:"force,omitempty"`
+	Tainted                   bool               `json:"tainted,omitempty"`
+	Connector                 string             `json:"connector,omitempty"`
+	Account                   string             `json:"account,omitempty"`
+	ThreadKey                 string             `json:"threadKey,omitempty"`
+	BriefLeaseID              string             `json:"briefLeaseId,omitempty"`
+	BriefLeaseExpiresAt       string             `json:"briefLeaseExpiresAt,omitempty"`
+	BriefLeaseConvID          string             `json:"briefLeaseConvId,omitempty"`
+	DispatchClaimUntil        string             `json:"dispatchClaimUntil,omitempty"`
+	Status                    string             `json:"status"` // pending | dispatching | delivered | promoted | snoozed | dismissed | acted_handled
+	DismissReason             string             `json:"dismissReason,omitempty"`
+	ActionResult              string             `json:"actionResult,omitempty"`
+	ActedAt                   string             `json:"actedAt,omitempty"`
+	SnoozeUntil               string             `json:"snoozeUntil,omitempty"`
+	ParkHorizon               string             `json:"parkHorizon,omitempty"`
+	DowngradedBy              string             `json:"downgradedBy,omitempty"`
+	Corroboration             *CorroborationSpec `json:"corroboration,omitempty"`
+	ProvenanceNote            string             `json:"provenanceNote,omitempty"`
+	ReconciledByID            string             `json:"reconciledById,omitempty"`
+	CoalescedCount            int                `json:"coalescedCount,omitempty"`
+	DeliveryAttempts          int                `json:"deliveryAttempts,omitempty"`
+	NextAttemptAt             string             `json:"nextAttemptAt,omitempty"`
+	LastDeliveryError         string             `json:"lastDeliveryError,omitempty"`
+	Revision                  int                `json:"revision,omitempty"`
+	PrepCompleted             bool               `json:"prepCompleted,omitempty"`
+	PrepSummary               string             `json:"prepSummary,omitempty"`
+	InShort                   string             `json:"inShort,omitempty"`
+	WhyNow                    string             `json:"whyNow,omitempty"`
+	DeadlineAt                string             `json:"deadlineAt,omitempty"`
+	DeadlineCorroborated      bool               `json:"deadlineCorroborated,omitempty"`
+	RelevantUntil             string             `json:"relevantUntil,omitempty"`
+	RelevantUntilCorroborated bool               `json:"relevantUntilCorroborated,omitempty"`
+	DeliveredAt               string             `json:"deliveredAt,omitempty"`
+	DispatchEpoch             int                `json:"dispatchEpoch,omitempty"`
+	Detector                  string             `json:"detector,omitempty"`
+	AutoClosedAt              string             `json:"autoClosedAt,omitempty"`
+	AutoClosedReason          string             `json:"autoClosedReason,omitempty"`
+	PrevStatus                string             `json:"prevStatus,omitempty"`
+	Evidence                  []EvidenceRef      `json:"evidence,omitempty"`
+	BriefRelPath              string             `json:"briefRelPath,omitempty"`
+	RelevanceScore            int                `json:"relevanceScore,omitempty"`
+	SignalFlags               []string           `json:"signalFlags,omitempty"`
+	EditorialVerdict          string             `json:"editorialVerdict,omitempty"`
+	WakePredicate             *WakePredicate     `json:"wakePredicate,omitempty"`
+	Updates                   []ItemUpdate       `json:"updates,omitempty"`
+	ConsoleSurfacedAt         string             `json:"consoleSurfacedAt,omitempty"`
+	MobileQueuedAt            string             `json:"mobileQueuedAt,omitempty"`
+	FrontDeskDeliveredAt      string             `json:"frontDeskDeliveredAt,omitempty"`
+	FrontDeskDeferred         bool               `json:"frontDeskDeferred,omitempty"`
+	OutcomeGrade              string             `json:"outcomeGrade,omitempty"`
+	FailureStage              string             `json:"failureStage,omitempty"`
+	BodyMarkdown              string             `json:"-"` // persisted off-row at memory/outbox/briefs/<id>.{md,html}
+	UpdatedAt                 string             `json:"updatedAt"`
 }
 
 // RegisteredActiveTimezoneResolver resolves a Vault's active travel/goal IANA timezone (RFC-0031 §3.2)
@@ -767,6 +777,10 @@ func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time,
 	if now.IsZero() {
 		now = time.Now()
 	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowStr := now.UTC().Format(time.RFC3339)
 	item.Tier = normalizeTier(item.Tier)
 	if item.Status == "" {
 		item.Status = StatusPending
@@ -775,9 +789,11 @@ func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time,
 		// Tainted workers can never force cooldown bypasses or critical quiet-hour breaches.
 		item.Force = false
 		item.Critical = false
+		item.DeadlineCorroborated = false
+		item.RelevantUntilCorroborated = false
 	}
 	if item.Tier == TierSilentLedger {
-		item.Status = StatusDelivered
+		markDelivered(&item, nowStr)
 		return item, false
 	}
 
@@ -822,7 +838,7 @@ func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time,
 					if now.Sub(ts) < cooldown {
 						item.DowngradedBy = "entity_state_cooldown"
 						item.Tier = TierSilentLedger
-						item.Status = StatusDelivered
+						markDelivered(&item, nowStr)
 						return item, true
 					}
 					if item.Tier == TierInterrupt {
@@ -852,20 +868,20 @@ func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time,
 					strings.TrimSpace(prev.ThreadKey) == strings.TrimSpace(item.ThreadKey) {
 					item.DowngradedBy = "thread_cooldown"
 					item.Tier = TierSilentLedger
-					item.Status = StatusDelivered
+					markDelivered(&item, nowStr)
 					return item, true
 				}
 			}
 			if entityKey == "" && cfg.CooldownPerTopic > 0 && topicDedupKey(prev) == key && now.Sub(ts) < cfg.CooldownPerTopic {
 				item.DowngradedBy = "topic_cooldown"
 				item.Tier = TierSilentLedger
-				item.Status = StatusDelivered
+				markDelivered(&item, nowStr)
 				return item, true
 			}
 			if entityKey == "" && now.Sub(ts) < semWindow && isNearDuplicateTitle(prev, item) {
 				item.DowngradedBy = "semantic_dedup"
 				item.Tier = TierSilentLedger
-				item.Status = StatusDelivered
+				markDelivered(&item, nowStr)
 				return item, true
 			}
 		}
@@ -915,7 +931,7 @@ func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time,
 						item.DowngradedBy = "burst_coalesced"
 						item.CorrelatedFromID = prev.ID
 						item.Tier = TierSilentLedger
-						item.Status = StatusDelivered
+						markDelivered(&item, nowStr)
 						return item, true
 					}
 				}
@@ -981,7 +997,7 @@ func EvaluateDelivery(existing []OutboxItem, cfg AttentionConfig, now time.Time,
 				item.DowngradedBy = "burst_coalesced"
 				item.CorrelatedFromID = prev.ID
 				item.Tier = TierSilentLedger
-				item.Status = StatusDelivered
+				markDelivered(&item, nowStr)
 				return item, true
 			}
 		}
@@ -1073,6 +1089,8 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 		item.Force = false
 		item.Critical = false
 		item.DeadlineCorroborated = false
+		item.RelevantUntilCorroborated = false
+		item.DispatchEpoch = 0
 	}
 	if err := ValidateDecisionOptions(&item); err != nil {
 		return OutboxItem{}, false, err
@@ -1460,7 +1478,7 @@ func CommitBriefLease(vaultDir, rawLeaseToken, callerConvID string, now time.Tim
 				convMismatch = true
 				continue
 			}
-			items[i].Status = StatusDelivered
+			markDelivered(&items[i], nowStr)
 			items[i].BriefLeaseID = ""
 			items[i].BriefLeaseExpiresAt = ""
 			items[i].UpdatedAt = nowStr
@@ -1512,6 +1530,17 @@ func DismissIdea(vaultDir, id, reason string, now time.Time) (OutboxItem, error)
 		it.SnoozeUntil = ""
 		it.UpdatedAt = nowStr
 	})
+}
+
+// markDelivered transitions an item to StatusDelivered and stamps immutable DeliveredAt on first delivery.
+func markDelivered(it *OutboxItem, nowStr string) {
+	if it == nil {
+		return
+	}
+	it.Status = StatusDelivered
+	if strings.TrimSpace(it.DeliveredAt) == "" && strings.TrimSpace(nowStr) != "" {
+		it.DeliveredAt = strings.TrimSpace(nowStr)
+	}
 }
 
 func mutateItem(vaultDir, id string, now time.Time, fn func(it *OutboxItem, nowStr string)) (OutboxItem, error) {

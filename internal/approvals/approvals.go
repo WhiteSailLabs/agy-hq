@@ -583,17 +583,7 @@ func ExpireStaleProposals(vaultDir string, now time.Time) ([]Proposal, error) {
 	return expired, err
 }
 
-// List returns all active (non-expired) pending proposals sorted by creation time.
-func List(vaultDir string) ([]Proposal, error) {
-	_, _ = ExpireStaleProposals(vaultDir, time.Now())
-	var out []Proposal
-	err := forEachPendingProposal(vaultDir, func(_ string, p Proposal) bool {
-		out = append(out, p)
-		return true
-	})
-	if err != nil {
-		return nil, err
-	}
+func sortProposalsByCreated(out []Proposal) {
 	sort.Slice(out, func(i, j int) bool {
 		ti, ei := time.Parse(time.RFC3339Nano, out[i].CreatedAt)
 		tj, ej := time.Parse(time.RFC3339Nano, out[j].CreatedAt)
@@ -605,6 +595,60 @@ func List(vaultDir string) ([]Proposal, error) {
 		}
 		return out[i].ID < out[j].ID
 	})
+}
+
+// ListReadOnly partitions pending/*.json into active and newly expired proposals at `now`
+// without deleting files or appending to interventions.jsonl (RFC-0039 M12, zero write-on-GET).
+func ListReadOnly(vaultDir string, now time.Time) (active []Proposal, newlyExpired []Proposal, err error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	err = forEachPendingProposal(vaultDir, func(_ string, p Proposal) bool {
+		if p.IsExpired(now) {
+			newlyExpired = append(newlyExpired, p)
+		} else {
+			active = append(active, p)
+		}
+		return true
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	sortProposalsByCreated(active)
+	sortProposalsByCreated(newlyExpired)
+	return active, newlyExpired, nil
+}
+
+// LoadPendingByID performs a pure read of memory/pending/<id>.json without triggering expiry writes.
+func LoadPendingByID(vaultDir, id string) (Proposal, bool) {
+	id = strings.TrimSpace(id)
+	if ValidateProposalID(id) != nil || strings.TrimSpace(vaultDir) == "" {
+		return Proposal{}, false
+	}
+	fullPath := filepath.Join(vaultDir, "memory", "pending", id+".json")
+	data, err := os.ReadFile(fullPath)
+	if err != nil {
+		return Proposal{}, false
+	}
+	var p Proposal
+	if json.Unmarshal(data, &p) != nil || p.ID != id {
+		return Proposal{}, false
+	}
+	return p, true
+}
+
+// List returns all active (non-expired) pending proposals sorted by creation time.
+func List(vaultDir string) ([]Proposal, error) {
+	_, _ = ExpireStaleProposals(vaultDir, time.Now())
+	var out []Proposal
+	err := forEachPendingProposal(vaultDir, func(_ string, p Proposal) bool {
+		out = append(out, p)
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	sortProposalsByCreated(out)
 	return out, nil
 }
 

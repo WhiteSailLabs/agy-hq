@@ -126,6 +126,8 @@ type ActiveTask struct {
 	// Workspaces holds RFC-0025 provider workspace bindings (pack providers only; git worktrees stay in
 	// WorktreeDir/WorktreeDirs). RegisterTask unions it by Key, so field-by-field rebuilds never drop bindings.
 	Workspaces []workspace.Binding `json:"workspaces,omitempty"`
+	// ReaderFor marks a dedicated quarantined side-reader task with its canonical target key (set-once in RegisterTask).
+	ReaderFor string `json:"readerFor,omitempty"`
 }
 
 // EffectiveKind returns "task", "subagent", or "auto", inferring from TaskSlug/Title when Kind is empty.
@@ -776,6 +778,9 @@ func RegisterTask(vaultDir string, task ActiveTask) error {
 				}
 				if inTask.LastSummary == "" && !isAutoReactivation {
 					inTask.LastSummary = tasks[i].LastSummary
+				}
+				if strings.TrimSpace(tasks[i].ReaderFor) != "" {
+					inTask.ReaderFor = tasks[i].ReaderFor
 				}
 				inTask.Title = SanitizeTaskTitle(inTask.Title, inTask.TaskSlug)
 				inTask.Kind = inTask.EffectiveKind()
