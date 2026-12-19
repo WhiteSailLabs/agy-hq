@@ -120,6 +120,40 @@ func TestPhase2DPreparedFeedEndpointsAndSecurity(t *testing.T) {
 		t.Fatalf("expected 403 on symlinked brief, got %d", recSym.Code)
 	}
 
+	// 2b. GET /api/briefs/<id>?format=json serves raw Markdown + tainted flag + no-store, and rejects symlinked .md.
+	recJSON := httptest.NewRecorder()
+	h.ServeHTTP(recJSON, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/api/briefs/prep-1?format=json", nil))
+	if recJSON.Code != http.StatusOK || recJSON.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("GET /api/briefs/prep-1?format=json: code=%d cc=%q", recJSON.Code, recJSON.Header().Get("Cache-Control"))
+	}
+	var briefJSON struct {
+		OK       bool                 `json:"ok"`
+		ID       string               `json:"id"`
+		Markdown string               `json:"markdown"`
+		Tainted  bool                 `json:"tainted"`
+		Evidence []outbox.EvidenceRef `json:"evidence"`
+	}
+	if err := json.Unmarshal(recJSON.Body.Bytes(), &briefJSON); err != nil || !briefJSON.OK || !briefJSON.Tainted || !strings.Contains(briefJSON.Markdown, "# Brief") || len(briefJSON.Evidence) != 1 {
+		t.Fatalf("unexpected JSON brief response: %s (%v)", recJSON.Body.String(), err)
+	}
+	recLocalJSON := httptest.NewRecorder()
+	h.ServeHTTP(recLocalJSON, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/api/briefs/prep-local-1?format=json", nil))
+	var localBriefJSON struct {
+		OK      bool `json:"ok"`
+		Tainted bool `json:"tainted"`
+	}
+	if err := json.Unmarshal(recLocalJSON.Body.Bytes(), &localBriefJSON); err != nil || !localBriefJSON.OK || localBriefJSON.Tainted {
+		t.Fatalf("expected untainted local brief tainted=false, got: %s", recLocalJSON.Body.String())
+	}
+	decoyMD := filepath.Join(t.TempDir(), "decoy.md")
+	_ = os.WriteFile(decoyMD, []byte("secret"), 0o600)
+	_ = os.Symlink(decoyMD, filepath.Join(outbox.BriefDir(vaultDir), "sym-md.md"))
+	recSymMD := httptest.NewRecorder()
+	h.ServeHTTP(recSymMD, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/api/briefs/sym-md?format=json", nil))
+	if recSymMD.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on symlinked brief .md, got %d", recSymMD.Code)
+	}
+
 	postJSON := func(path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4242"+path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")

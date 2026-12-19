@@ -20,6 +20,18 @@ func TestPhase2CStageAScoringAndDetectorAllowlist(t *testing.T) {
 	if low.Score != 25 || low.RouteToPrep {
 		t.Fatalf("expected score 25 below threshold 45, got %+v", low)
 	}
+	vip := ScoreOpportunity(ScoreInput{DirectOrMentionOrReview: true, PriorityRuleMatch: true, Now: now}, 0)
+	if vip.Score != 50 || !vip.RouteToPrep {
+		t.Fatalf("expected direct+priority_rule score 50 routed to prep, got %+v", vip)
+	}
+	sec := ScoreOpportunity(ScoreInput{SecurityAlert: true, ActionCue: true, Now: now}, 0)
+	if sec.Score != 50 || !sec.RouteToPrep {
+		t.Fatalf("expected security_alert+action_cue score 50 routed to prep, got %+v", sec)
+	}
+	sched := ScoreOpportunity(ScoreInput{DirectOrMentionOrReview: true, ScheduleOrInvite: true, Now: now}, 0)
+	if sched.Score != 45 || !sched.RouteToPrep {
+		t.Fatalf("expected direct+schedule score 45 routed to prep, got %+v", sched)
+	}
 	high := ScoreOpportunity(ScoreInput{
 		TopOfMindMatch:         true,
 		GoalOrWaitingMatch:     true,
@@ -57,25 +69,32 @@ func TestPhase2CDeterministicGateAndPromptParser(t *testing.T) {
 	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 	cfg := DefaultConfig()
 
-	// Tainted with uncorroborated imminent deadline and score < 75 -> rolled up.
+	// Tainted with uncorroborated imminent deadline and score < 50 -> rolled up.
 	taintedLow := outbox.OutboxItem{
 		Tainted:              true,
 		Title:                "Urgent newsletter",
-		RelevanceScore:       55,
+		RelevanceScore:       40,
 		DeadlineAt:           now.Add(2 * time.Hour).Format(time.RFC3339),
 		DeadlineCorroborated: false,
 	}
 	if d := EvaluateDeterministicGate(taintedLow, "", cfg, now); d.Verdict != "rollup" {
-		t.Fatalf("expected passive tainted <75 rolled up, got %+v", d)
+		t.Fatalf("expected passive tainted <50 rolled up, got %+v", d)
+	}
+	// Passive tainted at >=50 (e.g. TopOfMind + Direct = 55, or Direct + VIP = 50) -> surfaces.
+	if d := EvaluateDeterministicGate(outbox.OutboxItem{Tainted: true, Title: "Direct review request", RelevanceScore: 50}, "", cfg, now); d.Verdict != "surface" {
+		t.Fatalf("expected passive tainted >=50 to surface, got %+v", d)
 	}
 	// Corroborated <24h deadline -> surfaces.
 	taintedLow.DeadlineCorroborated = true
 	if d := EvaluateDeterministicGate(taintedLow, "", cfg, now); d.Verdict != "surface" {
 		t.Fatalf("expected corroborated deadline to surface, got %+v", d)
 	}
-	// Waiting-on signal flag -> surfaces.
+	// Waiting-on or Ring-0 security_alert signal flag -> surfaces.
 	if d := EvaluateDeterministicGate(outbox.OutboxItem{Tainted: true, RelevanceScore: 30, SignalFlags: []string{"waiting_on_reply"}}, "", cfg, now); d.Verdict != "surface" {
 		t.Fatalf("expected waiting_on_reply to surface, got %+v", d)
+	}
+	if d := EvaluateDeterministicGate(outbox.OutboxItem{Tainted: true, RelevanceScore: 25, SignalFlags: []string{"security_alert"}}, "", cfg, now); d.Verdict != "surface" {
+		t.Fatalf("expected security_alert to surface, got %+v", d)
 	}
 	// Learned Suppress rule drops.
 	if d := EvaluateDeterministicGate(outbox.OutboxItem{Title: "Weekly marketing digest", RelevanceScore: 80}, "Suppress: marketing digest\n", cfg, now); d.Verdict != "drop" {

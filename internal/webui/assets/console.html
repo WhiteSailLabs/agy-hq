@@ -296,6 +296,11 @@
     white-space: pre-wrap; word-break: break-word;
   }
   .hq-md strong { color: var(--hq-text); font-weight: 600; }
+  .hq-md blockquote.hq-md-quote { margin: 6px 0; padding: 4px 10px; border-left: 3px solid var(--hq-border); color: var(--hq-muted); background: rgba(148, 163, 184, 0.06); border-radius: 0 4px 4px 0; }
+  .hq-md-table-wrap { overflow-x: auto; margin: 6px 0; }
+  .hq-md table.hq-md-table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  .hq-md table.hq-md-table th, .hq-md table.hq-md-table td { border: 1px solid var(--hq-border); padding: 4px 7px; text-align: left; }
+  .hq-md table.hq-md-table th { background: rgba(148, 163, 184, 0.08); color: var(--hq-text); font-weight: 600; }
   .hq-md a.hq-link-ext, .hq-md a.hq-link-local { text-decoration: underline; text-underline-offset: 2px; }
   .hq-md a.hq-link-ext::after { content: " \2197"; font-size: 0.78em; opacity: 0.8; text-decoration: none; display: inline-block; margin-left: 1px; }
   .hq-md a.hq-link-pill {
@@ -313,7 +318,10 @@
   .prepared-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 6px; font-size: 11px; color: var(--hq-muted); }
   .deadline-chip { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: var(--warn-glow); color: var(--hq-warn-fg); border: 1px solid rgba(245, 158, 11, 0.35); }
   .ready-chip { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: var(--ok-glow); color: var(--hq-ok-fg); border: 1px solid rgba(34, 197, 94, 0.35); font-weight: 600; }
-  .brief-frame { width: 100%; min-height: 180px; max-height: 420px; border: 1px solid var(--hq-border); border-radius: 6px; background: #fff; margin-top: 8px; }
+  .brief-frame { width: 100%; min-height: 180px; max-height: 420px; border: 1px solid var(--hq-border); border-radius: 6px; background: var(--hq-card-alt); margin-top: 8px; }
+  .brief-panel { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--hq-border); border-left: 3px solid var(--hq-accent); border-radius: 6px; background: var(--hq-card-alt); color: var(--hq-text-secondary); font-size: 12.5px; line-height: 1.5; max-height: 420px; overflow-y: auto; }
+  .brief-panel .hq-md-h { font-size: 13px; margin: 8px 0 4px; color: var(--hq-text); }
+  .brief-panel-ev { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--hq-border); }
   .evidence-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .evidence-link { font-size: 11px; color: var(--hq-accent); background: var(--accent-glow); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 4px; padding: 2px 6px; cursor: pointer; }
   .updates-box { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: var(--hq-card-alt); border: 1px solid var(--hq-border); font-size: 11px; }
@@ -365,8 +373,13 @@
   .nm-chip-muted { background: rgba(148, 163, 184, 0.14); color: var(--hq-text-secondary); border: 1px solid var(--hq-border); font-weight: 500; }
   .nm-chip-dashed { background: transparent; color: var(--hq-muted); border: 1px dashed var(--hq-border); font-weight: 500; }
   .nm-sha { font-size: 10.5px; color: var(--hq-muted); }
-  .nm-title-row { font-size: 13.5px; line-height: 1.35; color: var(--hq-text); margin: 2px 0 4px; }
-  .nm-brief-toggle { background: none; border: none; padding: 0; color: var(--hq-text); font-size: 13.5px; font-weight: 600; text-align: left; cursor: pointer; display: inline-flex; align-items: baseline; gap: 5px; flex-wrap: wrap; }
+  .nm-title-row { font-size: 13.5px; line-height: 1.35; color: var(--hq-text); margin: 2px 0 4px; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+  .nm-title-clickable { cursor: pointer; }
+  .nm-title-clickable:hover .nm-title-text { color: var(--hq-accent); }
+  .nm-title-text { font-weight: 600; color: var(--hq-text); flex: 1 1 180px; min-width: 0; }
+  .nm-donor-head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+  .nm-donor-head[data-brief-toggle-row] { cursor: pointer; }
+  .nm-brief-toggle { background: none; border: none; padding: 0; color: var(--hq-text); font-size: 13.5px; font-weight: 600; text-align: left; cursor: pointer; display: inline-flex; align-items: baseline; gap: 4px; flex-shrink: 0; }
   .nm-brief-toggle:hover { color: var(--hq-accent); }
   .nm-brief-sm { font-size: 12px; }
   .nm-chev { display: inline-block; width: 10px; font-size: 11px; color: var(--hq-muted); }
@@ -1350,7 +1363,7 @@ let activePopoverCard = null;
 
 function isCardPinned(card) {
   if (!card || !card.querySelector) return false;
-  if (card.querySelector('.brief-frame') || card.querySelector('.hq-popover')) return true;
+  if (card.querySelector('.brief-panel, .brief-frame') || card.querySelector('.hq-popover')) return true;
   const active = document.activeElement;
   if (active && card.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) return true;
   try {
@@ -1682,7 +1695,29 @@ function renderRichInline(text, opts, depth) {
     if (ch === '`') {
       const close = s.indexOf('`', i + 1);
       if (close > i + 1) {
-        out += '<code>' + escapeHTML(s.slice(i + 1, close)) + '</code>';
+        const inner = s.slice(i + 1, close);
+        let linkedCode = '';
+        if (!noLinks && compiledLinkRules.length > 0) {
+          for (let rIdx = 0; rIdx < compiledLinkRules.length; rIdx++) {
+            const rule = compiledLinkRules[rIdx];
+            rule.re.lastIndex = 0;
+            const rm = rule.re.exec(inner);
+            if (rm && rm[0].length === inner.length) {
+              const expanded = rule.url.replace(/\$([1-4])/g, (_, cap) => encodeCapture(rm[Number(cap)] || ''));
+              const san = sanitizeLinkURL(expanded, tainted);
+              if (san) {
+                const isPill = Boolean(rule.pill || san.kind === 'sidecar');
+                const cls = isPill ? 'hq-link-pill' : (san.kind === 'external' ? 'hq-link-ext' : 'hq-link-local');
+                const title = tainted ? ('External link: ' + san.href) : (rule.title ? (rule.title + ' — ' + san.href) : san.href);
+                const extAttrs = san.kind === 'external' ? ' target="_blank" rel="noopener noreferrer"' : '';
+                linkedCode = '<a href="' + escapeHTML(san.href) + '" data-hq-link="' + san.kind + '" class="' + cls +
+                  '" title="' + escapeHTML(title) + '"' + extAttrs + '><code>' + escapeHTML(inner) + '</code></a>';
+              }
+              break;
+            }
+          }
+        }
+        out += linkedCode || ('<code>' + escapeHTML(inner) + '</code>');
         i = close + 1;
         continue;
       }
@@ -1772,6 +1807,7 @@ function renderRichHTML(text, opts) {
   let para = [];
   let listTag = '';
   let listItems = [];
+  let quoteLines = [];
   let inFence = false;
   let fenceLines = [];
 
@@ -1786,6 +1822,13 @@ function renderRichHTML(text, opts) {
     listItems = [];
     listTag = '';
   };
+  const flushQuote = () => {
+    if (!quoteLines.length) return;
+    out.push('<blockquote class="hq-md-quote">' + quoteLines.map(l => renderRichInline(l, cfg, 0)).join('<br>') + '</blockquote>');
+    quoteLines = [];
+  };
+  const splitPipeRow = (ln) => ln.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+  const isTableSep = (ln) => /^\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$/.test((ln || '').trim());
   const flushFence = () => {
     out.push('<pre class="hq-md-pre">' + escapeHTML(fenceLines.join('\n')) + '</pre>');
     fenceLines = [];
@@ -1798,6 +1841,7 @@ function renderRichHTML(text, opts) {
     if (trimmed.startsWith('```')) {
       flushPara();
       flushList();
+      flushQuote();
       if (inFence) flushFence(); else inFence = true;
       continue;
     }
@@ -1808,11 +1852,13 @@ function renderRichHTML(text, opts) {
     if (trimmed === '') {
       flushPara();
       flushList();
+      flushQuote();
       continue;
     }
     if (/^---+$/.test(trimmed)) {
       flushPara();
       flushList();
+      flushQuote();
       out.push('<hr>');
       continue;
     }
@@ -1820,7 +1866,35 @@ function renderRichHTML(text, opts) {
     if (hm) {
       flushPara();
       flushList();
+      flushQuote();
       out.push('<div class="hq-md-h">' + renderRichInline(hm[1], cfg, 0) + '</div>');
+      continue;
+    }
+    if (trimmed.startsWith('> ') || trimmed === '>') {
+      flushPara();
+      flushList();
+      const qBody = trimmed.replace(/^>\s?/, '');
+      if (qBody) quoteLines.push(qBody);
+      continue;
+    }
+    flushQuote();
+    if (trimmed.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      flushPara();
+      flushList();
+      const hdrs = splitPipeRow(trimmed);
+      let tbl = '<div class="hq-md-table-wrap"><table class="hq-md-table"><thead><tr>' +
+        hdrs.map(h => '<th>' + renderRichInline(h, cfg, 0) + '</th>').join('') +
+        '</tr></thead><tbody>';
+      i += 2;
+      while (i < lines.length) {
+        const rt = lines[i].trim();
+        if (!rt || !rt.includes('|')) { i--; break; }
+        const cells = splitPipeRow(rt);
+        tbl += '<tr>' + cells.map(c => '<td>' + renderRichInline(c, cfg, 0) + '</td>').join('') + '</tr>';
+        i++;
+      }
+      tbl += '</tbody></table></div>';
+      out.push(tbl);
       continue;
     }
     const um = /^\s*[-*]\s+(.+)$/.exec(line);
@@ -1845,6 +1919,7 @@ function renderRichHTML(text, opts) {
   if (inFence) flushFence();
   flushPara();
   flushList();
+  flushQuote();
   return out.join('');
 }
 
@@ -2304,7 +2379,7 @@ async function togglePreparedBrief(btn, id, rev) {
   const card = btn && btn.closest ? btn.closest('[data-card-id], .card') : null;
   const host = (card && card.querySelector('.nm-brief-host[data-brief-host="' + CSS.escape(id) + '"]')) || document.querySelector('.nm-brief-host[data-brief-host="' + CSS.escape(id) + '"]');
   if (!host) return;
-  const existing = host.querySelector('.brief-frame');
+  const existing = host.querySelector('.brief-panel, .brief-frame');
   const chev = btn && btn.querySelector ? btn.querySelector('.nm-chev') : null;
   if (existing) {
     existing.remove();
@@ -2318,23 +2393,55 @@ async function togglePreparedBrief(btn, id, rev) {
   const key = id + ':' + (rev || '1');
   if (!preparedBriefCache.has(key)) {
     try {
-      const res = await hqFetch('/api/briefs/' + encodeURIComponent(id), { headers: { 'Accept': 'text/html' } });
+      const res = await hqFetch('/api/briefs/' + encodeURIComponent(id) + '?format=json', { headers: { 'Accept': 'application/json' } });
       if (res.ok) {
-        preparedBriefCache.set(key, await res.text());
+        const data = await res.json();
+        if (data && typeof data.markdown === 'string') {
+          preparedBriefCache.set(key, { kind: 'md', markdown: data.markdown, tainted: data.tainted !== false, evidence: Array.isArray(data.evidence) ? data.evidence : [] });
+        } else if (data && data.htmlFallback) {
+          const hRes = await hqFetch('/api/briefs/' + encodeURIComponent(id), { headers: { 'Accept': 'text/html' } });
+          preparedBriefCache.set(key, { kind: 'html', html: hRes.ok ? await hRes.text() : '<p>Brief unavailable.</p>' });
+        } else {
+          preparedBriefCache.set(key, { kind: 'md', markdown: 'Brief unavailable.', tainted: true, evidence: [] });
+        }
       } else {
-        preparedBriefCache.set(key, '<p style="font-family:sans-serif;font-size:12px">Brief unavailable (HTTP ' + res.status + ').</p>');
+        preparedBriefCache.set(key, { kind: 'md', markdown: 'Brief unavailable (HTTP ' + res.status + ').', tainted: true, evidence: [] });
       }
     } catch (e) {
-      preparedBriefCache.set(key, '<p style="font-family:sans-serif;font-size:12px">Brief fetch failed.</p>');
+      preparedBriefCache.set(key, { kind: 'md', markdown: 'Brief fetch failed.', tainted: true, evidence: [] });
     }
   }
-  const frame = document.createElement('iframe');
-  frame.setAttribute('sandbox', '');
-  frame.className = 'brief-frame';
-  frame.title = 'Prepared Brief ' + id;
-  frame.srcdoc = preparedBriefCache.get(key) || '';
+  const entry = preparedBriefCache.get(key) || { kind: 'md', markdown: '', tainted: true, evidence: [] };
   host.innerHTML = '';
-  host.appendChild(frame);
+  if (entry.kind === 'html') {
+    const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', '');
+    frame.className = 'brief-frame';
+    frame.title = 'Prepared Brief ' + id;
+    frame.srcdoc = entry.html || '';
+    host.appendChild(frame);
+    return;
+  }
+  const panel = document.createElement('div');
+  panel.className = 'brief-panel hq-md';
+  panel.innerHTML = renderRichHTML(entry.markdown || '', { block: true, tainted: entry.tainted !== false });
+  if (Array.isArray(entry.evidence) && entry.evidence.length > 0) {
+    const evRow = document.createElement('div');
+    evRow.className = 'brief-panel-ev';
+    entry.evidence.forEach(ev => {
+      const san = sanitizeLinkURL(ev && ev.url, entry.tainted !== false);
+      if (!san || san.kind !== 'external') return;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'evidence-link';
+      b.setAttribute('data-hq-action', 'open-external');
+      b.setAttribute('data-url', san.href);
+      b.textContent = '↗ ' + ((ev && ev.label) || san.host);
+      evRow.appendChild(b);
+    });
+    if (evRow.childNodes.length > 0) panel.appendChild(evRow);
+  }
+  host.appendChild(panel);
 }
 
 function openPreparedSnoozePopover(anchorBtn, id) {
@@ -2758,7 +2865,17 @@ document.addEventListener('click', function(ev) {
     }
   }
   const btn = ev.target && ev.target.closest ? ev.target.closest('[data-hq-action]') : null;
-  if (!btn) return;
+  if (!btn) {
+    if (link) return;
+    const titleRow = ev.target && ev.target.closest ? ev.target.closest('[data-brief-toggle-row]') : null;
+    if (titleRow && !(ev.target.closest && ev.target.closest('button, input, select, textarea'))) {
+      const toggleBtn = titleRow.querySelector('[data-hq-action="prepared-brief"]');
+      if (toggleBtn) {
+        togglePreparedBrief(toggleBtn, toggleBtn.getAttribute('data-id') || '', toggleBtn.getAttribute('data-rev') || '1');
+      }
+    }
+    return;
+  }
   const act = btn.getAttribute('data-hq-action') || '';
   const id = btn.getAttribute('data-id') || '';
   if (act === 'open-tab') {
@@ -2890,7 +3007,7 @@ document.addEventListener('click', function(ev) {
   } else if (act === 'apply-card-update' && id) {
     const card = document.querySelector('#needs-me-root [data-card-id="' + CSS.escape(id) + '"]');
     if (card) {
-      card.querySelectorAll('.brief-frame, .hq-popover').forEach(x => x.remove());
+      card.querySelectorAll('.brief-panel, .brief-frame, .hq-popover').forEach(x => x.remove());
     }
     flushPendingCard(id);
   } else if (act === 'prepared-resolve' && id) {

@@ -241,3 +241,39 @@ func TestWorkspaceDwellAndMuteSemantics(t *testing.T) {
 		t.Fatalf("expected recreated workspaceCreatedAt to clear mute")
 	}
 }
+
+func TestGmailFallbackEvidenceLink(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	entry := buildItemEntry(outbox.OutboxItem{
+		ID:        "it-gmail-1",
+		Connector: "gmail",
+		Account:   "work",
+		ThreadKey: "1a28b871fad18c9a",
+		Title:     "Review requested",
+		CreatedAt: now.Format(time.RFC3339),
+	}, outbox.ClassifyResult{Disposition: outbox.DispFYI}, now)
+	if len(entry.InlineEvidence) != 1 || entry.InlineEvidence[0].URL != "https://mail.google.com/mail/u/0/#all/1a28b871fad18c9a" {
+		t.Fatalf("expected deterministic Gmail fallback link, got %+v", entry.InlineEvidence)
+	}
+	// Existing mail.google.com evidence is not duplicated.
+	entryExisting := buildItemEntry(outbox.OutboxItem{
+		ID:        "it-gmail-2",
+		Connector: "gmail",
+		ThreadKey: "1a28b871fad18c9a",
+		Evidence:  []outbox.EvidenceRef{{Label: "Thread", URL: "https://mail.google.com/mail/u/1/#inbox/1a28b871fad18c9a"}},
+		CreatedAt: now.Format(time.RFC3339),
+	}, outbox.ClassifyResult{Disposition: outbox.DispFYI}, now)
+	if len(entryExisting.InlineEvidence) != 1 || entryExisting.InlineEvidence[0].Label != "Thread" {
+		t.Fatalf("expected existing Gmail evidence not duplicated, got %+v", entryExisting.InlineEvidence)
+	}
+	// Unsafe threadKey with slash/query is ignored.
+	entryBad := buildItemEntry(outbox.OutboxItem{
+		ID:        "it-gmail-3",
+		Connector: "gmail",
+		ThreadKey: "bad/thread?x=1",
+		CreatedAt: now.Format(time.RFC3339),
+	}, outbox.ClassifyResult{Disposition: outbox.DispFYI}, now)
+	if len(entryBad.InlineEvidence) != 0 {
+		t.Fatalf("expected unsafe threadKey skipped, got %+v", entryBad.InlineEvidence)
+	}
+}

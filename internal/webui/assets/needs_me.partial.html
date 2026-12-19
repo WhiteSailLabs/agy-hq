@@ -152,15 +152,24 @@
               {{- if .AgeAt}}<time class="nm-time muted" datetime="{{.AgeAt}}" data-time-mode="age">{{.AgeFallback}}</time>{{end}}
             </div>
           </div>
-          <div class="nm-title-row">
-            {{- if .HasBrief}}
-            <button type="button" class="nm-brief-toggle" aria-expanded="false" data-hq-action="prepared-brief" data-id="{{.Item.ID}}" data-rev="{{.Rev}}"><span class="nm-chev">▸</span> <span class="nm-brief-pill">Brief</span> {{.Item.Title}}</button>
-            {{- else}}
-            <strong>{{.Item.Title}}</strong>
-            {{- end}}
+          {{- if .HasBrief}}
+          <div class="nm-title-row nm-title-clickable" data-brief-toggle-row="1">
+            <button type="button" class="nm-brief-toggle" aria-expanded="false" data-hq-action="prepared-brief" data-id="{{.Item.ID}}" data-rev="{{.Rev}}"><span class="nm-chev">▸</span> <span class="nm-brief-pill">Brief</span></button>
+            <span class="nm-title-text hq-md" data-hq-md="inline"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.Item.Title}}</span>
           </div>
+          {{- else}}
+          <div class="nm-title-row"><strong class="hq-md" data-hq-md="inline"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.Item.Title}}</strong></div>
+          {{- end}}
           {{- $fyiBody := .Item.InShort}}{{if not $fyiBody}}{{$fyiBody = .Item.PrepSummary}}{{end}}{{if not $fyiBody}}{{$fyiBody = .Item.Summary}}{{end}}
           {{- if $fyiBody}}<div class="nm-body hq-md" data-hq-md="block"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{$fyiBody}}</div>{{end}}
+          {{- if and .CleanWhyNow (ne .CleanWhyNow $fyiBody)}}<div class="muted nm-why">Why now: <span class="hq-md" data-hq-md="inline"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.CleanWhyNow}}</span></div>{{end}}
+          {{- if .InlineEvidence}}
+          <div class="nm-ev-upd-row">
+            {{- range .InlineEvidence}}
+            <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}">↗ {{.Label}}</button>
+            {{- end}}
+          </div>
+          {{- end}}
           <div class="nm-brief-host" data-brief-host="{{.Item.ID}}"></div>
           <div class="nm-actions nm-actions-compact">
             <div class="nm-actions-left">
@@ -188,8 +197,15 @@
             {{- if .Item.Tainted}}<span class="badge badge-warn">EXTERNAL</span>{{end}}
             {{- if .AgeAt}}<time class="nm-time muted" datetime="{{.AgeAt}}" data-time-mode="age">{{.AgeFallback}}</time>{{end}}
           </div>
-          <div class="nm-title-row"><strong>{{.Item.Title}}</strong></div>
+          <div class="nm-title-row"><strong class="hq-md" data-hq-md="inline"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.Item.Title}}</strong></div>
           {{- if .Item.Summary}}<div class="nm-body hq-md" data-hq-md="inline"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.Item.Summary}}</div>{{end}}
+          {{- if .InlineEvidence}}
+          <div class="nm-ev-upd-row">
+            {{- range .InlineEvidence}}
+            <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}">↗ {{.Label}}</button>
+            {{- end}}
+          </div>
+          {{- end}}
           <div class="nm-actions nm-actions-compact">
             <div class="nm-actions-left"></div>
             <div class="nm-actions-right">
@@ -213,7 +229,7 @@
             <span class="nm-tag">{{.SourceTag}}</span>
             {{- if .AgeAt}}<time class="nm-time muted" datetime="{{.AgeAt}}" data-time-mode="age">{{.AgeFallback}}</time>{{end}}
           </div>
-          <div class="nm-title-row"><strong>{{.Item.Title}}</strong></div>
+          <div class="nm-title-row"><strong class="hq-md" data-hq-md="inline"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.Item.Title}}</strong></div>
           {{- if .Item.Summary}}<div class="nm-body hq-md" data-hq-md="block"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.Item.Summary}}</div>{{end}}
           <div class="nm-actions nm-actions-compact">
             <div class="nm-actions-left">
@@ -237,7 +253,7 @@
         {{- range $v.Snoozed}}
         <div class="nm-subrow" data-card-id="snz:{{.Item.ID}}" data-card-key="snz:{{.Item.ID}}:{{.Rev}}">
           <div class="nm-subrow-main">
-            <strong>{{.Item.Title}}</strong>
+            <strong class="hq-md" data-hq-md="inline"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.Item.Title}}</strong>
             <div class="muted nm-meta-line">
               {{- if .Item.SnoozeUntil}}wakes <time class="nm-time" datetime="{{.Item.SnoozeUntil}}" data-time-mode="due">{{.Item.SnoozeUntil}}</time>{{end}}
               {{- if .Item.WakePredicate}} · on {{.Item.WakePredicate.Kind}}{{end}}
@@ -370,11 +386,12 @@
   <span>{{if $tainted}}Context from external source (unverified){{else}}Context{{end}}</span>
 </div>
 <div class="nm-donor">
-  <div class="nm-donor-head">
+  <div class="nm-donor-head"{{if $d.HasBrief}} data-brief-toggle-row="1"{{end}}>
     {{- if $d.HasBrief}}
-    <button type="button" class="nm-brief-toggle nm-brief-sm" aria-expanded="false" data-hq-action="prepared-brief" data-id="{{$d.Item.ID}}" data-rev="{{$d.Rev}}"><span class="nm-chev">▸</span> <span class="nm-brief-pill">Brief</span> {{$d.Item.Title}}</button>
+    <button type="button" class="nm-brief-toggle nm-brief-sm" aria-expanded="false" data-hq-action="prepared-brief" data-id="{{$d.Item.ID}}" data-rev="{{$d.Rev}}"><span class="nm-chev">▸</span> <span class="nm-brief-pill">Brief</span></button>
+    <span class="nm-title-text nm-brief-sm hq-md" data-hq-md="inline"{{if $tainted}} data-hq-tainted="1"{{end}}>{{$d.Item.Title}}</span>
     {{- else}}
-    <span class="nm-donor-title">{{$d.Item.Title}}</span>
+    <span class="nm-donor-title hq-md" data-hq-md="inline"{{if $tainted}} data-hq-tainted="1"{{end}}>{{$d.Item.Title}}</span>
     {{- end}}
     {{- if $updated}}<span class="nm-chip nm-chip-warn">context updated</span>{{end}}
   </div>
@@ -416,13 +433,14 @@
     </div>
   </div>
 
-  <div class="nm-title-row">
-    {{- if $card.HasBrief}}
-    <button type="button" class="nm-brief-toggle" aria-expanded="false" data-hq-action="prepared-brief" data-id="{{$card.BriefItemID}}" data-rev="{{$card.Rev}}"><span class="nm-chev">▸</span> <span class="nm-brief-pill">Brief</span> {{$card.Title}}</button>
-    {{- else}}
-    <strong>{{$card.Title}}</strong>
-    {{- end}}
+  {{- if $card.HasBrief}}
+  <div class="nm-title-row nm-title-clickable" data-brief-toggle-row="1">
+    <button type="button" class="nm-brief-toggle" aria-expanded="false" data-hq-action="prepared-brief" data-id="{{$card.BriefItemID}}" data-rev="{{$card.Rev}}"><span class="nm-chev">▸</span> <span class="nm-brief-pill">Brief</span></button>
+    <span class="nm-title-text hq-md" data-hq-md="inline"{{if $card.Tainted}} data-hq-tainted="1"{{end}}>{{$card.Title}}</span>
   </div>
+  {{- else}}
+  <div class="nm-title-row"><strong class="hq-md" data-hq-md="inline"{{if $card.Tainted}} data-hq-tainted="1"{{end}}>{{$card.Title}}</strong></div>
+  {{- end}}
 
   {{- if eq $card.Kind "workspace"}}
     {{- if $card.Workspace}}

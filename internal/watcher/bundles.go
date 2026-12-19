@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/proactive"
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
@@ -26,6 +27,7 @@ const (
 	maxBundleGoals             = 5
 	maxBundleEntities          = 3
 	maxBundleFreebusy          = 12
+	maxBundleExplicitRules     = 12
 )
 
 // ContextBundle is a daemon-staged, data-minimized trusted context packet persisted under
@@ -40,6 +42,7 @@ type ContextBundle struct {
 	TopOfMindHits  []string          `json:"top_of_mind_hits,omitempty"`
 	GoalExcerpts   []string          `json:"goal_excerpts,omitempty"`
 	EntityExcerpts []string          `json:"entity_excerpts,omitempty"`
+	ExplicitRules  []string          `json:"explicit_rules,omitempty"`
 	FreebusySlots  []FreebusySlot    `json:"freebusy_slots,omitempty"`
 	ItemMeta       map[string]string `json:"item_meta,omitempty"`
 }
@@ -244,6 +247,25 @@ func loadAnyFreshFreebusy(vaultDir string, now time.Time) []FreebusySlot {
 	return slots
 }
 
+func loadExplicitRuleExcerpts(vaultDir string) []string {
+	raw := proactive.LoadExplicitRules(vaultDir)
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []string
+	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(ln)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		out = append(out, store.TruncateRunes(t, 160))
+		if len(out) >= maxBundleExplicitRules {
+			break
+		}
+	}
+	return out
+}
+
 // BuildAndSaveContextBundle constructs and atomically stores a gzip+base64 ContextBundle under
 // `<vault>/private/watch_stage/bundles/<hash>.json` (0700/0600). No-op when no context matches.
 func BuildAndSaveContextBundle(vaultDir, connID, account, threadKey, subject, sender string, itemMeta map[string]string, now time.Time) (string, error) {
@@ -264,6 +286,7 @@ func BuildAndSaveContextBundle(vaultDir, connID, account, threadKey, subject, se
 		TopOfMindHits:  matchTopOfMindLabels(loadTopOfMindLite(vaultDir), hay, maxBundleTopHits),
 		GoalExcerpts:   matchGoalExcerpts(vaultDir, hay),
 		EntityExcerpts: matchEntityExcerpts(vaultDir, hay),
+		ExplicitRules:  loadExplicitRuleExcerpts(vaultDir),
 		FreebusySlots:  loadAnyFreshFreebusy(vaultDir, now),
 	}
 	if len(itemMeta) > 0 {
@@ -277,7 +300,7 @@ func BuildAndSaveContextBundle(vaultDir, connID, account, threadKey, subject, se
 			bundle.ItemMeta = cleanMeta
 		}
 	}
-	if len(bundle.TopOfMindHits) == 0 && len(bundle.GoalExcerpts) == 0 && len(bundle.EntityExcerpts) == 0 && len(bundle.FreebusySlots) == 0 && len(bundle.ItemMeta) == 0 {
+	if len(bundle.TopOfMindHits) == 0 && len(bundle.GoalExcerpts) == 0 && len(bundle.EntityExcerpts) == 0 && len(bundle.ExplicitRules) == 0 && len(bundle.FreebusySlots) == 0 && len(bundle.ItemMeta) == 0 {
 		return "", nil
 	}
 	raw, err := json.Marshal(bundle)
@@ -370,6 +393,9 @@ func FormatContextBundleSection(b ContextBundle) string {
 	}
 	if len(b.EntityExcerpts) > 0 {
 		out.WriteString("\n- Entities: " + strings.Join(b.EntityExcerpts, "; "))
+	}
+	if len(b.ExplicitRules) > 0 {
+		out.WriteString("\n- Explicit User Rules: " + strings.Join(b.ExplicitRules, "; "))
 	}
 	if len(b.ItemMeta) > 0 {
 		keys := make([]string, 0, len(b.ItemMeta))

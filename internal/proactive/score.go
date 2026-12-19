@@ -18,7 +18,7 @@ const (
 	DefaultMaxActivePrepared              = 10
 	DefaultMaxDailyGateCalls              = 30
 	DefaultPrepScoreThreshold             = 45
-	DefaultPassiveTaintedSurfaceThreshold = 75
+	DefaultPassiveTaintedSurfaceThreshold = 50
 )
 
 // Config holds optional settings parsed from the `proactive:` block of `<vault>/config.yaml`.
@@ -120,6 +120,10 @@ type ScoreInput struct {
 	TopOfMindMatch          bool
 	GoalOrWaitingMatch      bool
 	DirectOrMentionOrReview bool
+	PriorityRuleMatch       bool
+	SecurityAlert           bool
+	ScheduleOrInvite        bool
+	ActionCue               bool
 	CIState                 string
 	ReviewDecision          string
 	CorroboratedDeadlineAt  string
@@ -151,6 +155,22 @@ func ScoreOpportunity(in ScoreInput, threshold int) ScoreResult {
 	if in.DirectOrMentionOrReview {
 		score += 25
 		reasons = append(reasons, "direct_or_mention")
+	}
+	if in.PriorityRuleMatch {
+		score += 25
+		reasons = append(reasons, "priority_rule")
+	}
+	if in.SecurityAlert {
+		score += 35
+		reasons = append(reasons, "security_alert")
+	}
+	if in.ScheduleOrInvite {
+		score += 20
+		reasons = append(reasons, "schedule_or_invite")
+	}
+	if in.ActionCue {
+		score += 15
+		reasons = append(reasons, "action_cue")
 	}
 	if strings.EqualFold(strings.TrimSpace(in.CIState), "FAILURE") {
 		score += 30
@@ -279,6 +299,9 @@ func EvaluateDeterministicGate(item outbox.OutboxItem, learnedRules string, cfg 
 	}
 	if outbox.HasSignalFlag(item, "active_goal_match") || outbox.HasSignalFlag(item, "waiting_on_reply") {
 		return outbox.EditorialGateDecision{Verdict: "surface", Reason: "goal_or_waiting_match"}
+	}
+	if outbox.HasSignalFlag(item, "security_alert") {
+		return outbox.EditorialGateDecision{Verdict: "surface", Reason: "security_alert"}
 	}
 	if v, line := matchLearnedTighten(learnedRules, item); v != "" {
 		return outbox.EditorialGateDecision{Verdict: v, Reason: "learned_rule: " + line}

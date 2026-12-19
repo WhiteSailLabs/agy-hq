@@ -21,6 +21,9 @@ func TestPhase2CContextBundleRoundTripAndGC(t *testing.T) {
 	_ = os.MkdirAll(filepath.Join(vaultDir, "memory", "entities"), 0o700)
 	_ = os.WriteFile(filepath.Join(vaultDir, "memory", "entities", "alice.md"),
 		[]byte("# Alice\nPayments lead.\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(vaultDir, "memory", "rules"), 0o700)
+	_ = os.WriteFile(filepath.Join(vaultDir, "memory", "rules", "explicit.md"),
+		[]byte("# rules\nAvoid: legacy access requests\nFocus on: billing failover\n"), 0o600)
 	_ = os.MkdirAll(watchStageQueriesDir(vaultDir), 0o700)
 	fbEnv, _ := json.Marshal(StagedQueryEnvelope{
 		SchemaVersion: WatchStageSchemaVersion,
@@ -40,11 +43,11 @@ func TestPhase2CContextBundleRoundTripAndGC(t *testing.T) {
 	}
 
 	loaded, ok := LoadContextBundle(vaultDir, "gmail", "work", "th-bill", now.Add(time.Hour))
-	if !ok || len(loaded.TopOfMindHits) != 1 || len(loaded.GoalExcerpts) != 1 || len(loaded.EntityExcerpts) != 1 || len(loaded.FreebusySlots) != 1 || loaded.ItemMeta["ci_state"] != "FAILURE" {
+	if !ok || len(loaded.TopOfMindHits) != 1 || len(loaded.GoalExcerpts) != 1 || len(loaded.EntityExcerpts) != 1 || len(loaded.ExplicitRules) != 2 || len(loaded.FreebusySlots) != 1 || loaded.ItemMeta["ci_state"] != "FAILURE" {
 		t.Fatalf("unexpected loaded bundle: ok=%v bundle=%+v", ok, loaded)
 	}
 	sec := FormatContextBundleSection(loaded)
-	if !strings.Contains(sec, "Trusted Daemon-Staged Context Bundle") || !strings.Contains(sec, "Ship Billing Failover") {
+	if !strings.Contains(sec, "Trusted Daemon-Staged Context Bundle") || !strings.Contains(sec, "Ship Billing Failover") || !strings.Contains(sec, "Avoid: legacy access requests") {
 		t.Fatalf("unexpected formatted bundle: %s", sec)
 	}
 

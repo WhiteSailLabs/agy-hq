@@ -54,6 +54,7 @@ func RenderBriefHTML(bodyMarkdown string) string {
 	b.WriteString("code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:12px;background:#f6f8fa;padding:1px 4px;border-radius:3px;}")
 	b.WriteString("pre{background:#f6f8fa;padding:8px;border-radius:4px;overflow-x:auto;}pre code{background:none;padding:0;}")
 	b.WriteString("table{border-collapse:collapse;width:100%;}th,td{border:1px solid #d0d7de;padding:4px 6px;text-align:left;}")
+	b.WriteString("@media (prefers-color-scheme:dark){body{background:#0f172a;color:#e2e8f0;}blockquote{border-left-color:#334155;color:#94a3b8;}code,pre{background:#1e293b;color:#e2e8f0;}th,td{border-color:#334155;}}")
 	b.WriteString("</style>\n</head>\n<body>\n")
 	b.WriteString(body)
 	b.WriteString("</body>\n</html>\n")

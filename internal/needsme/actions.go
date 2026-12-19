@@ -2,6 +2,7 @@ package needsme
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -13,6 +14,33 @@ import (
 	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/workspace"
 )
+
+var reSafeGmailThreadKey = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+
+func effectiveEvidence(it outbox.OutboxItem) []outbox.EvidenceRef {
+	ev := make([]outbox.EvidenceRef, 0, len(it.Evidence)+1)
+	hasMailLink := false
+	for _, e := range it.Evidence {
+		u := strings.TrimSpace(e.URL)
+		if u == "" {
+			continue
+		}
+		if strings.Contains(strings.ToLower(u), "mail.google.com/") {
+			hasMailLink = true
+		}
+		ev = append(ev, e)
+	}
+	if !hasMailLink && strings.EqualFold(strings.TrimSpace(it.Connector), "gmail") {
+		tk := strings.TrimSpace(it.ThreadKey)
+		if reSafeGmailThreadKey.MatchString(tk) {
+			ev = append(ev, outbox.EvidenceRef{
+				Label: "Open in Gmail",
+				URL:   "https://mail.google.com/mail/u/0/#all/" + tk,
+			})
+		}
+	}
+	return ev
+}
 
 func buildItemEntry(it outbox.OutboxItem, res outbox.ClassifyResult, now time.Time) ItemEntry {
 	rev := it.Revision
@@ -26,12 +54,13 @@ func buildItemEntry(it outbox.OutboxItem, res outbox.ClassifyResult, now time.Ti
 		ageAt = ageTS.UTC().Format(time.RFC3339)
 		ageFallback = formatStableTime(ageTS, now.Location())
 	}
+	allEv := effectiveEvidence(it)
 	var inlineEv, extraEv []outbox.EvidenceRef
-	if len(it.Evidence) > 2 {
-		inlineEv = it.Evidence[:2]
-		extraEv = it.Evidence[2:]
+	if len(allEv) > 3 {
+		inlineEv = allEv[:3]
+		extraEv = allEv[3:]
 	} else {
-		inlineEv = it.Evidence
+		inlineEv = allEv
 	}
 	tag := strings.TrimSpace(it.Connector)
 	if tag != "" && strings.TrimSpace(it.Account) != "" && !strings.EqualFold(it.Account, "default") {

@@ -99,7 +99,8 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 		})
 	})
 
-	// GET /api/briefs/<id>: serves escape-by-default Markdown-subset HTML with strict meta CSP + no-store.
+	// GET /api/briefs/<id>: serves escape-by-default Markdown-subset HTML with strict meta CSP + no-store,
+	// or raw Markdown JSON (`?format=json` / `Accept: application/json`) for themed escape-by-default DOM rendering.
 	mux.HandleFunc("/api/briefs/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -115,29 +116,71 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 			return
 		}
 		briefDir := outbox.BriefDir(vaultDir)
-		target := filepath.Join(briefDir, id+".html")
-		fi, err := os.Lstat(target)
-		if err != nil {
-			if os.IsNotExist(err) {
-				http.Error(w, "brief not found", http.StatusNotFound)
+		readBriefFile := func(target string) ([]byte, int, string) {
+			fi, err := os.Lstat(target)
+			if err != nil {
+				if os.IsNotExist(err) {
+					return nil, http.StatusNotFound, "brief not found"
+				}
+				return nil, http.StatusInternalServerError, "brief unreadable"
+			}
+			if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+				return nil, http.StatusForbidden, "forbidden brief target"
+			}
+			f, err := store.OpenReadNoFollow(target)
+			if err != nil {
+				return nil, http.StatusInternalServerError, "brief unreadable"
+			}
+			defer f.Close()
+			data, err := io.ReadAll(io.LimitReader(f, maxBriefServeBytes+1))
+			if err != nil || len(data) > maxBriefServeBytes {
+				return nil, http.StatusRequestEntityTooLarge, "brief too large"
+			}
+			return data, http.StatusOK, ""
+		}
+
+		wantJSON := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("format")), "json") ||
+			strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json")
+		if wantJSON {
+			tainted := true // fail-closed default when item metadata cannot be loaded
+			var evidence []outbox.EvidenceRef
+			if it, gErr := outbox.GetByID(vaultDir, id); gErr == nil {
+				tainted = it.Tainted
+				evidence = it.Evidence
+			}
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("Cache-Control", "no-store")
+			mdData, code, msg := readBriefFile(filepath.Join(briefDir, id+".md"))
+			if code == http.StatusOK {
+				writeJSON(w, http.StatusOK, map[string]interface{}{
+					"ok":       true,
+					"id":       id,
+					"markdown": string(mdData),
+					"tainted":  tainted,
+					"evidence": evidence,
+				})
 				return
 			}
-			http.Error(w, "brief unreadable", http.StatusInternalServerError)
+			if code == http.StatusNotFound {
+				if _, hCode, _ := readBriefFile(filepath.Join(briefDir, id+".html")); hCode == http.StatusOK {
+					writeJSON(w, http.StatusOK, map[string]interface{}{
+						"ok":           true,
+						"id":           id,
+						"htmlFallback": true,
+						"tainted":      tainted,
+						"evidence":     evidence,
+					})
+					return
+				}
+			}
+			http.Error(w, msg, code)
 			return
 		}
-		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-			http.Error(w, "forbidden brief target", http.StatusForbidden)
-			return
-		}
-		f, err := store.OpenReadNoFollow(target)
-		if err != nil {
-			http.Error(w, "brief unreadable", http.StatusInternalServerError)
-			return
-		}
-		defer f.Close()
-		data, err := io.ReadAll(io.LimitReader(f, maxBriefServeBytes+1))
-		if err != nil || len(data) > maxBriefServeBytes {
-			http.Error(w, "brief too large", http.StatusRequestEntityTooLarge)
+
+		data, code, msg := readBriefFile(filepath.Join(briefDir, id+".html"))
+		if code != http.StatusOK {
+			http.Error(w, msg, code)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
