@@ -85,3 +85,51 @@ func TestRestageExpiredProposalAndThreadLookup(t *testing.T) {
 		}
 	}
 }
+
+func TestRestageExpiredConnectorOfferClearsResumeOnDecide(t *testing.T) {
+	vaultDir := t.TempDir()
+	// Pre-fix connector_offer with ResumeOnDecide=true and empty ContinuationNote should clear on restage.
+	offerProp, err := CreateWithOptions(vaultDir, CreateOptions{
+		ActionType:      "connector_offer",
+		Summary:         "Pre-fix reply offer",
+		Command:         "hq connector apply-offer",
+		CommandArgv:     []string{"hq", "connector", "apply-offer"},
+		TargetConnector: "gmail",
+		TargetAccount:   "work",
+		TargetThreadKey: "thr-offer-1",
+		ResumeOnDecide:  true,
+		OriginSkill:     "inbox-triage",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Non-offer proposal with ResumeOnDecide=true preserves it on restage.
+	interactiveProp, err := CreateWithOptions(vaultDir, CreateOptions{
+		ActionType:     "messaging",
+		Summary:        "Interactive follow-up",
+		Command:        "hq gchat send",
+		CommandArgv:    []string{"hq", "gchat", "send"},
+		ResumeOnDecide: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expTime := time.Now().Add(48 * time.Hour)
+	if _, err := ExpireStaleProposals(vaultDir, expTime); err != nil {
+		t.Fatal(err)
+	}
+	freshOffer, err := RestageExpiredProposal(vaultDir, offerProp.ID, expTime.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("RestageExpiredProposal(offer): %v", err)
+	}
+	if freshOffer.ResumeOnDecide {
+		t.Fatalf("expected restaged connector_offer to clear ResumeOnDecide, got true")
+	}
+	freshInteractive, err := RestageExpiredProposal(vaultDir, interactiveProp.ID, expTime.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("RestageExpiredProposal(interactive): %v", err)
+	}
+	if !freshInteractive.ResumeOnDecide {
+		t.Fatalf("expected restaged non-offer proposal to preserve ResumeOnDecide=true")
+	}
+}

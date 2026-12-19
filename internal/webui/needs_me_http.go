@@ -149,9 +149,17 @@ func isProposalAlreadyApproved(vaultDir, id string) bool {
 
 func handleApproveProposalPost(vaultDir string, p postActionPayload) csrfPostResult {
 	id := strings.TrimSpace(p.ID)
+	var resumeOnDecide bool
+	if prop, ok := approvals.LoadPendingByID(vaultDir, id); ok {
+		resumeOnDecide = prop.ResumeOnDecide
+	}
 	out, err := approvals.ApproveFromTrustedDaemon(vaultDir, id, p.SHA256)
 	if err == nil {
-		_, recErr := outbox.ReconcileSettledProposals(vaultDir, time.Now())
+		now := time.Now()
+		_, recErr := outbox.ReconcileSettledProposals(vaultDir, now)
+		if !resumeOnDecide {
+			_, _ = kernel.ReconcileAutoTasksWithOptions(vaultDir, now, false, kernel.ReconcileAutoOptions{})
+		}
 		msg := fmt.Sprintf("Approved %s", id)
 		if strings.TrimSpace(out) != "" {
 			msg += ": " + strings.TrimSpace(out)
@@ -247,6 +255,9 @@ func handleRejectProposalPost(vaultDir string, p postActionPayload) csrfPostResu
 		_ = rsi.RecordTombstone(vaultDir, rsiID, reason)
 	}
 	_, _ = outbox.ReconcileSettledProposals(vaultDir, now)
+	if !p.Resume {
+		_, _ = kernel.ReconcileAutoTasksWithOptions(vaultDir, now, false, kernel.ReconcileAutoOptions{})
+	}
 	closedDonors := 0
 	for _, did := range donorIDs {
 		it, gErr := outbox.GetByID(vaultDir, did)

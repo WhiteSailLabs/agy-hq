@@ -132,7 +132,7 @@ func SweepAutoWorkerWrapUps(vaultDir string, now time.Time, dryRun bool, sendFn 
 }
 
 // SweepOrphanAutoCascades archives orphaned `[Auto]` cascades older than minAge (default 2h) whose
-// bound events are all terminal and which have no pending resumable approval.
+// bound events are all terminal (pending approvals/offers live independently and do not block GC).
 // Never touches Front Desk, pinned tasks, or interactive (non-auto) threads (RFC-0038 §4.7).
 func SweepOrphanAutoCascades(vaultDir string, minAge time.Duration, now time.Time, dryRun bool) ([]string, error) {
 	if strings.TrimSpace(vaultDir) == "" {
@@ -162,7 +162,7 @@ func SweepOrphanAutoCascades(vaultDir string, minAge time.Duration, now time.Tim
 		if convID == "" || (fdCID != "" && strings.EqualFold(convID, fdCID)) {
 			continue
 		}
-		if HasQueuedSidebarArchive(vaultDir, convID) || hasPendingResumableApprovalForConv(vaultDir, convID) {
+		if HasQueuedSidebarArchive(vaultDir, convID) {
 			continue
 		}
 		refTS := t.UpdatedTime()

@@ -250,6 +250,7 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 					}
 					outDelivered, _ := kernel.DispatchOutboxToFrontDesk(vaultDir, now, *dryRun)
 					chRep, _ := channels.SyncAndFlush(context.Background(), vaultDir, now, *dryRun)
+					reconciledAuto, _ := kernel.ReconcileAutoTasksWithOptions(vaultDir, now, *dryRun, kernel.ReconcileAutoOptions{})
 					var syncedSidebar int
 					if !*dryRun {
 						if rep, sErr := kernel.DrainSidebarSyncQueue(vaultDir, 2*time.Second); sErr == nil && rep != nil {
@@ -261,7 +262,7 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 					if fdTranscriptChanged {
 						lastFDSize, lastFDMod = curFDSize, curFDMod
 					}
-					if len(fired) > 0 || dlgRep.ItemsProcessed > 0 || kernel.HasMaterialDispatchActions(acts) || outDelivered > 0 || chRep.BindsSent > 0 || chRep.NotificationsSent > 0 || syncedSidebar > 0 || fdTranscriptChanged {
+					if len(fired) > 0 || dlgRep.ItemsProcessed > 0 || kernel.HasMaterialDispatchActions(acts) || outDelivered > 0 || chRep.BindsSent > 0 || chRep.NotificationsSent > 0 || len(reconciledAuto) > 0 || syncedSidebar > 0 || fdTranscriptChanged {
 						_ = webui.SyncMarkdownConsole(vaultDir)
 					}
 					sp.End(dErr)
@@ -323,6 +324,9 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 							if !*dryRun {
 								if exp, eErr := approvals.ExpireStaleProposals(vaultDir, now); eErr == nil {
 									expiredCount = len(exp)
+									if expiredCount > 0 {
+										_, _ = kernel.ReconcileAutoTasksWithOptions(vaultDir, now, false, kernel.ReconcileAutoOptions{})
+									}
 								}
 								wState, _ := watcher.LoadState(context.Background(), vaultDir)
 								isHealthy := func(connID, acct string) bool {

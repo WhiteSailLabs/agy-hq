@@ -144,8 +144,30 @@ func TestStructuredArgvScrubbedEnvAndDeferredResumption(t *testing.T) {
 	if len(pendingEvents2) != 2 {
 		t.Fatalf("expected 2nd resumption event after steering rejection, got %d", len(pendingEvents2))
 	}
-	if pendingEvents2[1].SessionID != "00000000-0000-0000-0000-000000000002" || !strings.Contains(pendingEvents2[1].Prompt, "Thursday 2pm PT") {
+	if pendingEvents2[1].SessionID != "00000000-0000-0000-0000-000000000002" || !strings.Contains(pendingEvents2[1].Prompt, "Thursday 2pm PT") || !strings.Contains(pendingEvents2[1].Prompt, "`hq propose`") {
 		t.Fatalf("unexpected rejection resumption event: %+v", pendingEvents2[1])
+	}
+
+	// 3. Rejecting a connector_offer with custom steering directs the quarantined worker to `hq offer stage` (not `hq propose`).
+	propOfferReject, err := CreateWithOptions(vaultDir, CreateOptions{
+		ActionType:     "connector_offer",
+		Summary:        "Reply via offer gateway",
+		CommandArgv:    []string{"hq", "connector", "apply-offer"},
+		ConversationID: "00000000-0000-0000-0000-000000000003",
+		OriginSkill:    "inbox-triage",
+	})
+	if err != nil {
+		t.Fatalf("CreateWithOptions connector_offer reject: %v", err)
+	}
+	if err := RejectProposalWithOptions(vaultDir, propOfferReject.ID, RejectOptions{Reason: "Shorten to one sentence"}); err != nil {
+		t.Fatalf("RejectProposalWithOptions connector_offer: %v", err)
+	}
+	pendingEvents3, _ := events.List(vaultDir, "pending", false, 0)
+	if len(pendingEvents3) != 3 {
+		t.Fatalf("expected 3rd resumption event after connector_offer steering rejection, got %d", len(pendingEvents3))
+	}
+	if !strings.Contains(pendingEvents3[2].Prompt, "`hq offer stage`") || strings.Contains(pendingEvents3[2].Prompt, "`hq propose`") {
+		t.Fatalf("expected connector_offer rejection prompt to cite `hq offer stage`, got: %s", pendingEvents3[2].Prompt)
 	}
 }
 

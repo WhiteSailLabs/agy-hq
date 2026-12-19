@@ -276,6 +276,11 @@ func RestageExpiredProposal(vaultDir, expiredID string, now time.Time) (Proposal
 	meta["restagedFrom"] = expiredID
 	meta["restagedAt"] = now.UTC().Format(time.RFC3339)
 
+	resumeOnDecide := target.ResumeOnDecide
+	if target.ActionType == "connector_offer" && strings.TrimSpace(target.ContinuationNote) == "" {
+		resumeOnDecide = false
+	}
+
 	fresh, err := CreateWithOptions(vaultDir, CreateOptions{
 		ActionType:       target.ActionType,
 		Summary:          target.Summary,
@@ -286,7 +291,7 @@ func RestageExpiredProposal(vaultDir, expiredID string, now time.Time) (Proposal
 		TargetConnector:  target.TargetConnector,
 		TargetAccount:    target.TargetAccount,
 		TargetThreadKey:  target.TargetThreadKey,
-		ResumeOnDecide:   target.ResumeOnDecide,
+		ResumeOnDecide:   resumeOnDecide,
 		ContinuationNote: target.ContinuationNote,
 		OriginSkill:      target.OriginSkill,
 		Metadata:         meta,

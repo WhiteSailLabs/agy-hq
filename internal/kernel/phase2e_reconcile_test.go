@@ -102,7 +102,7 @@ func TestPhase2EOrphanAutoCascadeGC(t *testing.T) {
 	if err := SetFrontDesk(vaultDir, uFD, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	// Pending resumable approval protects uAppr.
+	// Pending resumable approval lives independently and does NOT block orphan [Auto] cascade GC.
 	if _, err := approvals.CreateWithOptions(vaultDir, approvals.CreateOptions{
 		ActionType:     "messaging",
 		Summary:        "Waiting approval",
@@ -128,13 +128,15 @@ func TestPhase2EOrphanAutoCascadeGC(t *testing.T) {
 	reg(ActiveTask{TaskSlug: "auto-fd-guard", Title: "[Auto] fd", Kind: "auto", ConversationID: uFD, Status: "active", CreatedAt: oldTS, LastUpdatedAt: oldTS})
 
 	archived, err := SweepOrphanAutoCascades(vaultDir, DefaultOrphanAutoCascadeAge, now, false)
-	if err != nil || len(archived) != 1 || archived[0] != uOrphan {
-		t.Fatalf("expected only [%s] archived, got %v err=%v", uOrphan, archived, err)
+	if err != nil || len(archived) != 2 {
+		t.Fatalf("expected [%s %s] archived, got %v err=%v", uOrphan, uAppr, archived, err)
 	}
-	if !HasQueuedSidebarArchive(vaultDir, uOrphan) {
-		t.Fatalf("expected %s queued in sidebar sync", uOrphan)
+	for _, wantArchived := range []string{uOrphan, uAppr} {
+		if !HasQueuedSidebarArchive(vaultDir, wantArchived) {
+			t.Fatalf("expected %s queued in sidebar sync", wantArchived)
+		}
 	}
-	for _, protected := range []string{uFresh, uPinned, uAppr, uInteractive, uFD} {
+	for _, protected := range []string{uFresh, uPinned, uInteractive, uFD} {
 		if HasQueuedSidebarArchive(vaultDir, protected) {
 			t.Fatalf("protected conversation %s was unexpectedly queued for archive", protected)
 		}

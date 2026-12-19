@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -415,6 +416,58 @@ func TestDispatchPendingEventsFastFailsOnStep1ExecutorError(t *testing.T) {
 	}
 	if tasks, _ := ListTasks(vaultDir); len(tasks) != 0 {
 		t.Fatalf("expected unbound task removed after fast-fail spawn, got %+v", tasks)
+	}
+}
+
+func TestReconcileAutoTasksWithOptionsSkipsLSProbe(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 19, 1, 0, 0, 0, time.UTC)
+	var lsHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lsHits.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	t.Setenv("HQ_ALLOW_LIVE_LS_DISCOVERY", "1")
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", strings.TrimPrefix(srv.URL, "http://"))
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "csrf-reconcile-skip")
+
+	// 1. No active [Auto] tasks -> early exit with 0 LS calls even when IncludeLSProbe is true.
+	_ = RegisterTask(vaultDir, ActiveTask{
+		TaskSlug:       "interactive-1",
+		Title:          "[Task:x] Interactive",
+		Kind:           "task",
+		ConversationID: "dddddddd-1111-4111-8111-111111111111",
+		Status:         "active",
+		CreatedAt:      now.Format(time.RFC3339),
+		LastUpdatedAt:  now.Format(time.RFC3339),
+	})
+	if got, err := ReconcileAutoTasks(vaultDir, now, false); err != nil || len(got) != 0 {
+		t.Fatalf("expected 0 reconciled with no active auto tasks, got %v err=%v", got, err)
+	}
+	if lsHits.Load() != 0 {
+		t.Fatalf("expected 0 LS hits with no active auto tasks, got %d", lsHits.Load())
+	}
+
+	// 2. IncludeLSProbe: false skips LS RPCs for still-running [Auto] tasks while still reconciling disk-ready ones.
+	evDone, _, _ := events.Enqueue(vaultDir, events.Event{Source: "gatekeeper", ScopeKey: "done-s", Skill: "inbox-triage", Title: "Done", Prompt: "ok"}, now)
+	evRun, _, _ := events.Enqueue(vaultDir, events.Event{Source: "gatekeeper", ScopeKey: "run-s", Skill: "inbox-triage", Title: "Run", Prompt: "ok"}, now)
+	_, _, _ = events.LeaseNextBatches(vaultDir, now, events.DefaultLeaseTTL)
+	uDone := "dddddddd-2222-4222-8222-222222222222"
+	uRun := "dddddddd-3333-4333-8333-333333333333"
+	_ = events.BindBatchConversation(vaultDir, []string{evDone.ID}, uDone, now, events.DefaultLeaseTTL)
+	_ = events.BindBatchConversation(vaultDir, []string{evRun.ID}, uRun, now, events.DefaultLeaseTTL)
+	_, _ = events.CompleteIDs(vaultDir, []string{evDone.ID}, now.Add(time.Second))
+	_ = RegisterTask(vaultDir, ActiveTask{TaskSlug: "auto-done-s", Title: "[Auto] Done", Kind: "auto", ConversationID: uDone, EventIDs: []string{evDone.ID}, Status: "active", CreatedAt: now.Format(time.RFC3339), LastUpdatedAt: now.Format(time.RFC3339)})
+	_ = RegisterTask(vaultDir, ActiveTask{TaskSlug: "auto-run-s", Title: "[Auto] Run", Kind: "auto", ConversationID: uRun, EventIDs: []string{evRun.ID}, Status: "active", CreatedAt: now.Format(time.RFC3339), LastUpdatedAt: now.Format(time.RFC3339)})
+
+	got, err := ReconcileAutoTasksWithOptions(vaultDir, now.Add(2*time.Second), false, ReconcileAutoOptions{IncludeLSProbe: false})
+	if err != nil || len(got) != 1 || got[0] != "auto-done-s" {
+		t.Fatalf("expected only [auto-done-s] reconciled without LS probe, got %v err=%v", got, err)
+	}
+	if lsHits.Load() != 0 {
+		t.Fatalf("expected 0 LS hits when IncludeLSProbe=false, got %d", lsHits.Load())
 	}
 }
 

@@ -120,6 +120,16 @@ func TestPhase0bCLISecurityGuards(t *testing.T) {
 	if out, err := runCLI(autoEnv, "propose", "--type=external_action", "--summary=Second", "--cmd=git diff"); err != nil {
 		t.Fatalf("auto propose second failed: %v (%s)", err, out)
 	}
+	// S-7 parity on `hq gchat propose`: [Auto] cannot override --conv or enable ResumeOnDecide/ContinuationNote.
+	if out, err := runCLI(nil, "gchat", "init", "--alias=personal", "--email=user@gmail.com", "--transport=mock"); err != nil {
+		t.Fatalf("gchat init mock failed: %v (%s)", err, out)
+	}
+	if out, err := runCLI(autoEnv, "gchat", "propose", "--to=spaces/AAA", "--body=Spoof", "--conv=conv-owner"); err == nil {
+		t.Fatalf("expected [Auto] gchat propose blocked from overriding --conv, got: %s", out)
+	}
+	if out, err := runCLI(autoEnv, "gchat", "propose", "--to=spaces/AAA", "--body=Hello", "--resume-on-decide", "--continuation=wake me"); err != nil {
+		t.Fatalf("auto gchat propose failed: %v (%s)", err, out)
+	}
 	if _, err := os.Stat(consolePath); !os.IsNotExist(err) {
 		t.Fatalf("expected CONSOLE.md not to be synced inline by [Auto] caller (err=%v)", err)
 	}
@@ -128,15 +138,19 @@ func TestPhase0bCLISecurityGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	autoCount := 0
+	gchatCount := 0
 	for _, p := range pending {
 		if p.ConversationID == autoConv {
 			autoCount++
+			if p.ActionType == "gchat_send" {
+				gchatCount++
+			}
 			if p.ResumeOnDecide || p.ContinuationNote != "" {
 				t.Errorf("expected ResumeOnDecide/ContinuationNote disabled for [Auto] proposal %s, got %+v", p.ID, p)
 			}
 		}
 	}
-	if autoCount != 2 {
-		t.Fatalf("expected SupersedeConvType disabled for [Auto] (both proposals pending), got %d (%+v)", autoCount, pending)
+	if autoCount != 3 || gchatCount != 1 {
+		t.Fatalf("expected 3 [Auto] proposals (2 external_action + 1 gchat_send), got total=%d gchat=%d (%+v)", autoCount, gchatCount, pending)
 	}
 }

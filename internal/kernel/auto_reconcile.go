@@ -4,7 +4,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/events"
 )
 
@@ -15,21 +14,9 @@ const (
 	DefaultAutoSpawnGracePeriod = 5 * time.Second
 )
 
-func hasPendingResumableApprovalForConv(vaultDir, convID string) bool {
-	convID = strings.TrimSpace(convID)
-	if convID == "" {
-		return false
-	}
-	pending, err := approvals.List(vaultDir)
-	if err != nil {
-		return false
-	}
-	for _, p := range pending {
-		if p.ConversationID == convID && p.ResumeOnDecide {
-			return true
-		}
-	}
-	return false
+// ReconcileAutoOptions configures optional Language Server probing during auto-task reconciliation.
+type ReconcileAutoOptions struct {
+	IncludeLSProbe bool
 }
 
 func isAutoTaskReadyToArchive(vaultDir string, t ActiveTask, ackGrace time.Duration, now time.Time) (ready bool, ackedToComplete []string) {
@@ -40,9 +27,6 @@ func isAutoTaskReadyToArchive(vaultDir string, t ActiveTask, ackGrace time.Durat
 		return false, nil
 	}
 	convID := strings.TrimSpace(t.ConversationID)
-	if hasPendingResumableApprovalForConv(vaultDir, convID) {
-		return false, nil
-	}
 	updated := t.UpdatedTime()
 	age := time.Duration(0)
 	if !updated.IsZero() && now.After(updated) {
@@ -67,6 +51,12 @@ func isAutoTaskReadyToArchive(vaultDir string, t ActiveTask, ackGrace time.Durat
 // and enqueues sidebar archive sync when their bound EventIDs have completed/expired/acked without a `Stop` hook firing,
 // or when the Language Server reports an immediate 2-step CORTEX_STEP_TYPE_ERROR_MESSAGE executor failure.
 func ReconcileAutoTasks(vaultDir string, now time.Time, dryRun bool) ([]string, error) {
+	return ReconcileAutoTasksWithOptions(vaultDir, now, dryRun, ReconcileAutoOptions{IncludeLSProbe: true})
+}
+
+// ReconcileAutoTasksWithOptions reconciles stuck `active` `kind == "auto"` tasks.
+// When opts.IncludeLSProbe is false, it runs strictly against local disk state with zero LS discovery or RPCs.
+func ReconcileAutoTasksWithOptions(vaultDir string, now time.Time, dryRun bool, opts ReconcileAutoOptions) ([]string, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -74,20 +64,38 @@ func ReconcileAutoTasks(vaultDir string, now time.Time, dryRun bool) ([]string, 
 	if err != nil || len(tasks) == 0 {
 		return nil, err
 	}
-	creds, hasLS := discoverLSCredentials(vaultDir)
+	hasActiveAuto := false
+	for _, t := range tasks {
+		if t.EffectiveKind() == "auto" && strings.ToLower(strings.TrimSpace(t.Status)) == "active" {
+			hasActiveAuto = true
+			break
+		}
+	}
+	if !hasActiveAuto {
+		return nil, nil
+	}
+	var creds lsCredentials
+	var hasLS bool
+	lsChecked := false
 	nowISO := now.UTC().Format(time.RFC3339)
 	var reconciled []string
 	for _, t := range tasks {
 		ready, ackedIDs := isAutoTaskReadyToArchive(vaultDir, t, DefaultAutoAckGracePeriod, now)
 		step1ErrMsg := ""
 		sidebarErrReason := "auto_reconciled"
-		if !ready && hasLS && t.EffectiveKind() == "auto" && strings.ToLower(strings.TrimSpace(t.Status)) == "active" {
-			if convID := strings.TrimSpace(t.ConversationID); convID != "" && !hasPendingResumableApprovalForConv(vaultDir, convID) {
-				if traj, supported, tErr := inspectCascadeTrajectory(creds.BaseURL, creds.CSRFToken, convID, 2*time.Second); supported && tErr == nil {
-					if errMsg, failed := isImmediateStep1ExecutorError(traj); failed {
-						ready = true
-						step1ErrMsg = errMsg
-						sidebarErrReason = "auto_step1_error"
+		if !ready && opts.IncludeLSProbe && t.EffectiveKind() == "auto" && strings.ToLower(strings.TrimSpace(t.Status)) == "active" {
+			if convID := strings.TrimSpace(t.ConversationID); convID != "" {
+				if !lsChecked {
+					creds, hasLS = discoverLSCredentials(vaultDir)
+					lsChecked = true
+				}
+				if hasLS {
+					if traj, supported, tErr := inspectCascadeTrajectory(creds.BaseURL, creds.CSRFToken, convID, 2*time.Second); supported && tErr == nil {
+						if errMsg, failed := isImmediateStep1ExecutorError(traj); failed {
+							ready = true
+							step1ErrMsg = errMsg
+							sidebarErrReason = "auto_step1_error"
+						}
 					}
 				}
 			}

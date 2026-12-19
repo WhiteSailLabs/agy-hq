@@ -73,7 +73,7 @@ type StageRequest struct {
 	Summary          string
 	IdempotencyKey   string
 	SupersedePrior   *bool // defaults to true when ThreadKey != ""
-	ResumeOnDecide   *bool // defaults to true when ConversationID != ""
+	ResumeOnDecide   *bool // defaults to false; forced false for tainted callers
 	ContinuationNote string
 	OriginSkill      string
 	FlagConv         string
@@ -380,9 +380,13 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 	if req.SupersedePrior != nil {
 		supersede = *req.SupersedePrior
 	}
-	resumeOnDecide := convID != ""
-	if req.ResumeOnDecide != nil {
+	resumeOnDecide := false
+	if !isTainted && req.ResumeOnDecide != nil {
 		resumeOnDecide = *req.ResumeOnDecide
+	}
+	continuationNote := req.ContinuationNote
+	if isTainted {
+		continuationNote = ""
 	}
 	summary := strings.TrimSpace(req.Summary)
 	if summary == "" {
@@ -445,7 +449,7 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 		PayloadBytes:     payloadBytes,
 		SupersedePrior:   supersede,
 		ResumeOnDecide:   resumeOnDecide,
-		ContinuationNote: req.ContinuationNote,
+		ContinuationNote: continuationNote,
 		OriginSkill:      originSkill,
 		Metadata:         meta,
 	})

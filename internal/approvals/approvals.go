@@ -991,7 +991,11 @@ func enqueueApprovalDecisionEvent(vaultDir string, prop Proposal, decision, deta
 		prompt.WriteString(fmt.Sprintf("- Original Summary: %s\n", prop.Summary))
 		if snippet != "" {
 			prompt.WriteString(fmt.Sprintf("- User Steering / Rejection Feedback: %q\n", snippet))
-			prompt.WriteString("\nRevise the draft/action according to the user's feedback above and stage an updated proposal via `hq propose` if still appropriate.")
+			stageCmd := "hq propose"
+			if prop.ActionType == "connector_offer" {
+				stageCmd = "hq offer stage"
+			}
+			prompt.WriteString(fmt.Sprintf("\nRevise the draft/action according to the user's feedback above and stage an updated proposal via `%s` if still appropriate.", stageCmd))
 		} else if prop.ContinuationNote != "" {
 			prompt.WriteString(fmt.Sprintf("- Continuation Note: %s\n", prop.ContinuationNote))
 		}

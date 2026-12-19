@@ -872,6 +872,7 @@ func runOfferCLI(vaultDir string, args []string) {
 	}
 	_, _ = parseKVFlags(params, kvFlags, false)
 	sup := *supersedeFlag
+	resumeOnDecide := false
 	prop, err := offer.StageOffer(context.Background(), vaultDir, offer.StageRequest{
 		Connector:      *connFlag,
 		Account:        *acctFlag,
@@ -882,6 +883,7 @@ func runOfferCLI(vaultDir string, args []string) {
 		Summary:        *summaryFlag,
 		IdempotencyKey: *idemFlag,
 		SupersedePrior: &sup,
+		ResumeOnDecide: &resumeOnDecide,
 		OriginSkill:    *skillFlag,
 		FlagConv:       *convFlag,
 	})

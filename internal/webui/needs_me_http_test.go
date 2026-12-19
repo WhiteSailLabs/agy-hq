@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
+	"github.com/zjshen14/agy-hq/internal/events"
+	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 )
 
@@ -100,5 +102,101 @@ func TestPhase0ApprovalHardeningAndConsoleMDTaint(t *testing.T) {
 	rr2 := postApprove(`{"id":"` + prop.ID + `","sha256":"` + prop.SHA256 + `"}`)
 	if rr2.Code != http.StatusOK || !strings.Contains(rr2.Body.String(), `"alreadyApproved":true`) {
 		t.Fatalf("expected calm 200 alreadyApproved on repeat, got (%d): %s", rr2.Code, rr2.Body.String())
+	}
+}
+
+func TestProposalDecisionReconcilesReadyAutoTasks(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339)
+
+	registerReadyAuto := func(slug, convID string) {
+		t.Helper()
+		ev, _, err := events.Enqueue(vaultDir, events.Event{Source: "gatekeeper", ScopeKey: slug, Skill: "inbox-triage", Title: slug, Prompt: "ok"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, _ = events.LeaseNextBatches(vaultDir, now, events.DefaultLeaseTTL)
+		_ = events.BindBatchConversation(vaultDir, []string{ev.ID}, convID, now, events.DefaultLeaseTTL)
+		_, _ = events.CompleteIDs(vaultDir, []string{ev.ID}, now)
+		if err := kernel.RegisterTask(vaultDir, kernel.ActiveTask{
+			TaskSlug:       slug,
+			Title:          "[Auto] " + slug,
+			Kind:           "auto",
+			ConversationID: convID,
+			EventIDs:       []string{ev.ID},
+			Status:         "active",
+			CreatedAt:      nowStr,
+			LastUpdatedAt:  nowStr,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	statusOf := func(slug string) string {
+		tasks, _ := kernel.ListTasks(vaultDir)
+		for _, tk := range tasks {
+			if tk.TaskSlug == slug {
+				return tk.Status
+			}
+		}
+		return ""
+	}
+
+	// 1. Reject without resume immediately reconciles a ready [Auto] task.
+	uRej := "40000000-0000-4000-8000-000000000001"
+	registerReadyAuto("auto-rej", uRej)
+	pRej, err := approvals.CreateWithOptions(vaultDir, approvals.CreateOptions{
+		ActionType:     "connector_offer",
+		Summary:        "Draft reply",
+		CommandArgv:    []string{"/bin/echo", "ok"},
+		ConversationID: uRej,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := handleRejectProposalPost(vaultDir, postActionPayload{ID: pRej.ID}); !res.OK {
+		t.Fatalf("handleRejectProposalPost failed: %+v", res)
+	}
+	if st := statusOf("auto-rej"); st != "archived" {
+		t.Fatalf("expected auto-rej archived immediately after reject, got %q", st)
+	}
+
+	// 2. Approve with ResumeOnDecide=true skips immediate reconcile (avoids racing with resumption event).
+	uAppResume := "40000000-0000-4000-8000-000000000002"
+	registerReadyAuto("auto-app-resume", uAppResume)
+	pAppResume, err := approvals.CreateWithOptions(vaultDir, approvals.CreateOptions{
+		ActionType:     "external_action",
+		Summary:        "Resumable action",
+		CommandArgv:    []string{"/bin/echo", "ok"},
+		ConversationID: uAppResume,
+		ResumeOnDecide: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := handleApproveProposalPost(vaultDir, postActionPayload{ID: pAppResume.ID, SHA256: pAppResume.SHA256}); !res.OK {
+		t.Fatalf("handleApproveProposalPost(resume) failed: %+v", res)
+	}
+	if st := statusOf("auto-app-resume"); st != "active" {
+		t.Fatalf("expected auto-app-resume still active when ResumeOnDecide=true, got %q", st)
+	}
+
+	// 3. Approve with ResumeOnDecide=false immediately reconciles ready [Auto] tasks.
+	uApp := "40000000-0000-4000-8000-000000000003"
+	registerReadyAuto("auto-app", uApp)
+	pApp, err := approvals.CreateWithOptions(vaultDir, approvals.CreateOptions{
+		ActionType:     "external_action",
+		Summary:        "One-shot action",
+		CommandArgv:    []string{"/bin/echo", "ok"},
+		ConversationID: uApp,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := handleApproveProposalPost(vaultDir, postActionPayload{ID: pApp.ID, SHA256: pApp.SHA256}); !res.OK {
+		t.Fatalf("handleApproveProposalPost failed: %+v", res)
+	}
+	if st := statusOf("auto-app"); st != "archived" {
+		t.Fatalf("expected auto-app archived immediately after approve, got %q", st)
 	}
 }

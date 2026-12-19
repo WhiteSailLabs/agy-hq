@@ -12,6 +12,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/gchat"
+	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/rsi"
 	"github.com/zjshen14/agy-hq/internal/taint"
@@ -207,9 +208,17 @@ func runApproveCLI(vaultDir string, args []string) {
 		fmt.Fprintln(os.Stderr, "usage: hq approve <proposal-id> [--sha256=<prefix>] [--cap=<token>]")
 		os.Exit(1)
 	}
+	var resumeOnDecide bool
+	if p, ok := approvals.LoadPendingByID(vaultDir, id); ok {
+		resumeOnDecide = p.ResumeOnDecide
+	}
 	out, err := approvals.ApproveFromCLI(vaultDir, id, *shaPrefix, *capTok)
 	if err == nil {
-		_, _ = outbox.ReconcileSettledProposals(vaultDir, time.Now())
+		now := time.Now()
+		_, _ = outbox.ReconcileSettledProposals(vaultDir, now)
+		if !resumeOnDecide {
+			_, _ = kernel.ReconcileAutoTasksWithOptions(vaultDir, now, false, kernel.ReconcileAutoOptions{})
+		}
 	}
 	syncConsoleIfAllowed(vaultDir)
 	if out != "" {
@@ -256,20 +265,31 @@ func runRejectCLI(vaultDir string, args []string) {
 	tombstone := fs.Bool("tombstone", false, "Record an RSI tombstone even when --dismiss/--no-resume is set")
 	_ = fs.Parse(rejectFlagArgs)
 	var rejectedRSIID string
-	if p, ok := approvals.LoadPendingByID(vaultDir, id); ok && p.Metadata != nil {
-		rejectedRSIID = strings.TrimSpace(p.Metadata["rsiId"])
+	var resumeOnDecide bool
+	if p, ok := approvals.LoadPendingByID(vaultDir, id); ok {
+		resumeOnDecide = p.ResumeOnDecide
+		if p.Metadata != nil {
+			rejectedRSIID = strings.TrimSpace(p.Metadata["rsiId"])
+		}
 	}
+	suppressResume := *dismiss || *noResume
 	if err := approvals.RejectProposalWithOptions(vaultDir, id, approvals.RejectOptions{
 		Reason:         *reason,
-		SuppressResume: *dismiss || *noResume,
+		SuppressResume: suppressResume,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "hq reject error: %v\n", err)
 		os.Exit(1)
 	}
-	if rejectedRSIID != "" && ((!*dismiss && !*noResume) || *tombstone) {
+	if rejectedRSIID != "" && (!suppressResume || *tombstone) {
 		_ = rsi.RecordTombstone(vaultDir, rejectedRSIID, *reason)
 	}
-	_, _ = outbox.ReconcileSettledProposals(vaultDir, time.Now())
+	now := time.Now()
+	_, _ = outbox.ReconcileSettledProposals(vaultDir, now)
+	trimmedReason := strings.TrimSpace(*reason)
+	hasCustomSteering := trimmedReason != "" && !strings.EqualFold(trimmedReason, approvals.DefaultRejectReason)
+	if suppressResume || (!resumeOnDecide && !hasCustomSteering) {
+		_, _ = kernel.ReconcileAutoTasksWithOptions(vaultDir, now, false, kernel.ReconcileAutoOptions{})
+	}
 	_ = webui.SyncMarkdownConsole(vaultDir)
 	fmt.Printf("Rejected proposal %s\n", id)
 }
@@ -480,7 +500,17 @@ func runGChatCLI(rootDir, vaultDir string, args []string) {
 			fmt.Fprintf(os.Stderr, "hq gchat propose failed: %v\n", bErr)
 			os.Exit(1)
 		}
-		if *convID == "" {
+		callerConv, isTainted, isAuto, isSubagent := callerTrustState(vaultDir)
+		isRestrictedCaller := isTainted || isAuto || isSubagent
+		if isRestrictedCaller && callerConv != "" {
+			if trimmed := strings.TrimSpace(*convID); trimmed != "" && !strings.EqualFold(trimmed, callerConv) {
+				fmt.Fprintf(os.Stderr, "hq gchat propose blocked: restricted callers cannot override --conv (got %q, expected %q)\n", trimmed, callerConv)
+				os.Exit(1)
+			}
+			*convID = callerConv
+			*resumeOnDecide = false
+			*continuation = ""
+		} else if *convID == "" {
 			*convID = vault.ResolveConversationID()
 		}
 		target := strings.TrimSpace(*toSpace)
@@ -506,7 +536,7 @@ func runGChatCLI(rootDir, vaultDir string, args []string) {
 			CommandArgv:      cmdArgv,
 			WorkDir:          resolveDefaultWorkDir(rootDir),
 			ConversationID:   *convID,
-			ResumeOnDecide:   *resumeOnDecide,
+			ResumeOnDecide:   !isRestrictedCaller && *resumeOnDecide,
 			ContinuationNote: *continuation,
 			OriginSkill:      "gchat",
 			Metadata:         meta,

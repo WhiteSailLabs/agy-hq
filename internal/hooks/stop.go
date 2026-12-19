@@ -23,22 +23,6 @@ import (
 	"github.com/zjshen14/agy-hq/internal/watcher"
 )
 
-func hasPendingResumableApproval(vaultDir, convID string) bool {
-	if strings.TrimSpace(convID) == "" {
-		return false
-	}
-	pending, err := approvals.List(vaultDir)
-	if err != nil {
-		return false
-	}
-	for _, p := range pending {
-		if p.ConversationID == convID && p.ResumeOnDecide {
-			return true
-		}
-	}
-	return false
-}
-
 // HandleStop writes an immutable 0-token turn journal entry to local/memory/journal/YYYY-MM-DD/<convId>-<execNum>.json
 // and returns {"decision":"stop"} so the turn finishes immediately without blocking.
 func HandleStop(r io.Reader, w io.Writer, vaultDir string) error {
@@ -302,7 +286,8 @@ func HandleStop(r io.Reader, w io.Writer, vaultDir string) error {
 					}
 
 					if alreadyTracked && matchedTask != nil {
-						// Subagent & [Auto] worker lifecycle transition: mark completed (or immediately archived for unpinned [Auto] workers) unless paused on background tasks or awaiting a resumable human approval
+						// Subagent & [Auto] worker lifecycle transition: mark completed (or immediately archived for unpinned [Auto] workers) unless paused on background tasks.
+						// Pending approvals/offers live independently and must not pin an ephemeral [Auto] thread open in the sidebar.
 						isSubagent := matchedTask.EffectiveKind() == "subagent" || strings.HasPrefix(matchedTask.TaskSlug, "subagent-") || strings.HasPrefix(matchedTask.Title, "[Subagent:")
 						isAuto := matchedTask.EffectiveKind() == "auto"
 						newStatus := matchedTask.Status
@@ -310,7 +295,7 @@ func HandleStop(r io.Reader, w io.Writer, vaultDir string) error {
 							if !awaitingBackgroundTurn {
 								newStatus = "completed"
 							}
-						} else if isAuto && !awaitingBackgroundTurn && !hasPendingResumableApproval(vaultDir, payload.ConversationID) && matchedTask.Status == "active" {
+						} else if isAuto && !awaitingBackgroundTurn && matchedTask.Status == "active" {
 							if matchedTask.Pinned {
 								newStatus = "completed"
 							} else {
@@ -366,7 +351,7 @@ func HandleStop(r io.Reader, w io.Writer, vaultDir string) error {
 						if newStatus == "archived" && matchedTask.TaskSlug != "" {
 							kernel.ReleaseTaskWorkspaceLeases(vaultDir, matchedTask.TaskSlug)
 						}
-						if isAuto && newStatus == "archived" && !matchedTask.Pinned && !matchedTask.SidebarArchived &&
+						if isAuto && newStatus == "archived" && !awaitingBackgroundTurn && !matchedTask.Pinned &&
 							!kernel.HasQueuedSidebarArchive(vaultDir, payload.ConversationID) {
 							_ = kernel.EnqueueSidebarSync(vaultDir, kernel.SidebarSyncQueueItem{
 								ConversationID:  payload.ConversationID,
@@ -392,7 +377,7 @@ func HandleStop(r io.Reader, w io.Writer, vaultDir string) error {
 									}, nowTime)
 								}
 							case hasAttempt && attemptLoc == "cold":
-								if attemptTask.EffectiveKind() == "auto" && !attemptTask.Pinned && !attemptTask.SidebarArchived &&
+								if attemptTask.EffectiveKind() == "auto" && !awaitingBackgroundTurn && !attemptTask.Pinned &&
 									kernel.IsCanonicalUUID(payload.ConversationID) && !hasQueuedArchive {
 									_ = kernel.EnqueueSidebarSync(vaultDir, kernel.SidebarSyncQueueItem{
 										ConversationID:  payload.ConversationID,
@@ -403,7 +388,7 @@ func HandleStop(r io.Reader, w io.Writer, vaultDir string) error {
 									}, nowTime)
 								}
 							case !hasQueuedArchive && autoOrSpawnEvidence && !awaitingBackgroundTurn &&
-								!hasPendingResumableApproval(vaultDir, payload.ConversationID) && kernel.IsCanonicalUUID(payload.ConversationID):
+								kernel.IsCanonicalUUID(payload.ConversationID):
 								_ = kernel.EnqueueSidebarSync(vaultDir, kernel.SidebarSyncQueueItem{
 									ConversationID:  payload.ConversationID,
 									DesiredArchived: true,

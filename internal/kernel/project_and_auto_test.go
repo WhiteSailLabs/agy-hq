@@ -221,16 +221,16 @@ func TestAutoTaskReconciliationWhenStopHookMissed(t *testing.T) {
 		t.Fatalf("AckWatcherEvents: acked=%d err=%v", acked, aErr)
 	}
 
-	// At t = +30s (inside DefaultAutoAckGracePeriod = 2m): s1 -> archived, s2 -> completed, s3/s4/s5 -> still active.
+	// At t = +30s (inside DefaultAutoAckGracePeriod = 2m): s1 -> archived, s2 -> completed, s3 -> archived (pending proposal no longer holds [Auto] open), s4/s5 -> still active.
 	reconciled1, err := ReconcileAutoTasks(vaultDir, now.Add(30*time.Second), false)
 	if err != nil {
 		t.Fatalf("ReconcileAutoTasks(+30s): %v", err)
 	}
-	if len(reconciled1) != 2 {
-		t.Fatalf("expected 2 reconciled auto tasks at +30s (auto-s1, auto-s2), got %v", reconciled1)
+	if len(reconciled1) != 3 {
+		t.Fatalf("expected 3 reconciled auto tasks at +30s (auto-s1, auto-s2, auto-s3), got %v", reconciled1)
 	}
 	if !HasPendingSidebarSyncQueue(vaultDir) {
-		t.Fatalf("expected EnqueueSidebarSync to queue u1 for sidebar archiving")
+		t.Fatalf("expected EnqueueSidebarSync to queue u1/u3 for sidebar archiving")
 	}
 
 	// At t = +3m (past DefaultAutoAckGracePeriod): CompactTasks must reconcile auto-s4 -> archived and finalize evAckedWatch to StatusDone!
@@ -262,8 +262,8 @@ func TestAutoTaskReconciliationWhenStopHookMissed(t *testing.T) {
 	if bySlug["auto-s2"].Status != "completed" {
 		t.Fatalf("expected pinned auto-s2 status=completed, got %q", bySlug["auto-s2"].Status)
 	}
-	if bySlug["auto-s3"].Status != "active" {
-		t.Fatalf("expected approval-waiting auto-s3 status=active, got %q", bySlug["auto-s3"].Status)
+	if bySlug["auto-s3"].Status != "archived" {
+		t.Fatalf("expected pending-approval auto-s3 status=archived, got %q", bySlug["auto-s3"].Status)
 	}
 	if bySlug["auto-s4"].Status != "archived" {
 		t.Fatalf("expected acked auto-s4 status=archived, got %q", bySlug["auto-s4"].Status)

@@ -127,8 +127,12 @@ func TestOfferStageParticipantLockSupersedeAndPrecondition(t *testing.T) {
 	if prop1.HashVersion != 2 || prop1.PayloadSHA256 == "" || prop1.Metadata["expectedHeadItemId"] != "msg-501" {
 		t.Fatalf("unexpected v2 proposal metadata: %+v", prop1)
 	}
+	if prop1.ResumeOnDecide {
+		t.Fatalf("expected StageOffer to default ResumeOnDecide=false, got true")
+	}
 
-	// 4. Staging revised draft v2 on same thread supersedes prop1 automatically
+	// 4. Staging revised draft v2 on same thread supersedes prop1 automatically; tainted caller cannot force ResumeOnDecide/ContinuationNote
+	wantResume := true
 	prop2, err := offer.StageOffer(context.Background(), vaultDir, offer.StageRequest{
 		Connector: "gmail",
 		Account:   "work",
@@ -138,11 +142,16 @@ func TestOfferStageParticipantLockSupersedeAndPrecondition(t *testing.T) {
 			"to":      "alice@example.com",
 			"subject": "Re: Q4 Architecture Review",
 		},
-		Body:     "Draft v2: Friday 10am works.",
-		FlagConv: convID,
+		Body:             "Draft v2: Friday 10am works.",
+		ResumeOnDecide:   &wantResume,
+		ContinuationNote: "must be stripped under taint",
+		FlagConv:         convID,
 	})
 	if err != nil {
 		t.Fatalf("second StageOffer failed: %v", err)
+	}
+	if prop2.ResumeOnDecide || prop2.ContinuationNote != "" {
+		t.Fatalf("expected tainted StageOffer to force ResumeOnDecide=false and empty ContinuationNote, got %+v", prop2)
 	}
 	pending, _ := approvals.List(vaultDir)
 	if len(pending) != 1 || pending[0].ID != prop2.ID {
@@ -154,5 +163,22 @@ func TestOfferStageParticipantLockSupersedeAndPrecondition(t *testing.T) {
 	_, appErr := approvals.ApproveProposal(vaultDir, prop2.ID, prop2.SHA256[:12])
 	if appErr == nil || !strings.Contains(appErr.Error(), "stale offer") {
 		t.Fatalf("expected stale thread head precondition to block approval, got: %v", appErr)
+	}
+
+	// 6. Untainted caller also defaults ResumeOnDecide to false when unspecified.
+	untaintedProp, err := offer.StageOffer(context.Background(), vaultDir, offer.StageRequest{
+		Connector: "gmail",
+		Account:   "work",
+		Action:    "reply",
+		ThreadKey: "th-500",
+		Params:    map[string]string{"to": "alice@example.com"},
+		Body:      "Clean follow-up.",
+		FlagConv:  "conv-untainted-offer-1",
+	})
+	if err != nil {
+		t.Fatalf("untainted StageOffer failed: %v", err)
+	}
+	if untaintedProp.ResumeOnDecide {
+		t.Fatalf("expected untainted StageOffer to default ResumeOnDecide=false, got true")
 	}
 }
