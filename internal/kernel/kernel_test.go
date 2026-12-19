@@ -67,16 +67,16 @@ func TestClassifyInboxAndHeartbeatAndCircuitBreaker(t *testing.T) {
 	}
 
 	// 3. Verify smart model + depth routing and user overrides
-	if m, tier, sub := ResolveModel("Summarize the status of open PRs", "", "", ""); m != "gemini-4-hydrogen-low" || tier != "quick" || sub != "flash_lite" {
+	if m, tier, sub := ResolveModel("Summarize the status of open PRs", "", "", ""); m != "gemini-helium-low" || tier != "quick" || sub != "flash_lite" {
 		t.Fatalf("unexpected quick tier routing: model=%s tier=%s sub=%s", m, tier, sub)
 	}
-	if m, tier, sub := ResolveModel("High-frequency Hiive inbox polling scan", "", "", ""); m != "gemini-4-hydrogen-low" || tier != "quick" || sub != "flash_lite" {
+	if m, tier, sub := ResolveModel("High-frequency Hiive inbox polling scan", "", "", ""); m != "gemini-helium-low" || tier != "quick" || sub != "flash_lite" {
 		t.Fatalf("unexpected hiive quick polling routing: model=%s tier=%s sub=%s", m, tier, sub)
 	}
-	if m, tier, sub := ResolveModel("Generate Morning Brief and multi-source summary", "", "", ""); m != "gemini-4-hydrogen-medium" || tier != "standard" || sub != "flash" {
+	if m, tier, sub := ResolveModel("Generate Morning Brief and multi-source summary", "", "", ""); m != "gemini-helium-medium" || tier != "standard" || sub != "flash" {
 		t.Fatalf("unexpected routine medium routing: model=%s tier=%s sub=%s", m, tier, sub)
 	}
-	if m, tier, sub := ResolveModel("[Auto] EDGAR Close Watch: Activate the thesis-check skill to monitor new after-close 8-K filings", "", "", ""); m != "gemini-4-hydrogen-medium" || tier != "standard" || sub != "flash" {
+	if m, tier, sub := ResolveModel("[Auto] EDGAR Close Watch: Activate the thesis-check skill to monitor new after-close 8-K filings", "", "", ""); m != "gemini-helium-medium" || tier != "standard" || sub != "flash" {
 		t.Fatalf("unexpected edgar-close-watch medium routing: model=%s tier=%s sub=%s", m, tier, sub)
 	}
 	if m, tier, sub := ResolveModel("Implement the CSV parser for bank statements", "", "", ""); m != "gemini-4-neon-medium" || tier != "standard" || sub != "flash" {
@@ -112,8 +112,11 @@ func TestClassifyInboxAndHeartbeatAndCircuitBreaker(t *testing.T) {
 	if m, _, _ := ResolveModel("Fix a bug", "hydrogen", "medium", ""); m != "gemini-4-hydrogen-medium" {
 		t.Fatalf("unexpected hydrogen medium override: got %s", m)
 	}
-	if m, _, _ := ResolveModel("Fix a bug", "flash", "high", ""); m != "gemini-4-hydrogen-high" {
+	if m, _, _ := ResolveModel("Fix a bug", "flash", "high", ""); m != "gemini-helium-high" {
 		t.Fatalf("unexpected flash alias override: got %s", m)
+	}
+	if m, _, _ := ResolveModel("Fix a bug", "helium", "medium", ""); m != "gemini-helium-medium" {
+		t.Fatalf("unexpected helium medium override: got %s", m)
 	}
 	if m, _, _ := ResolveModel("Architecture design", "carbon", "high", ""); m != "gemini-4-carbon-high" {
 		t.Fatalf("unexpected carbon override: got %s", m)
@@ -124,7 +127,7 @@ func TestClassifyInboxAndHeartbeatAndCircuitBreaker(t *testing.T) {
 	if m, tier, sub := ResolveModel("Refactor", "", "", "heavy"); m != "gemini-4-neon-high" || tier != "standard" || sub != "flash" {
 		t.Fatalf("unexpected heavy tier override: model=%s tier=%s sub=%s", m, tier, sub)
 	}
-	if m, tier, sub := ResolveModel("Digest", "", "", "routine"); m != "gemini-4-hydrogen-medium" || tier != "standard" || sub != "flash" {
+	if m, tier, sub := ResolveModel("Digest", "", "", "routine"); m != "gemini-helium-medium" || tier != "standard" || sub != "flash" {
 		t.Fatalf("unexpected routine tier override: model=%s tier=%s sub=%s", m, tier, sub)
 	}
 	if m, _, _ := ResolveModel("Architecture design", "argon", "high", ""); m != "gemini-4-carbon-high" {

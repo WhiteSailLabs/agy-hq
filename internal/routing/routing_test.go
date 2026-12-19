@@ -14,7 +14,7 @@ func TestResolvePrecedenceVaultPackAndBuiltin(t *testing.T) {
 
 	// 1. Builtin fallback when no config.yaml exists
 	r0 := Resolve(vaultDir, Request{Prompt: "Morning brief and multi-source summary"})
-	if r0.ModelID != "gemini-4-hydrogen-medium" || r0.LogicalTier != "routine" || r0.Source != "builtin" {
+	if r0.ModelID != "gemini-helium-medium" || r0.LogicalTier != "routine" || r0.Source != "builtin" {
 		t.Fatalf("unexpected builtin resolution: %+v", r0)
 	}
 
@@ -94,8 +94,8 @@ func TestNeonDefaultsAndExplicitResolution(t *testing.T) {
 		wantCanon string
 		wantSub   string
 	}{
-		{"quick", "gemini-4-hydrogen-low", "quick", "flash_lite"},
-		{"routine", "gemini-4-hydrogen-medium", "standard", "flash"},
+		{"quick", "gemini-helium-low", "quick", "flash_lite"},
+		{"routine", "gemini-helium-medium", "standard", "flash"},
 		{"standard", "gemini-4-neon-medium", "standard", "flash"},
 		{"heavy", "gemini-4-neon-high", "standard", "flash"},
 		{"deep_routine", "gemini-4-neon-high", "deep", "pro"},
@@ -137,13 +137,13 @@ func TestNeonDefaultsAndExplicitResolution(t *testing.T) {
 
 	// Unmodified template config.yaml defaults match builtinDefaultModelForLogical so pack routing still applies.
 	tplCfg := `routing:
-  front_desk_model: gemini-4-hydrogen-medium
+  front_desk_model: gemini-helium-medium
   tiers:
     quick:
-      model: gemini-4-hydrogen-low
+      model: gemini-helium-low
       subagent_model: flash_lite
     routine:
-      model: gemini-4-hydrogen-medium
+      model: gemini-helium-medium
       subagent_model: flash
     standard:
       model: gemini-4-neon-medium
@@ -157,7 +157,7 @@ func TestNeonDefaultsAndExplicitResolution(t *testing.T) {
     deep:
       model: gemini-4-carbon-high
       subagent_model: pro
-  fallback_on_429: gemini-4-hydrogen-medium
+  fallback_on_429: gemini-helium-medium
 `
 	if err := os.WriteFile(filepath.Join(vaultDir, "config.yaml"), []byte(tplCfg), 0o600); err != nil {
 		t.Fatal(err)

@@ -896,15 +896,15 @@ func TestDay0ShorthandMatchNoCarbonUpwardLeakAndSubagent429Retry(t *testing.T) {
 }
 
 func TestSelect429FallbackLadderHydrogenCatalogAndInheritSuffixless(t *testing.T) {
-	// 1. Empty vault: hydrogen/quick models return nil; standard/deep step down cleanly.
+	// 1. Empty vault: helium/hydrogen/quick models return nil; standard/deep step down cleanly.
 	emptyVault := t.TempDir()
-	for _, m := range []string{"gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "acme-flash-next"} {
+	for _, m := range []string{"gemini-helium-low", "gemini-helium-medium", "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "acme-flash-next"} {
 		if got := select429FallbackLadder(emptyVault, m); len(got) != 0 {
 			t.Fatalf("empty vault select429FallbackLadder(%q) = %v, want nil", m, got)
 		}
 	}
-	if got := select429FallbackLadder(emptyVault, "gemini-4-carbon-high"); len(got) != 2 || got[0] != "gemini-4-neon-medium" || got[1] != "gemini-4-hydrogen-medium" {
-		t.Fatalf("empty vault deep ladder = %v, want [gemini-4-neon-medium gemini-4-hydrogen-medium]", got)
+	if got := select429FallbackLadder(emptyVault, "gemini-4-carbon-high"); len(got) != 2 || got[0] != "gemini-4-neon-medium" || got[1] != "gemini-helium-medium" {
+		t.Fatalf("empty vault deep ladder = %v, want [gemini-4-neon-medium gemini-helium-medium]", got)
 	}
 
 	// 2. Configured cross-model/cross-family fallback_on_429 applies to hydrogen/flash-bucket models.
@@ -935,20 +935,20 @@ func TestSelect429FallbackLadderHydrogenCatalogAndInheritSuffixless(t *testing.T
 		t.Fatalf("custom deep ladder = %v, want [auto acme-backup-v1]", got)
 	}
 
-	// 3. Configured fallback_on_429: gemini-4-hydrogen-medium allows cross-model acme-flash-next fallback,
-	//    dedups gemini-4-hydrogen-medium, and avoids low->medium step-up inside gemini-4-hydrogen.
+	// 3. Configured fallback_on_429: gemini-helium-medium allows cross-model acme-flash-next fallback,
+	//    dedups gemini-helium-medium, and avoids low->medium step-up inside gemini-helium.
 	flashVault := t.TempDir()
-	if err := os.WriteFile(filepath.Join(flashVault, "config.yaml"), []byte("routing:\n  fallback_on_429: gemini-4-hydrogen-medium\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(flashVault, "config.yaml"), []byte("routing:\n  fallback_on_429: gemini-helium-medium\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := select429FallbackLadder(flashVault, "acme-flash-next"); len(got) != 1 || got[0] != "gemini-4-hydrogen-medium" {
-		t.Fatalf("acme-flash-next fallback ladder = %v, want [gemini-4-hydrogen-medium]", got)
+	if got := select429FallbackLadder(flashVault, "acme-flash-next"); len(got) != 1 || got[0] != "gemini-helium-medium" {
+		t.Fatalf("acme-flash-next fallback ladder = %v, want [gemini-helium-medium]", got)
 	}
-	if got := select429FallbackLadder(flashVault, "gemini-4-hydrogen-medium"); len(got) != 0 {
-		t.Fatalf("same-model hydrogen-medium fallback = %v, want nil", got)
+	if got := select429FallbackLadder(flashVault, "gemini-helium-medium"); len(got) != 0 {
+		t.Fatalf("same-model helium-medium fallback = %v, want nil", got)
 	}
-	if got := select429FallbackLadder(flashVault, "gemini-4-hydrogen-low"); len(got) != 0 {
-		t.Fatalf("hydrogen-low should not step up to default hydrogen-medium, got %v", got)
+	if got := select429FallbackLadder(flashVault, "gemini-helium-low"); len(got) != 0 {
+		t.Fatalf("helium-low should not step up to default helium-medium, got %v", got)
 	}
 
 	// 4. End-to-end SpawnSubagent 429 retry: acme-flash-next hits 429 -> succeeds on configured acme-backup-v1.

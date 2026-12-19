@@ -808,8 +808,8 @@ func checkGateH3RoutingAndTriggers(rootDir string) (bool, string) {
 		prompt, model, depth, tier   string
 		wantModel, wantTier, wantSub string
 	}{
-		{"Summarize inbox status", "", "", "", "gemini-4-hydrogen-low", "quick", "flash_lite"},
-		{"Morning brief and multi-source summary", "", "", "", "gemini-4-hydrogen-medium", "standard", "flash"},
+		{"Summarize inbox status", "", "", "", "gemini-helium-low", "quick", "flash_lite"},
+		{"Morning brief and multi-source summary", "", "", "", "gemini-helium-medium", "standard", "flash"},
 		{"Fix unit test in parser", "", "", "", "gemini-4-neon-medium", "standard", "flash"},
 		{"Exhaustive multi-file refactor sweep", "", "", "", "gemini-4-neon-high", "standard", "flash"},
 		{"Explicit heavy tier", "", "", "heavy", "gemini-4-neon-high", "standard", "flash"},

@@ -8,15 +8,15 @@ quota:
 routing:
   # Built-in tier defaults live in internal/routing (`hq models` inspects live bindings & 7d cache hit rates).
   # Uncomment or run `hq models pin <tier> <model>` / `hq models unpin <tier|--all>` to override specific targets:
-  # front_desk_model: gemini-4-hydrogen-medium
+  # front_desk_model: gemini-helium-medium
   # tiers:
-  #   quick: gemini-4-hydrogen-low
-  #   routine: gemini-4-hydrogen-medium
+  #   quick: gemini-helium-low
+  #   routine: gemini-helium-medium
   #   standard: gemini-4-neon-medium
   #   heavy: gemini-4-neon-high
   #   deep-medium: gemini-4-neon-high
   #   deep: gemini-4-carbon-high
-  # fallback_on_429: gemini-4-hydrogen-medium
+  # fallback_on_429: gemini-helium-medium
 
 attention:
   mode: balanced

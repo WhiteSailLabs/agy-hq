@@ -107,8 +107,8 @@
 
 ### CUJ-4: Smart Model & Thinking-Depth Routing + 429 Quota Fallback
 1. **Automatic Multi-Depth Complexity Tiering:**
-   - `quick` prompts (`watchlist` / gatekeeper polling, `status`, `triage`, `summary`, `typo`) → `gemini-4-hydrogen-low` (`flash_lite`).
-   - `routine` / medium synthesis prompts (`morning-brief`, `edgar-close-watch`, filing extraction, multi-source summaries) → `gemini-4-hydrogen-medium` (`flash`, canonical tier `standard`).
+   - `quick` prompts (`watchlist` / gatekeeper polling, `status`, `triage`, `summary`, `typo`) → `gemini-helium-low` (`flash_lite`).
+   - `routine` / medium synthesis prompts (`morning-brief`, `edgar-close-watch`, filing extraction, multi-source summaries) → `gemini-helium-medium` (`flash`, canonical tier `standard`).
    - `standard` engineering prompts (feature coding, unit tests, bug fixes) → `gemini-4-neon-medium` (`flash`).
    - `heavy` sweep prompts (exhaustive multi-file refactors, hard E2E/test debugging) → `gemini-4-neon-high` (`flash`, canonical tier `standard`).
    - `deep-medium` consolidation prompts (`sleep-consolidate`, deep research memos) → `gemini-4-neon-high` (`pro`, canonical tier `deep`).
@@ -116,7 +116,7 @@
 2. **User Override Priority:**
    - Explicit CLI flags (`--model=opus --depth=high`, `--model=sonnet --depth=medium`, `--model=hydrogen --depth=xhigh`, `--model=neon --depth=xhigh`, `--tier=routine|heavy|deep-medium`) and natural-language prompt hints (`"use opus"`, `"use sonnet"`, `"use neon"`, `"use flash"`) always override automatic tiering.
 3. **429 Quota Fallback & Circuit Breaker:**
-   - If a non-Flash model hits `429 RESOURCE_EXHAUSTED`, `SpawnTask` automatically retries once on `gemini-4-hydrogen-medium`.
+   - If a non-Flash model hits `429 RESOURCE_EXHAUSTED`, `SpawnTask` automatically retries once on `gemini-helium-medium`.
    - Daily background spawns are capped at `maxDailySpawns` (15), tripping the circuit breaker (`circuitOpen: true`) when exhausted.
 
 ### CUJ-5: Approval-Bound Outbound Execution & Tamper Rejection

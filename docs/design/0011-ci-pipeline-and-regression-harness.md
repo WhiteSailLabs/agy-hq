@@ -138,8 +138,8 @@ Scans both `.agents/plugins/agy-hq/skills/<slug>/SKILL.md` (strictly locked to t
 
 ### 5.3 Gate H3: Model Routing, Inbox Classification & Proactive Trigger Matrix
 1. **Model Routing Table (`kernel.ResolveModel`):** Verifies deterministic mapping for:
-   - `quick` tier ("Summarize inbox status") $\rightarrow$ `gemini-4-hydrogen-low` (`subagentModel: flash_lite`)
-   - `routine` logical tier ("Morning brief and multi-source summary") $\rightarrow$ `gemini-4-hydrogen-medium` (`canonicalTier: standard`, `subagentModel: flash`)
+   - `quick` tier ("Summarize inbox status") $\rightarrow$ `gemini-helium-low` (`subagentModel: flash_lite`)
+   - `routine` logical tier ("Morning brief and multi-source summary") $\rightarrow$ `gemini-helium-medium` (`canonicalTier: standard`, `subagentModel: flash`)
    - `standard` tier ("Implement unit tests for parser") $\rightarrow$ `gemini-4-neon-medium` (`subagentModel: flash`)
    - `heavy` / `deep-medium` tier $\rightarrow$ `gemini-4-neon-high`
    - `deep` tier ("Architecture design and security audit") $\rightarrow$ `gemini-4-carbon-high` (`subagentModel: pro`)

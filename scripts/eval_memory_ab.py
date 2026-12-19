@@ -742,7 +742,7 @@ def main():
     parser.add_argument("--synthetic-only", action="store_true", help="Run on a pure synthetic Vault without cloning live Vault data")
     parser.add_argument("--skip-migrate", action="store_true", help="Skip running `<candidate-bin> migrate` on the candidate clone")
     parser.add_argument("--custom-suite", default="", help="Optional JSONL file of additional tasks (e.g. <vault>/memory/eval_suite.jsonl)")
-    parser.add_argument("--arm-model", default="gemini-4-hydrogen-medium", help="Headless `agy -p` model for Arm A & Arm B")
+    parser.add_argument("--arm-model", default="gemini-helium-medium", help="Headless `agy -p` model for Arm A & Arm B")
     parser.add_argument("--judge-model", default="gemini-4-carbon-high", help="Blinded higher-tier LLM judge model")
     parser.add_argument("--no-judge", action="store_true", help="Skip LLM-as-Judge and run deterministic checklist grading only")
     parser.add_argument("--workers", type=int, default=5, help="Parallel task worker count")

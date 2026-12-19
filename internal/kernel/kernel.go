@@ -1786,8 +1786,8 @@ func ExtractUUID(s string) string {
 // based on explicit user overrides or automatic task-complexity classification.
 //
 // Supported routing profiles (canonical tier returned is quick|standard|deep):
-//   - quick (gemini-4-hydrogen-low, flash_lite): high-frequency polling, simple lookups, status summaries
-//   - routine / synthesis / medium (gemini-4-hydrogen-medium, flash): structured crons (morning-brief, edgar-close-watch), filing extraction
+//   - quick (gemini-helium-low, flash_lite): high-frequency polling, simple lookups, status summaries
+//   - routine / synthesis / medium (gemini-helium-medium, flash): structured crons (morning-brief, edgar-close-watch), filing extraction
 //   - standard (gemini-4-neon-medium, flash): feature coding, unit tests, bug fixes, doc searches
 //   - heavy / sweep / xhigh (gemini-4-neon-high, flash): exhaustive multi-file refactors, hard E2E/test debugging
 //   - deep-medium / consolidation (gemini-4-neon-high, pro): nightly sleep consolidation, deep research memos
@@ -1795,6 +1795,7 @@ func ExtractUUID(s string) string {
 //
 // Verified Antigravity model IDs (`agy models`):
 //   - gemini-4-neon-{low,medium,high,xhigh}
+//   - gemini-helium-{low,medium,high,xhigh}
 //   - gemini-4-hydrogen-{low,medium,high,xhigh}
 //   - gemini-4-carbon-{low,medium,high}
 //   - gemini-4-argon-{low,medium,high}

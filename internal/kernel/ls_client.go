@@ -25,6 +25,10 @@ var staticModelEnumMap = map[string]string{
 	"gemini-4-neon-high":       "MODEL_PLACEHOLDER_M532",
 	"gemini-4-neon-medium":     "MODEL_PLACEHOLDER_M533",
 	"gemini-4-neon-low":        "MODEL_PLACEHOLDER_M534",
+	"gemini-helium-xhigh":      "MODEL_PLACEHOLDER_M559",
+	"gemini-helium-high":       "MODEL_PLACEHOLDER_M556",
+	"gemini-helium-medium":     "MODEL_PLACEHOLDER_M557",
+	"gemini-helium-low":        "MODEL_PLACEHOLDER_M558",
 	"gemini-4-hydrogen-xhigh":  "MODEL_PLACEHOLDER_M528",
 	"gemini-4-hydrogen-high":   "MODEL_PLACEHOLDER_M525",
 	"gemini-4-hydrogen-medium": "MODEL_PLACEHOLDER_M526",
@@ -883,6 +887,8 @@ func selectLiveFallbackModelConfig(requestedNorm string, customCandidates []stri
 		if parsed.Depth == "low" {
 			candidates = []string{
 				"gemini-4-neon-medium",
+				"gemini-helium-low",
+				"gemini-helium-medium",
 				"gemini-4-hydrogen-low",
 				"gemini-4-hydrogen-medium",
 			}
@@ -891,6 +897,8 @@ func selectLiveFallbackModelConfig(requestedNorm string, customCandidates []stri
 			candidates = []string{
 				"gemini-4-neon-high",
 				"gemini-4-neon-medium",
+				"gemini-helium-high",
+				"gemini-helium-medium",
 				"gemini-4-hydrogen-high",
 				"gemini-4-hydrogen-medium",
 			}
@@ -898,28 +906,34 @@ func selectLiveFallbackModelConfig(requestedNorm string, customCandidates []stri
 			candidates = []string{
 				"gemini-4-neon-medium",
 				"gemini-4-neon-high",
+				"gemini-helium-high",
+				"gemini-helium-medium",
 				"gemini-4-hydrogen-high",
 				"gemini-4-hydrogen-medium",
 			}
 		}
-		familyKeywords = []string{"neon", "hydrogen", "flash"}
-	case parsed.IsQuickClass() || parsed.Family == "flash" || parsed.Family == "hydrogen" || parsed.Family == "flash-worker":
+		familyKeywords = []string{"neon", "helium", "hydrogen", "flash"}
+	case parsed.IsQuickClass() || parsed.Family == "flash" || parsed.Family == "helium" || parsed.Family == "hydrogen" || parsed.Family == "flash-worker":
 		candidates = []string{
+			"gemini-helium-low",
+			"gemini-helium-medium",
 			"gemini-4-hydrogen-low",
 			"gemini-4-hydrogen-medium",
 		}
-		familyKeywords = []string{"lite", "flash", "hydrogen"}
+		familyKeywords = []string{"lite", "helium", "flash", "hydrogen"}
 	default:
 		candidates = []string{
 			"gemini-4-neon-medium",
 			"gemini-4-neon-high",
+			"gemini-helium-high",
+			"gemini-helium-medium",
 			"gemini-4-hydrogen-high",
 			"gemini-4-hydrogen-medium",
 		}
 		if parsed.Family != "" {
 			familyKeywords = append(familyKeywords, parsed.Family)
 		}
-		familyKeywords = append(familyKeywords, "neon", "hydrogen", "flash")
+		familyKeywords = append(familyKeywords, "neon", "helium", "hydrogen", "flash")
 	}
 	for _, cand := range candidates {
 		if cfg, ok := matchLiveModelConfig(configs, cand); ok {

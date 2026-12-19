@@ -81,7 +81,7 @@ func ParseModelID(raw string) ParsedModel {
 	case "pro":
 		out.Vendor, out.Family, out.Kind = "gemini", "pro", ModelKindStandard
 		return out
-	case "neon", "hydrogen", "carbon", "argon":
+	case "neon", "hydrogen", "helium", "carbon", "argon":
 		out.Vendor, out.Family, out.Kind = "gemini", norm, ModelKindStandard
 		return out
 	case "opus", "claude-opus":
@@ -156,6 +156,13 @@ func ParseModelID(raw string) ParsedModel {
 				out.Kind = ModelKindStandard
 				return out
 			}
+		} else if len(parts) >= 1 && parts[0] != "" && !isNumericToken(parts[0]) {
+			out.Family = parts[0]
+			if len(parts) > 1 {
+				out.Variant = strings.Join(parts[1:], "-")
+			}
+			out.Kind = ModelKindStandard
+			return out
 		}
 	}
 
@@ -313,10 +320,10 @@ func (p ParsedModel) RatesPerMillion(normalizedFallbackTier string) (inPerM, cac
 		return 0.50, 0.125, 3.00
 	case p.IsQuickClass():
 		return 0.10, 0.025, 0.40
-	case (p.Family == "hydrogen" && p.Depth == "medium") || p.Normalized == "flash":
+	case ((p.Family == "hydrogen" || p.Family == "helium") && p.Depth == "medium") || p.Normalized == "flash":
 		return 0.25, 0.0625, 1.50
-	case p.Family == "hydrogen" || p.Family == "flash" || p.Family == "flash-worker" ||
-		strings.Contains(p.Normalized, "hydrogen") || strings.Contains(p.Normalized, "flash"):
+	case p.Family == "hydrogen" || p.Family == "helium" || p.Family == "flash" || p.Family == "flash-worker" ||
+		strings.Contains(p.Normalized, "hydrogen") || strings.Contains(p.Normalized, "helium") || strings.Contains(p.Normalized, "flash"):
 		return 0.30, 0.075, 2.50
 	case p.Kind == ModelKindStandard:
 		switch normalizedFallbackTier {
@@ -344,7 +351,7 @@ func (p ParsedModel) SubagentAlias(logicalTier string) string {
 	switch {
 	case p.IsDeepClass():
 		return "pro"
-	case p.Depth == "low" && (p.Vendor == "gemini" || strings.Contains(p.Normalized, "hydrogen") || strings.Contains(p.Normalized, "neon") || strings.Contains(p.Normalized, "flash")):
+	case p.Depth == "low" && (p.Vendor == "gemini" || strings.Contains(p.Normalized, "hydrogen") || strings.Contains(p.Normalized, "helium") || strings.Contains(p.Normalized, "neon") || strings.Contains(p.Normalized, "flash")):
 		return "flash_lite"
 	case logicalTier == "quick" || p.Family == "flash-lite":
 		return "flash_lite"

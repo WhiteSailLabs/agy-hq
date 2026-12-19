@@ -281,7 +281,7 @@ func select429FallbackLadder(vaultDir, failedModel string) []string {
 		out = append(out, m)
 	}
 
-	if parsed.UIFamily() == "hydrogen" || parsed.IsQuickClass() || canonTier == "quick" {
+	if parsed.UIFamily() == "hydrogen" || parsed.UIFamily() == "helium" || parsed.IsQuickClass() || canonTier == "quick" {
 		vaultCfg, hasVaultCfg := routing.LoadVaultRouting(vaultDir)
 		fb := strings.TrimSpace(vaultCfg.FallbackOn429)
 		if !hasVaultCfg || fb == "" {

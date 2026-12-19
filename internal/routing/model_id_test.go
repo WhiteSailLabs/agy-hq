@@ -25,6 +25,9 @@ func TestParseModelIDGrammarAndPricing(t *testing.T) {
 		{"gemini-4-neon-high", ModelKindStandard, "gemini", "4", "neon", "", "high", "standard", "neon", 0.50},
 		{"gemini-4-hydrogen-tiered-high", ModelKindStandard, "gemini", "4", "hydrogen", "tiered", "high", "standard", "hydrogen", 0.30},
 		{"gemini-4-hydrogen-medium", ModelKindStandard, "gemini", "4", "hydrogen", "", "medium", "standard", "hydrogen", 0.25},
+		{"gemini-helium-low", ModelKindStandard, "gemini", "", "helium", "", "low", "quick", "helium", 0.10},
+		{"gemini-helium-medium", ModelKindStandard, "gemini", "", "helium", "", "medium", "standard", "helium", 0.25},
+		{"gemini-helium-high", ModelKindStandard, "gemini", "", "helium", "", "high", "standard", "helium", 0.30},
 		{"gemini-4.5-xenon-high", ModelKindStandard, "gemini", "4.5", "xenon", "", "high", "standard", "xenon", 0.50},
 		{"gemini-4-5-xenon-medium", ModelKindStandard, "gemini", "4.5", "xenon", "", "medium", "standard", "xenon", 0.50},
 		{"gemini-3.5-flash-lite", ModelKindStandard, "gemini", "3.5", "flash-lite", "", "low", "quick", "hydrogen", 0.10},
@@ -147,7 +150,7 @@ func TestSurgicalPinUnpinPreservesCommentsAndStepDown(t *testing.T) {
 	}
 	inferredStd := Resolve(vaultDir, Request{Prompt: "Add unit test"})
 	stepped3, _ := StepDown(vaultDir, inferredStd, false, 0.96, 0.20)
-	if stepped3.LogicalTier != "routine" || stepped3.ModelID != "gemini-4-hydrogen-medium" {
+	if stepped3.LogicalTier != "routine" || stepped3.ModelID != "gemini-helium-medium" {
 		t.Fatalf("expected 96%% daily budget to step standard down to routine, got %+v", stepped3)
 	}
 }
@@ -173,6 +176,7 @@ func TestApplyExplicitDepthPreservesSuffixlessAndStripsMax(t *testing.T) {
 		// Known multi-depth base stems append -<depth>
 		{"gemini-4-neon", "high", "gemini-4-neon-high"},
 		{"gemini-4-carbon", "medium", "gemini-4-carbon-medium"},
+		{"gemini-helium", "low", "gemini-helium-low"},
 		{"gemini-4-hydrogen", "low", "gemini-4-hydrogen-low"},
 		{"claude-opus-5-5", "high", "claude-opus-5-5-high"},
 		{"claude-sonnet-5-5", "medium", "claude-sonnet-5-5-medium"},

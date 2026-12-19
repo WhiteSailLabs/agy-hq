@@ -506,13 +506,13 @@ func TestCUJ4_SmartModelRoutingAndQuotaFallback(t *testing.T) {
 	}{
 		{
 			prompt:    "Quick inbox triage and status summary",
-			wantModel: "gemini-4-hydrogen-low",
+			wantModel: "gemini-helium-low",
 			wantTier:  "quick",
 			wantSub:   "flash_lite",
 		},
 		{
 			prompt:    "Morning brief and filing extraction",
-			wantModel: "gemini-4-hydrogen-medium",
+			wantModel: "gemini-helium-medium",
 			wantTier:  "standard",
 			wantSub:   "flash",
 		},

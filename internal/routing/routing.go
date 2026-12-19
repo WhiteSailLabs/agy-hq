@@ -20,7 +20,7 @@ var (
 	reHeavySweepTask    = regexp.MustCompile(`(?i)\b(exhaustive|multi[- ]?file\s+refactor\w*|hard\s+e2e|e2e\s+debug\w*|test\s+debug\w*|sweep)\b`)
 	reRoutineTask       = regexp.MustCompile(`(?i)\b(morning[- ]?brief|edgar[- ]?close[- ]?watch|close\s+watch|filing\s+extract\w*|multi[- ]?source\s+summar\w*|brief)\b`)
 	reQuickTask         = regexp.MustCompile(`(?i)\b(triage|status|summary|summarize|list|format|lint|typo|quick|hiive|poll\w*|lookup)\b`)
-	rePromptModelHint   = regexp.MustCompile(`(?i)\b(?:use|with|on)\s+(opus|sonnet|carbon|argon|hydrogen|neon|flash_lite|flash-lite|flash)\b`)
+	rePromptModelHint   = regexp.MustCompile(`(?i)\b(?:use|with|on)\s+(opus|sonnet|carbon|argon|hydrogen|helium|neon|flash_lite|flash-lite|flash)\b`)
 )
 
 // TierTarget holds the concrete model ID and subagent coarse alias for a logical tier.
@@ -135,14 +135,14 @@ func ResolveBuiltin(prompt, explicitModel, explicitDepth, explicitTier string) (
 	case "quick":
 		inferredDepth = "low"
 		if model == "" {
-			model = "gemini-4-hydrogen"
+			model = "gemini-helium"
 		}
 		subagentModel = "flash_lite"
 	case "routine", "synthesis", "medium", "standard-medium":
 		tier = "standard"
 		inferredDepth = "medium"
 		if model == "" {
-			model = "gemini-4-hydrogen"
+			model = "gemini-helium"
 		}
 		subagentModel = "flash"
 	case "heavy", "sweep", "xhigh", "standard-xhigh", "orchestrator", "coord", "coordinator":
@@ -150,7 +150,7 @@ func ResolveBuiltin(prompt, explicitModel, explicitDepth, explicitTier string) (
 		inferredDepth = "high"
 		if model == "" {
 			model = "gemini-4-neon"
-		} else if model == "hydrogen" || model == "gemini-4-hydrogen" {
+		} else if model == "hydrogen" || model == "gemini-4-hydrogen" || model == "helium" || model == "gemini-helium" {
 			inferredDepth = "xhigh"
 		}
 		subagentModel = "flash"
@@ -206,12 +206,16 @@ func ResolveBuiltin(prompt, explicitModel, explicitDepth, explicitTier string) (
 		model = "gemini-4-hydrogen"
 		subagentModel = "flash"
 		isMultiDepthBase = true
+	case "helium":
+		model = "gemini-helium"
+		subagentModel = "flash"
+		isMultiDepthBase = true
 	case "flash":
-		model = "gemini-4-hydrogen"
+		model = "gemini-helium"
 		subagentModel = "flash"
 		isMultiDepthBase = true
 	case "flash_lite", "flash-lite":
-		model = "gemini-4-hydrogen"
+		model = "gemini-helium"
 		depth = "low"
 		subagentModel = "flash_lite"
 		isMultiDepthBase = true
@@ -360,7 +364,7 @@ func stripKnownDepthSuffix(norm string) string {
 
 func isKnownMultiDepthBaseStem(modelID string) bool {
 	switch strings.ToLower(strings.TrimSpace(modelID)) {
-	case "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon", "gemini-4-argon",
+	case "gemini-helium", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon", "gemini-4-argon",
 		"gemini-3.8-flash", "claude-sonnet-5-5", "claude-opus-5-5":
 		return true
 	default:
@@ -522,7 +526,7 @@ func CanonicalTier(vaultDir, modelID string) string {
 func BuiltinDefaultModel(target string) string {
 	switch strings.ToLower(strings.TrimSpace(target)) {
 	case "front_desk_model", "front_desk", "fallback_on_429":
-		return "gemini-4-hydrogen-medium"
+		return "gemini-helium-medium"
 	default:
 		return builtinDefaultModelForLogical(NormalizeLogicalTier(target))
 	}
@@ -531,9 +535,9 @@ func BuiltinDefaultModel(target string) string {
 func builtinDefaultModelForLogical(logical string) string {
 	switch logical {
 	case "quick":
-		return "gemini-4-hydrogen-low"
+		return "gemini-helium-low"
 	case "routine":
-		return "gemini-4-hydrogen-medium"
+		return "gemini-helium-medium"
 	case "heavy", "orchestrator":
 		return "gemini-4-neon-high"
 	case "deep_routine":
@@ -648,7 +652,7 @@ func CustomFallbackCandidates(vaultDir, requestedModel string) []string {
 	switch {
 	case reqTier == "deep":
 		tierOrder = []string{"deep", "deep_routine", "heavy", "standard", "routine", "quick"}
-	case reqTier == "quick" || parsedReq.Family == "flash" || parsedReq.Family == "hydrogen":
+	case reqTier == "quick" || parsedReq.Family == "flash" || parsedReq.Family == "hydrogen" || parsedReq.Family == "helium":
 		tierOrder = []string{"quick", "routine", "standard"}
 	default:
 		tierOrder = []string{"heavy", "standard", "routine", "quick", "deep_routine"}
