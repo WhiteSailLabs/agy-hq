@@ -515,7 +515,7 @@ Commands:
   extension <list|lint|enable|disable|refresh|trust|doctor>  Manage companion extension packs & trust hashes
   channel <list|status|test|pause|resume|audit|configure>  Manage Front Desk channel bridges & SHA-256 audit log
   delegate <list|show|validate|configure|test|ack-nudge|audit>  Manage declarative scoped peer delegates (RFC-0026)
-  connector <list|lint|migrate|doctor|test>  Manage modular JSON-RPC/CLI connectors & fixtures
+  connector <list|lint|migrate|doctor|test|set-spaces>  Manage modular JSON-RPC/CLI connectors & fixtures
   watch <precheck|read|query|ack>     Proactive watcher precheck, tainted read/query, and event ack
   research <verb-id> [-- <args...>]   Daemon-brokered read-only CLI research (ProfileBackgroundReadOnly)
   reader <open|mint-token>            Open a dedicated quarantined reader or mint a host-only offline token

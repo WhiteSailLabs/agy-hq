@@ -426,8 +426,83 @@ func runConnectorCLI(vaultDir string, args []string) {
 		}
 		fmt.Println(out)
 
+	case "set-spaces":
+		denyIfCallerRestricted(vaultDir, "connector set-spaces")
+		pos, fl := splitPositionalAndFlags(rest)
+		fs := flag.NewFlagSet("connector set-spaces", flag.ExitOnError)
+		acctFlag := fs.String("account", "", "Account alias (defaults to connector default_account)")
+		spacesFlag := fs.String("spaces", "", "Comma-separated watch_spaces list (e.g. spaces/AAA,spaces/BBB or owner/repo)")
+		clearFlag := fs.Bool("clear", false, "Clear watch_spaces for the target account")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(fl)
+		if len(pos) == 0 || (!*clearFlag && strings.TrimSpace(*spacesFlag) == "") {
+			fmt.Fprintln(os.Stderr, "usage: hq connector set-spaces <connector-id> [--account=<acct>] (--spaces=<s1,s2,...> | --clear) [--json]")
+			os.Exit(1)
+		}
+		connID := strings.TrimSpace(pos[0])
+		ic, err := connector.LoadInstance(vaultDir, connID)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq connector set-spaces load failed: %v\n", err)
+			os.Exit(1)
+		}
+		acct := strings.TrimSpace(*acctFlag)
+		if acct == "" {
+			acct = strings.TrimSpace(ic.DefaultAccount)
+		}
+		if acct == "" && len(ic.Accounts) == 1 {
+			for k := range ic.Accounts {
+				acct = k
+			}
+		}
+		if acct == "" {
+			fmt.Fprintf(os.Stderr, "hq connector set-spaces: --account is required (connector %q has no default_account)\n", connID)
+			os.Exit(1)
+		}
+		acc, ok := ic.Accounts[acct]
+		if !ok {
+			fmt.Fprintf(os.Stderr, "hq connector set-spaces: account %q not found on connector %q\n", acct, connID)
+			os.Exit(1)
+		}
+		var spaces []string
+		if !*clearFlag {
+			seen := make(map[string]bool)
+			for _, raw := range strings.Split(*spacesFlag, ",") {
+				sp := strings.TrimSpace(raw)
+				if sp == "" {
+					continue
+				}
+				if strings.HasPrefix(sp, "-") || strings.HasPrefix(sp, "@") || strings.ContainsAny(sp, " \t\r\n") {
+					fmt.Fprintf(os.Stderr, "hq connector set-spaces: invalid space identifier %q\n", sp)
+					os.Exit(1)
+				}
+				if !seen[sp] {
+					seen[sp] = true
+					spaces = append(spaces, sp)
+				}
+			}
+			if len(spaces) == 0 {
+				fmt.Fprintln(os.Stderr, "hq connector set-spaces: at least one valid space identifier is required (or pass --clear)")
+				os.Exit(1)
+			}
+		}
+		acc.WatchSpaces = spaces
+		ic.Accounts[acct] = acc
+		if err := connector.SaveInstance(context.Background(), vaultDir, ic); err != nil {
+			fmt.Fprintf(os.Stderr, "hq connector set-spaces save failed: %v\n", err)
+			os.Exit(1)
+		}
+		if *asJSON {
+			printJSON(map[string]interface{}{
+				"connector":    connID,
+				"account":      acct,
+				"watch_spaces": spaces,
+			})
+			return
+		}
+		fmt.Printf("Updated watch_spaces for %s:%s (%d space(s))\n", connID, acct, len(spaces))
+
 	default:
-		fmt.Fprintf(os.Stderr, "unknown connector subcommand %q (expected list, lint, migrate, doctor, test, apply-offer)\n", sub)
+		fmt.Fprintf(os.Stderr, "unknown connector subcommand %q (expected list, lint, migrate, doctor, test, apply-offer, set-spaces)\n", sub)
 		os.Exit(1)
 	}
 }

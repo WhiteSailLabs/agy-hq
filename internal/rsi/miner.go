@@ -628,11 +628,45 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 		order = append(order, fp)
 	}
 
-	// 1. Walk turn journals via shared vault.WalkJournals and parse transcripts via shared internal/transcript
+	// 1. Walk turn journals via shared vault.WalkJournals and parse each unique transcript once
 	vaultSkills := listInstalledVaultSkillSlugs(vaultDir)
 	observedCleanSkills := make(map[string]int)
 	observedSkillStats := make(map[string]*skillWindowStats)
 	observedFingerprintsThisRun := make(map[string]bool)
+
+	// Preload taint ledger/legacy map once instead of rescanning ledger.jsonl on every turn record.
+	taintChecker := taint.NewBatchChecker(vaultDir)
+	taintCache := make(map[string]bool)
+	isLedgerTainted := func(convID string) bool {
+		key := strings.ToLower(strings.TrimSpace(convID))
+		if key == "" {
+			return false
+		}
+		if v, ok := taintCache[key]; ok {
+			return v
+		}
+		v := taintChecker.IsTainted(convID)
+		taintCache[key] = v
+		return v
+	}
+
+	// Deduplicate transcript parsing per (ConversationID, TranscriptPath) and group by
+	// TranscriptPath so each multi-MB transcript_full.jsonl is parsed at most once from its
+	// earliest StepStartIdx, then immediately freed for GC.
+	type convPathKey struct {
+		convID string
+		path   string
+	}
+	type pendingTranscript struct {
+		je           vault.JournalRecord
+		parentConv   string
+		defaultSkill string
+		tainted      bool
+	}
+	pendingByKey := make(map[convPathKey]*pendingTranscript)
+	keysByPath := make(map[string][]convPathKey)
+	minStepByPath := make(map[string]int)
+	var pathOrder []string
 
 	_ = vault.WalkJournals(vaultDir, cutoff, false, func(_ string, je vault.JournalRecord) bool {
 		if t, ok := tasksByConv[je.ConversationID]; ok && t.Ephemeral {
@@ -645,8 +679,7 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 			}
 		}
 		// Authoritative taint check against persistent taint ledger (RFC-0029 D3).
-		_, ledgerTainted := taint.IsTainted(vaultDir, je.ConversationID)
-		turnTainted := je.TaintedSession || ledgerTainted
+		turnTainted := je.TaintedSession || isLedgerTainted(je.ConversationID)
 
 		defaultSkill := inferSkillOrPkg(je.UserPrompt+" "+je.ResponseSummary, je.FilesModified, vaultSkills)
 		st := observedSkillStats[defaultSkill]
@@ -687,14 +720,68 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 		}
 
 		if je.TranscriptPath != "" {
-			if ok := mineTranscript(je, parentConv, defaultSkill, vaultSkills, turnTainted, upsert, observedFingerprintsThisRun); ok {
-				seenReadable[je.TranscriptPath] = true
+			key := convPathKey{convID: je.ConversationID, path: je.TranscriptPath}
+			if pt, exists := pendingByKey[key]; exists {
+				if je.StepStartIdx < pt.je.StepStartIdx {
+					pt.je.StepStartIdx = je.StepStartIdx
+				}
+				if je.Timestamp > pt.je.Timestamp {
+					pt.je.Timestamp = je.Timestamp
+					if je.ModelName != "" {
+						pt.je.ModelName = je.ModelName
+					}
+				}
+				if pt.parentConv == "" && parentConv != "" {
+					pt.parentConv = parentConv
+				}
+				if (pt.defaultSkill == "" || pt.defaultSkill == "general") && defaultSkill != "" && defaultSkill != "general" {
+					pt.defaultSkill = defaultSkill
+				}
+				if turnTainted {
+					pt.tainted = true
+				}
 			} else {
-				seenUnreadable[je.TranscriptPath] = true
+				pendingByKey[key] = &pendingTranscript{
+					je:           je,
+					parentConv:   parentConv,
+					defaultSkill: defaultSkill,
+					tainted:      turnTainted,
+				}
+				if _, seenPath := keysByPath[je.TranscriptPath]; !seenPath {
+					pathOrder = append(pathOrder, je.TranscriptPath)
+					minStepByPath[je.TranscriptPath] = je.StepStartIdx
+				}
+				keysByPath[je.TranscriptPath] = append(keysByPath[je.TranscriptPath], key)
+			}
+			if je.StepStartIdx < minStepByPath[je.TranscriptPath] {
+				minStepByPath[je.TranscriptPath] = je.StepStartIdx
 			}
 		}
 		return true
 	})
+
+	for _, tp := range pathOrder {
+		allSteps, transcriptTainted, parseErr := transcript.ParseSteps(tp, minStepByPath[tp])
+		if parseErr != nil {
+			seenUnreadable[tp] = true
+			continue
+		}
+		seenReadable[tp] = true
+		for _, key := range keysByPath[tp] {
+			pt := pendingByKey[key]
+			steps := allSteps
+			if pt.je.StepStartIdx > minStepByPath[tp] {
+				var filtered []transcript.Step
+				for _, s := range allSteps {
+					if s.StepIndex >= pt.je.StepStartIdx {
+						filtered = append(filtered, s)
+					}
+				}
+				steps = filtered
+			}
+			mineTranscriptSteps(pt.je, steps, transcriptTainted, pt.parentConv, pt.defaultSkill, vaultSkills, pt.tainted, upsert, observedFingerprintsThisRun)
+		}
+	}
 
 	// 2. Scan local/memory/interventions.jsonl for explicit user feedback & substantive proposal rejections
 	type interventionItem struct {
@@ -988,21 +1075,19 @@ func summarizeDraftEditDiff(before, after string) string {
 	return fmt.Sprintf("User refined draft phrasing (%d chars -> %d chars)", len(before), len(after))
 }
 
-func mineTranscript(
+func mineTranscriptSteps(
 	je vault.JournalRecord,
+	steps []transcript.Step,
+	transcriptTainted bool,
 	parentConv string,
 	defaultSkill string,
 	vaultSkills []string,
 	initialTainted bool,
 	upsert func(cat FrictionCategory, fault AttributionFaultLayer, skillOrPkg, toolName, cmdPat, errExcerpt, recovery, origin string, wasted int, convID, parentConv, modelName, ts string, tainted bool),
 	observedFPs map[string]bool,
-) bool {
-	steps, transcriptTainted, err := transcript.ParseSteps(je.TranscriptPath, je.StepStartIdx)
-	if err != nil {
-		return false
-	}
+) {
 	if len(steps) == 0 {
-		return true
+		return
 	}
 	tainted := initialTainted || transcriptTainted
 
@@ -1116,7 +1201,6 @@ func mineTranscript(
 			tainted,
 		)
 	}
-	return true
 }
 
 // inferSkillForStep attributes the failing step to its own command/file target FIRST (RFC-0029 D10),

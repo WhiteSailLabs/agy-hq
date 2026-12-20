@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/authz"
+	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/kernel"
@@ -569,5 +570,84 @@ func TestRFC0041InitCallbacksStatusParityAndDreamCommitClearsErrors(t *testing.T
 	}
 	if !strings.Contains(statusTextOut, "Pipeline Health:") || !strings.Contains(statusTextOut, "DAEMON_STOPPED") {
 		t.Fatalf("expected Pipeline Health and DAEMON_STOPPED in human status output: %s", statusTextOut)
+	}
+}
+
+func TestConnectorSetSpacesCLI(t *testing.T) {
+	tmp := t.TempDir()
+	vaultDir := filepath.Join(tmp, "local")
+	if err := os.MkdirAll(filepath.Join(vaultDir, "memory"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	enabled := true
+	if err := connector.SaveInstance(context.Background(), vaultDir, connector.InstanceConfig{
+		Connector:      "gchat",
+		DefaultAccount: "primary",
+		Accounts: map[string]connector.AccountInstance{
+			"primary": {Enabled: &enabled, TransportKind: "cli"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hqBin := filepath.Join(tmp, "hq")
+	if out, bErr := exec.Command("go", "build", "-o", hqBin, ".").CombinedOutput(); bErr != nil {
+		t.Fatalf("go build: %v (%s)", bErr, string(out))
+	}
+	runBin := func(convID string, args ...string) (string, error) {
+		var env []string
+		for _, kv := range os.Environ() {
+			k, _, _ := strings.Cut(kv, "=")
+			if strings.HasPrefix(k, "ANTIGRAVITY_") || strings.HasPrefix(k, "HQ_") {
+				continue
+			}
+			env = append(env, kv)
+		}
+		cmd := exec.Command(hqBin, args...)
+		cmd.Env = append(env,
+			"HQ_VAULT_DIR="+vaultDir,
+			"HQ_ROOT_DIR="+tmp,
+			"ANTIGRAVITY_CONVERSATION_ID="+convID,
+		)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	// 1. Valid set-spaces deduplicates and persists WatchSpaces.
+	if out, err := runBin("conv-owner-spaces", "connector", "set-spaces", "gchat", "--spaces=spaces/AAA,spaces/BBB,spaces/AAA", "--json"); err != nil {
+		t.Fatalf("connector set-spaces failed: %v (%s)", err, out)
+	}
+	ic, err := connector.LoadInstance(vaultDir, "gchat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ic.Accounts["primary"].WatchSpaces
+	if len(got) != 2 || got[0] != "spaces/AAA" || got[1] != "spaces/BBB" {
+		t.Fatalf("unexpected WatchSpaces: %+v", got)
+	}
+
+	// 2. Rejects flag-like or @file space IDs.
+	for _, bad := range []string{"--evil", "@secret", "spaces/bad space"} {
+		if out, err := runBin("conv-owner-spaces", "connector", "set-spaces", "gchat", "--spaces="+bad); err == nil {
+			t.Fatalf("expected error for bad space %q, got: %s", bad, out)
+		}
+	}
+
+	// 3. Tainted caller must be denied.
+	bindTestProfileBackgroundReadOnly(t, vaultDir, "conv-tainted-spaces")
+	if out, err := runBin("conv-tainted-spaces", "connector", "set-spaces", "gchat", "--spaces=spaces/CCC"); err == nil {
+		t.Fatalf("expected tainted caller to be blocked from connector set-spaces, got: %s", out)
+	}
+
+	// 4. --clear clears WatchSpaces.
+	if out, err := runBin("conv-owner-spaces", "connector", "set-spaces", "gchat", "--clear"); err != nil {
+		t.Fatalf("connector set-spaces --clear failed: %v (%s)", err, out)
+	}
+	ic2, err := connector.LoadInstance(vaultDir, "gchat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ic2.Accounts["primary"].WatchSpaces) != 0 {
+		t.Fatalf("expected cleared WatchSpaces, got %+v", ic2.Accounts["primary"].WatchSpaces)
 	}
 }
