@@ -8,8 +8,9 @@ schedules:
     tz_mode: active
     mode: daemon_gatekeeper
     tier: quick
-    precheck_cmd: ["hq", "watch", "precheck", "--connector=gmail", "--json"]
-    precheck_timeout_ms: 45000
+    ignore_idle: true
+    precheck_cmd: ["hq", "watch", "precheck", "--json"]
+    precheck_timeout_ms: 90000
     dedup_mode: precheck_enqueues
     delivery: interrupt_on_breach
     skill: inbox-triage

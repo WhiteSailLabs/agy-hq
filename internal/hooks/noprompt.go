@@ -165,6 +165,11 @@ func noPromptBypassDenial(payload ToolCallPayload, ctx *preToolSessionCtx) (stri
 
 func formatNoPromptBypassDenial(ctx *preToolSessionCtx, pol authz.SessionPolicy) string {
 	switch pol.Profile {
+	case authz.ProfileBackgroundReadOnly:
+		return "Blocked by agy-hq Unattended No-Prompt policy: background read-only sessions cannot request BypassSandbox " +
+			"(it would wait for a human). Re-run single canonical `hq` commands (`hq watch manifest|read|query`, `hq research <verb-id>`, " +
+			"`hq outbox add|settle`, `hq watch ack`, `hq offer stage`) or hardened Layer A `git -C <repo> status|log|diff|show|grep` " +
+			"inside the sandbox. On `RESEARCH_BROKER_UNAVAILABLE` or `WATCH_STAGE_UNAVAILABLE`, finish triage offline with available context."
 	case authz.ProfileQuarantinedReader:
 		return "Blocked by agy-hq Unattended No-Prompt policy: quarantined background sessions cannot request BypassSandbox " +
 			"(it would wait for a human). Re-run single canonical `hq watch read`, `hq watch query`, or `hq offer stage` " +

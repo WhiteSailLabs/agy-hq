@@ -147,21 +147,24 @@ type ClearedToday struct {
 
 // ItemEntry wraps a classified OutboxItem with display-ready helpers.
 type ItemEntry struct {
-	Item           outbox.OutboxItem     `json:"item"`
-	Result         outbox.ClassifyResult `json:"result"`
-	Rev            string                `json:"rev"`
-	CleanWhyNow    string                `json:"cleanWhyNow,omitempty"`
-	SignalLabels   []string              `json:"signalLabels,omitempty"`
-	SourceTag      string                `json:"sourceTag,omitempty"`
-	AgeAt          string                `json:"ageAt,omitempty"` // RFC3339 for <time datetime>
-	AgeFallback    string                `json:"ageFallback,omitempty"`
-	HasBrief       bool                  `json:"hasBrief,omitempty"`
-	InNextBrief    bool                  `json:"inNextBrief,omitempty"`
-	InlineEvidence []outbox.EvidenceRef  `json:"inlineEvidence,omitempty"`
-	ExtraEvidence  []outbox.EvidenceRef  `json:"extraEvidence,omitempty"`
-	RouteAction    *CardAction           `json:"routeAction,omitempty"`
-	MatchedSlug    string                `json:"matchedSlug,omitempty"`
-	FileAnchor     string                `json:"fileAnchor,omitempty"`
+	Item              outbox.OutboxItem     `json:"item"`
+	Result            outbox.ClassifyResult `json:"result"`
+	Rev               string                `json:"rev"`
+	Recommendation    string                `json:"recommendation,omitempty"`
+	LikelyHandledHint bool                  `json:"likelyHandledHint,omitempty"`
+	CleanWhyNow       string                `json:"cleanWhyNow,omitempty"`
+	SignalLabels      []string              `json:"signalLabels,omitempty"`
+	SourceTag         string                `json:"sourceTag,omitempty"`
+	AgeAt             string                `json:"ageAt,omitempty"` // RFC3339 for <time datetime>
+	AgeFallback       string                `json:"ageFallback,omitempty"`
+	HasBrief          bool                  `json:"hasBrief,omitempty"`
+	InNextBrief       bool                  `json:"inNextBrief,omitempty"`
+	InlineEvidence    []outbox.EvidenceRef  `json:"inlineEvidence,omitempty"`
+	ExtraEvidence     []outbox.EvidenceRef  `json:"extraEvidence,omitempty"`
+	Actions           []CardAction          `json:"actions,omitempty"`
+	RouteAction       *CardAction           `json:"routeAction,omitempty"`
+	MatchedSlug       string                `json:"matchedSlug,omitempty"`
+	FileAnchor        string                `json:"fileAnchor,omitempty"`
 }
 
 // SignCard represents one pending outbound proposal signing row in SIGN.
@@ -218,47 +221,49 @@ type TimedOutCard struct {
 
 // Card represents one counted row in the DECIDE lane (outbox ask, derived wait, or derived workspace).
 type Card struct {
-	ID              string                        `json:"id"`
-	Kind            string                        `json:"kind"` // ask | wait | workspace
-	Rev             string                        `json:"rev"`  // opaque string for keyed patching (<rev>.<ad>)
-	ItemRev         int                           `json:"itemRev,omitempty"`
-	Title           string                        `json:"title"`
-	Body            string                        `json:"body,omitempty"`
-	WhyNow          string                        `json:"whyNow,omitempty"`
-	SourceTag       string                        `json:"sourceTag,omitempty"`
-	Tainted         bool                          `json:"tainted,omitempty"`
-	Critical        bool                          `json:"critical,omitempty"`
-	RailTone        string                        `json:"railTone"` // danger | warn | neutral
-	Overdue         bool                          `json:"overdue,omitempty"`
-	DueSoon         bool                          `json:"dueSoon,omitempty"`
-	Urgent          bool                          `json:"urgent,omitempty"`
-	DeadlineAt      string                        `json:"deadlineAt,omitempty"`
-	DeadlineText    string                        `json:"deadlineText,omitempty"`
-	DeadlineChip    string                        `json:"deadlineChip,omitempty"` // overdue | due | claimed
-	MootHint        bool                          `json:"mootHint,omitempty"`
-	DraftDiscarded  bool                          `json:"draftDiscarded,omitempty"`
-	AgeAt           string                        `json:"ageAt,omitempty"`
-	AgeFallback     string                        `json:"ageFallback,omitempty"`
-	HasBrief        bool                          `json:"hasBrief,omitempty"`
-	BriefItemID     string                        `json:"briefItemId,omitempty"`
-	SignalLabels    []string                      `json:"signalLabels,omitempty"`
-	InlineEvidence  []outbox.EvidenceRef          `json:"inlineEvidence,omitempty"`
-	ExtraEvidence   []outbox.EvidenceRef          `json:"extraEvidence,omitempty"`
-	Updates         []outbox.ItemUpdate           `json:"updates,omitempty"`
-	Status          string                        `json:"status,omitempty"`
-	Mutable         bool                          `json:"mutable,omitempty"`
-	MuteKey         string                        `json:"muteKey,omitempty"`
-	AbsorbKey       string                        `json:"absorbKey,omitempty"`
-	Item            *outbox.OutboxItem            `json:"item,omitempty"`
-	Wait            *kernel.OverdueWaitingSummary `json:"wait,omitempty"`
-	Workspace       *workspace.SurfaceEntry       `json:"workspace,omitempty"`
-	Donor           *ItemEntry                    `json:"donor,omitempty"`
-	Actions         []CardAction                  `json:"actions,omitempty"`
-	MatchSummary    string                        `json:"matchSummary,omitempty"`
-	MatchedSlug     string                        `json:"matchedSlug,omitempty"`
-	MatchedAnchor   string                        `json:"matchedAnchor,omitempty"`
-	MatchTier       string                        `json:"matchTier,omitempty"`
-	RouteCandidates []RouteCandidate              `json:"routeCandidates,omitempty"`
+	ID                string                        `json:"id"`
+	Kind              string                        `json:"kind"` // ask | wait | workspace
+	Rev               string                        `json:"rev"`  // opaque string for keyed patching (<rev>.<ad>)
+	ItemRev           int                           `json:"itemRev,omitempty"`
+	Title             string                        `json:"title"`
+	Recommendation    string                        `json:"recommendation,omitempty"`
+	Body              string                        `json:"body,omitempty"`
+	WhyNow            string                        `json:"whyNow,omitempty"`
+	SourceTag         string                        `json:"sourceTag,omitempty"`
+	Tainted           bool                          `json:"tainted,omitempty"`
+	Critical          bool                          `json:"critical,omitempty"`
+	RailTone          string                        `json:"railTone"` // danger | warn | neutral
+	Overdue           bool                          `json:"overdue,omitempty"`
+	DueSoon           bool                          `json:"dueSoon,omitempty"`
+	Urgent            bool                          `json:"urgent,omitempty"`
+	DeadlineAt        string                        `json:"deadlineAt,omitempty"`
+	DeadlineText      string                        `json:"deadlineText,omitempty"`
+	DeadlineChip      string                        `json:"deadlineChip,omitempty"` // overdue | due | claimed
+	MootHint          bool                          `json:"mootHint,omitempty"`
+	LikelyHandledHint bool                          `json:"likelyHandledHint,omitempty"`
+	DraftDiscarded    bool                          `json:"draftDiscarded,omitempty"`
+	AgeAt             string                        `json:"ageAt,omitempty"`
+	AgeFallback       string                        `json:"ageFallback,omitempty"`
+	HasBrief          bool                          `json:"hasBrief,omitempty"`
+	BriefItemID       string                        `json:"briefItemId,omitempty"`
+	SignalLabels      []string                      `json:"signalLabels,omitempty"`
+	InlineEvidence    []outbox.EvidenceRef          `json:"inlineEvidence,omitempty"`
+	ExtraEvidence     []outbox.EvidenceRef          `json:"extraEvidence,omitempty"`
+	Updates           []outbox.ItemUpdate           `json:"updates,omitempty"`
+	Status            string                        `json:"status,omitempty"`
+	Mutable           bool                          `json:"mutable,omitempty"`
+	MuteKey           string                        `json:"muteKey,omitempty"`
+	AbsorbKey         string                        `json:"absorbKey,omitempty"`
+	Item              *outbox.OutboxItem            `json:"item,omitempty"`
+	Wait              *kernel.OverdueWaitingSummary `json:"wait,omitempty"`
+	Workspace         *workspace.SurfaceEntry       `json:"workspace,omitempty"`
+	Donor             *ItemEntry                    `json:"donor,omitempty"`
+	Actions           []CardAction                  `json:"actions,omitempty"`
+	MatchSummary      string                        `json:"matchSummary,omitempty"`
+	MatchedSlug       string                        `json:"matchedSlug,omitempty"`
+	MatchedAnchor     string                        `json:"matchedAnchor,omitempty"`
+	MatchTier         string                        `json:"matchTier,omitempty"`
+	RouteCandidates   []RouteCandidate              `json:"routeCandidates,omitempty"`
 
 	// Sort keys (unexported).
 	sortOverdue   bool
@@ -962,6 +967,283 @@ func isSameDay(rawTS, todayStr string, loc *time.Location) bool {
 		ts = ts.In(loc)
 	}
 	return ts.Format("2006-01-02") == todayStr
+}
+
+// MaxOpenCardIndexEntries bounds the compact Zone B Open Card Index (RFC-0041 §3.4).
+const MaxOpenCardIndexEntries = 25
+
+// OpenCardIndexEntry is the compact, S-8-sanitized summary of one open Needs Me card
+// injected into Zone B of ProfileBackgroundReadOnly batch triage prompts (RFC-0041 §3.4).
+// It strictly omits pending proposal IDs, SHAs, approval commands, and decision payloads.
+type OpenCardIndexEntry struct {
+	ID          string `json:"id"`
+	Lane        string `json:"lane"` // SIGN | DECIDE | LATER
+	Connector   string `json:"connector,omitempty"`
+	Account     string `json:"account,omitempty"`
+	ThreadKey   string `json:"thread_key,omitempty"`
+	Title       string `json:"title"` // <= 80 runes
+	Status      string `json:"status"`
+	Revision    int    `json:"revision"`
+	UpdatedDate string `json:"updated_date"` // YYYY-MM-DD only!
+}
+
+var (
+	reIndexPropID = regexp.MustCompile(`(?i)\bprop-[a-z0-9][a-z0-9-]{3,63}\b`)
+	reIndexSHA256 = regexp.MustCompile(`(?i)\b[a-f0-9]{64}\b`)
+)
+
+// BuildOpenCardIndex builds a deterministic, S-8-clean compact index of open Needs Me cards
+// capped at MaxOpenCardIndexEntries (25), ordered DECIDE -> SIGN -> LATER, newest updated first,
+// tie-broken by ID. Standalone pending proposals without an outbox donor are never emitted, and
+// titles are scrubbed of pending proposal IDs/SHAs and truncated to <= 80 runes.
+func BuildOpenCardIndex(vaultDir string, now time.Time) ([]OpenCardIndexEntry, error) {
+	if strings.TrimSpace(vaultDir) == "" {
+		return nil, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	mem := filepath.Join(vaultDir, "memory")
+	anyExists := false
+	for _, p := range []string{
+		filepath.Join(mem, "outbox", "items.jsonl"),
+		filepath.Join(mem, "pending"),
+		filepath.Join(mem, "goals.json"),
+		filepath.Join(mem, "workspaces.json"),
+	} {
+		if _, err := os.Stat(p); err == nil {
+			anyExists = true
+			break
+		}
+	}
+	if !anyExists {
+		return nil, nil
+	}
+	view, err := LoadView(vaultDir, now, ViewOptions{})
+	if err != nil {
+		return nil, err
+	}
+
+	pendingRe := compilePendingRedactionRegexp(view.Pending)
+
+	type indexedCard struct {
+		entry     OpenCardIndexEntry
+		laneRank  int // 0=DECIDE, 1=SIGN, 2=LATER
+		updatedTS time.Time
+	}
+	seen := make(map[string]bool)
+	var collected []indexedCard
+
+	addEntry := func(e OpenCardIndexEntry, laneRank int, ts time.Time) {
+		id := strings.TrimSpace(e.ID)
+		if id == "" || seen[id] {
+			return
+		}
+		// S-8 belt-and-suspenders: never emit a pending proposal ID in the Open Card Index.
+		if strings.HasPrefix(strings.ToLower(id), "prop-") {
+			return
+		}
+		e.ID = id
+		seen[id] = true
+		collected = append(collected, indexedCard{
+			entry:     e,
+			laneRank:  laneRank,
+			updatedTS: ts,
+		})
+	}
+
+	addOutboxItem := func(it outbox.OutboxItem, lane string, laneRank int) {
+		rev := it.Revision
+		if rev < 1 {
+			rev = 1
+		}
+		status := strings.TrimSpace(it.Status)
+		if status == "" {
+			status = outbox.StatusPending
+		}
+		ts, dateStr := indexUpdatedTime(it.UpdatedAt, it.CreatedAt, now)
+		addEntry(OpenCardIndexEntry{
+			ID:          it.ID,
+			Lane:        lane,
+			Connector:   strings.TrimSpace(it.Connector),
+			Account:     strings.TrimSpace(it.Account),
+			ThreadKey:   strings.TrimSpace(it.ThreadKey),
+			Title:       sanitizeOpenCardTitle(it.Title, pendingRe),
+			Status:      status,
+			Revision:    rev,
+			UpdatedDate: dateStr,
+		}, laneRank, ts)
+	}
+
+	// 1. DECIDE (rank 0)
+	for _, c := range view.Decide {
+		if c.Item != nil {
+			addOutboxItem(*c.Item, "DECIDE", 0)
+			continue
+		}
+		switch c.Kind {
+		case "wait":
+			if c.Wait == nil {
+				continue
+			}
+			status := strings.TrimSpace(c.Wait.Waiting.Status)
+			if status == "" {
+				status = "overdue"
+			}
+			ts, dateStr := indexUpdatedTime(c.AgeAt, c.DeadlineAt, now)
+			addEntry(OpenCardIndexEntry{
+				ID:          c.ID,
+				Lane:        "DECIDE",
+				Connector:   strings.TrimSpace(c.Wait.Waiting.Connector),
+				Account:     strings.TrimSpace(c.Wait.Waiting.Account),
+				ThreadKey:   strings.TrimSpace(c.Wait.Waiting.ThreadKey),
+				Title:       sanitizeOpenCardTitle(c.Title, pendingRe),
+				Status:      status,
+				Revision:    1,
+				UpdatedDate: dateStr,
+			}, 0, ts)
+		case "workspace":
+			if c.Workspace == nil {
+				continue
+			}
+			ts, dateStr := indexUpdatedTime(c.Workspace.RefreshedAt, c.AgeAt, now)
+			addEntry(OpenCardIndexEntry{
+				ID:          c.ID,
+				Lane:        "DECIDE",
+				Title:       sanitizeOpenCardTitle(c.Title, pendingRe),
+				Status:      "waiting",
+				Revision:    1,
+				UpdatedDate: dateStr,
+			}, 0, ts)
+		}
+	}
+
+	// 2. SIGN (rank 1) — donor outbox cards ONLY; never expose proposal IDs, SHAs, or commands (S-8).
+	for _, g := range view.SignGroups {
+		if g.Donor != nil {
+			addOutboxItem(g.Donor.Item, "SIGN", 1)
+		}
+		for _, rel := range g.Related {
+			addOutboxItem(rel.Item, "SIGN", 1)
+		}
+		for _, row := range g.Rows {
+			if row.Donor != nil {
+				addOutboxItem(row.Donor.Item, "SIGN", 1)
+			}
+			for _, rel := range row.Related {
+				addOutboxItem(rel.Item, "SIGN", 1)
+			}
+		}
+	}
+
+	// 3. LATER (rank 2)
+	for _, group := range [][]ItemEntry{view.Briefings, view.Notices, view.Ideas, view.Snoozed} {
+		for _, entry := range group {
+			addOutboxItem(entry.Item, "LATER", 2)
+		}
+	}
+
+	if len(collected) == 0 {
+		return nil, nil
+	}
+
+	sort.Slice(collected, func(i, j int) bool {
+		a, b := collected[i], collected[j]
+		if a.laneRank != b.laneRank {
+			return a.laneRank < b.laneRank
+		}
+		if !a.updatedTS.Equal(b.updatedTS) {
+			return a.updatedTS.After(b.updatedTS)
+		}
+		return a.entry.ID < b.entry.ID
+	})
+	if len(collected) > MaxOpenCardIndexEntries {
+		collected = collected[:MaxOpenCardIndexEntries]
+	}
+
+	out := make([]OpenCardIndexEntry, len(collected))
+	for i, c := range collected {
+		out[i] = c.entry
+	}
+	return out, nil
+}
+
+func compilePendingRedactionRegexp(pending []approvals.Proposal) *regexp.Regexp {
+	if len(pending) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(pending)*3)
+	var toks []string
+	addTok := func(raw string) {
+		t := strings.TrimSpace(raw)
+		if len(t) < 4 {
+			return
+		}
+		low := strings.ToLower(t)
+		if seen[low] {
+			return
+		}
+		seen[low] = true
+		toks = append(toks, t)
+	}
+	for _, p := range pending {
+		addTok(p.ID)
+		sha := strings.TrimSpace(p.SHA256)
+		if sha != "" {
+			addTok(sha)
+			if len(sha) >= 12 {
+				addTok(sha[:12])
+			}
+		}
+	}
+	if len(toks) == 0 {
+		return nil
+	}
+	sort.Slice(toks, func(i, j int) bool {
+		if len(toks[i]) != len(toks[j]) {
+			return len(toks[i]) > len(toks[j])
+		}
+		return toks[i] < toks[j]
+	})
+	escaped := make([]string, len(toks))
+	for i, t := range toks {
+		escaped[i] = regexp.QuoteMeta(t)
+	}
+	re, err := regexp.Compile("(?i)(?:" + strings.Join(escaped, "|") + ")")
+	if err != nil {
+		return nil
+	}
+	return re
+}
+
+func sanitizeOpenCardTitle(raw string, pendingRe *regexp.Regexp) string {
+	collapsed := strings.Join(strings.Fields(raw), " ")
+	if collapsed == "" {
+		return ""
+	}
+	s := collapsed
+	if pendingRe != nil {
+		s = pendingRe.ReplaceAllString(s, "")
+	}
+	s = reIndexPropID.ReplaceAllString(s, "")
+	s = reIndexSHA256.ReplaceAllString(s, "")
+	s = strings.Join(strings.Fields(s), " ")
+	if s == "" {
+		return "(redacted)"
+	}
+	return store.TruncateRunesWithSuffix(s, 80, "...")
+}
+
+func indexUpdatedTime(updatedAt, createdAt string, now time.Time) (time.Time, string) {
+	if ts, ok := store.ParseRFC3339(updatedAt); ok {
+		u := ts.UTC()
+		return u, u.Format("2006-01-02")
+	}
+	if ts, ok := store.ParseRFC3339(createdAt); ok {
+		u := ts.UTC()
+		return u, u.Format("2006-01-02")
+	}
+	return time.Time{}, now.UTC().Format("2006-01-02")
 }
 
 func formatStableTime(ts time.Time, loc *time.Location) string {

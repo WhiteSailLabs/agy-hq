@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/events"
+	"github.com/zjshen14/agy-hq/internal/redact"
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
@@ -42,11 +43,13 @@ var (
 	// ErrApprovalConflict marks SHA mismatches, expired proposals, claim races, or precondition failures (HTTP 409).
 	ErrApprovalConflict = errors.New("approval conflict")
 	// ErrApprovalNotFound marks missing pending proposals (may already be approved or dismissed).
-	ErrApprovalNotFound = errors.New("approval not found")
-	reOutboundSSN       = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
-	reOutboundFinAcct   = regexp.MustCompile(`(?i)\b(?:acct|account|routing|iban)\s*[:#]?\s*[0-9]{6,}\b`)
-	reOutboundCardNum   = regexp.MustCompile(`\b(?:\d[ -]?){13,16}\b`)
-	reOutboundStreetAd  = regexp.MustCompile(`\b\d{2,5}\s+[A-Z][a-zA-Z0-9.\s]{2,28}\s+(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Court|Ct|Way)\b`)
+	ErrApprovalNotFound      = errors.New("approval not found")
+	reOutboundSSN            = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`)
+	reOutboundFinAcct        = regexp.MustCompile(`(?i)\b(?:acct|account|routing|iban)\s*[:#]?\s*[0-9]{6,}\b`)
+	reOutboundCardNum        = regexp.MustCompile(`\b(?:\d[ -]?){13,16}\b`)
+	reOutboundStreetAd       = regexp.MustCompile(`\b\d{2,5}\s+[A-Z][a-zA-Z0-9.\s]{2,28}\s+(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Court|Ct|Way)\b`)
+	reOutboundPEMPrivateKey  = regexp.MustCompile(`(?i)-----\s*BEGIN\s+[A-Z0-9 ]*PRIVATE KEY\s*-----`)
+	reOutboundBearerOrAPIKey = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{20,}|\bAKIA[0-9A-Z]{16}\b`)
 )
 
 // ValidateProposalID rejects path traversal, quotes, or malformed proposal identifiers.
@@ -258,10 +261,12 @@ func lookupExistingIdemProposal(vaultDir, idemPath string, now time.Time) (Propo
 }
 
 // ScanOutboundContextualPII deterministically checks outbound draft/command payloads against
-// local/private/pii-denylist.txt and high-sensitivity PII patterns (SSN, street address,
-// financial account numbers, private Vault paths) so warning badges are surfaced before human approval.
+// local/private/pii-denylist.txt, high-sensitivity PII patterns (SSN, street address,
+// financial account numbers, private Vault paths), and credential/secret patterns (PEM private keys,
+// bearer/API keys, and redact.DefaultSecretPatterns) so warning badges are surfaced before human approval.
 func ScanOutboundContextualPII(vaultDir, text string) []string {
-	if strings.TrimSpace(text) == "" {
+	clean := redact.StripInvisibleUnicode(text)
+	if strings.TrimSpace(clean) == "" {
 		return nil
 	}
 	seen := make(map[string]bool)
@@ -276,7 +281,7 @@ func ScanOutboundContextualPII(vaultDir, text string) []string {
 	if vaultDir != "" {
 		denylistPath := filepath.Join(vaultDir, "private", "pii-denylist.txt")
 		if raw, err := os.ReadFile(denylistPath); err == nil {
-			lowerText := strings.ToLower(text)
+			lowerText := strings.ToLower(clean)
 			for _, line := range strings.Split(string(raw), "\n") {
 				term := strings.TrimSpace(line)
 				if term == "" || strings.HasPrefix(term, "#") || len(term) < 3 {
@@ -289,17 +294,32 @@ func ScanOutboundContextualPII(vaultDir, text string) []string {
 			}
 		}
 	}
-	if reOutboundSSN.MatchString(text) {
+	if reOutboundSSN.MatchString(clean) {
 		addFlag("ssn_pattern")
 	}
-	if reOutboundFinAcct.MatchString(text) || reOutboundCardNum.MatchString(text) {
+	if reOutboundFinAcct.MatchString(clean) || reOutboundCardNum.MatchString(clean) {
 		addFlag("financial_account_number")
 	}
-	if reOutboundStreetAd.MatchString(text) {
+	if reOutboundStreetAd.MatchString(clean) {
 		addFlag("street_address")
 	}
-	if strings.Contains(text, "local/private/") {
+	if strings.Contains(clean, "local/private/") {
 		addFlag("private_vault_reference")
+	}
+	if reOutboundPEMPrivateKey.MatchString(clean) {
+		addFlag("pem_private_key")
+	}
+	if reOutboundBearerOrAPIKey.MatchString(clean) {
+		addFlag("bearer_or_api_key")
+	}
+	for _, sp := range redact.DefaultSecretPatterns() {
+		if sp.Pattern.MatchString(clean) {
+			if sp.Name == "Private Key PEM Block" {
+				addFlag("pem_private_key")
+			} else {
+				addFlag("secret_credential")
+			}
+		}
 	}
 	return flags
 }

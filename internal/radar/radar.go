@@ -95,12 +95,13 @@ type RefreshReport struct {
 }
 
 var (
-	reCodeFence  = regexp.MustCompile("(?s)```.*?```")
-	reEntityRef  = regexp.MustCompile(`\b(?:PR\s*#[0-9]+|#[0-9]{2,7}|[A-Z]{2,10}-[0-9]+)\b`)
-	reWordToken  = regexp.MustCompile(`[A-Za-z][A-Za-z0-9._-]{2,31}`)
-	reHexHash    = regexp.MustCompile(`^[0-9a-fA-F]{8,}$`)
-	reInlineHex  = regexp.MustCompile(`\b[0-9a-fA-F]{8,}\b`)
-	radarStopSet = map[string]bool{
+	reCodeFence     = regexp.MustCompile("(?s)```.*?```")
+	reEntityRef     = regexp.MustCompile(`\b(?:PR\s*#[0-9]+|#[0-9]{2,7}|[A-Z]{2,10}-[0-9]+)\b`)
+	reWordToken     = regexp.MustCompile(`[A-Za-z][A-Za-z0-9._-]{2,31}`)
+	reFilenameToken = regexp.MustCompile(`(?i)\.(?:go|py|js|ts|tsx|jsx|rs|java|c|cc|cpp|h|hpp|rb|sh|sql|yaml|yml|json|toml|tmp|bak|log|lock|md|txt|html|css|xml|csv|env)$`)
+	reHexHash       = regexp.MustCompile(`^[0-9a-fA-F]{8,}$`)
+	reInlineHex     = regexp.MustCompile(`\b[0-9a-fA-F]{8,}\b`)
+	radarStopSet    = map[string]bool{
 		"the": true, "and": true, "for": true, "that": true, "this": true, "with": true, "from": true,
 		"have": true, "has": true, "had": true, "are": true, "was": true, "were": true, "will": true,
 		"would": true, "could": true, "should": true, "can": true, "may": true, "might": true, "must": true,
@@ -314,7 +315,7 @@ func extractTokens(vaultDir string, extras []string, text string, maxCount int) 
 		if len(tok) < 3 || len(tok) > 36 {
 			return
 		}
-		if reHexHash.MatchString(tok) {
+		if reHexHash.MatchString(tok) || reFilenameToken.MatchString(tok) {
 			return
 		}
 		low := strings.ToLower(tok)
@@ -486,12 +487,6 @@ func RefreshTopOfMind(ctx context.Context, vaultDir string, opts RefreshOptions)
 		var extras []string
 		if hasTask && strings.TrimSpace(matchedTask.Scope) != "" && matchedTask.Scope != "general" {
 			extras = append(extras, matchedTask.Scope)
-		}
-		for _, fp := range rec.FilesModified {
-			base := strings.TrimSpace(filepath.Base(fp))
-			if base != "" && base != "." && base != "/" {
-				extras = append(extras, base)
-			}
 		}
 		label := ""
 		baseWeight := 80.0
@@ -687,6 +682,9 @@ func RefreshTopOfMind(ctx context.Context, vaultDir string, opts RefreshOptions)
 		if !latestHumanAt.IsZero() {
 			prevTS, pErr := time.Parse(time.RFC3339, pres.LastHumanActivityAt)
 			if pErr != nil || latestHumanAt.After(prevTS) {
+				if IsIdle(pres, now, cfg.IdleAfter) && now.Sub(latestHumanAt) < cfg.IdleAfter {
+					pres.LastIdleExitAt = now.UTC().Format(time.RFC3339)
+				}
 				pres.LastHumanActivityAt = latestHumanAt.UTC().Format(time.RFC3339)
 				pres.LastActivitySource = latestHumanSource
 				pres.QuietStreak = 0
@@ -767,7 +765,8 @@ func fetchOutboundTopics(ctx context.Context, vaultDir string, now time.Time, ha
 
 // FormatZone2Section renders the bounded Zone-2 `## Live Top-of-Mind Radar (Last 24h)` block
 // (<= maxBytes, default 550 B) for trusted, non-lean SessionStart contexts.
-// Returns "" with zero lock acquisitions when there are no recent topics and no Needs Me items.
+// Returns "" with zero lock acquisitions when there are no recent topics, no Needs Me items,
+// and no active Pipeline Health breaches.
 func FormatZone2Section(vaultDir string, now time.Time, maxBytes int) string {
 	if strings.TrimSpace(vaultDir) == "" {
 		return ""
@@ -793,10 +792,17 @@ func FormatZone2Section(vaultDir string, now time.Time, maxBytes int) string {
 			break
 		}
 	}
-	if len(recent) == 0 && counts.N == 0 {
+	ph := kernel.EvaluatePipelineHealth(vaultDir, now)
+	hasBreach := ph.HasBreaches()
+	if len(recent) == 0 && counts.N == 0 && !hasBreach {
 		return ""
 	}
 	header := "## Live Top-of-Mind Radar (Last 24h)"
+	var pLine string
+	if hasBreach {
+		pLine = formatZone2PipelineLine(ph, maxBytes-len(header))
+	}
+	reserved := len(pLine)
 	var b strings.Builder
 	b.WriteString(header)
 	for _, ft := range recent {
@@ -810,20 +816,66 @@ func FormatZone2Section(vaultDir string, now time.Time, maxBytes int) string {
 			tokStr = " (" + strings.Join(ft.Tokens[:limit], ", ") + ")"
 		}
 		line := fmt.Sprintf("\n- **%s**%s", lbl, tokStr)
-		if b.Len()+len(line) > maxBytes {
+		if b.Len()+len(line)+reserved > maxBytes {
 			break
 		}
 		b.WriteString(line)
 	}
 	if counts.N > 0 {
 		qLine := fmt.Sprintf("\n- Needs Me: %d (%d sign · %d decide) — open HQ Console", counts.N, counts.S, counts.A)
-		if b.Len()+len(qLine) <= maxBytes {
+		if b.Len()+len(qLine)+reserved <= maxBytes {
 			b.WriteString(qLine)
 		}
+	}
+	if pLine != "" && b.Len()+len(pLine) <= maxBytes {
+		b.WriteString(pLine)
 	}
 	res := b.String()
 	if res == header {
 		return ""
 	}
 	return res
+}
+
+func formatZone2PipelineLine(ph kernel.PipelineHealthReport, budget int) string {
+	const prefix = "\n- ⚠ Pipeline: "
+	const maxSummaryBytes = 120
+	if budget <= len(prefix) {
+		return ""
+	}
+	summaryBudget := budget - len(prefix)
+	if summaryBudget > maxSummaryBytes {
+		summaryBudget = maxSummaryBytes
+	}
+	summary := strings.Join(strings.Fields(strings.TrimSpace(ph.SummaryLine)), " ")
+	if summary == "" {
+		summary = "degraded (run hq doctor)"
+	}
+	summary = truncateUTF8Bytes(summary, summaryBudget)
+	if summary == "" {
+		return ""
+	}
+	return prefix + summary
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	const suffix = "..."
+	if maxBytes <= len(suffix) {
+		n := maxBytes
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		return s[:n]
+	}
+	n := maxBytes - len(suffix)
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return strings.TrimRight(s[:n], " ,;:-") + suffix
 }

@@ -20,8 +20,8 @@ func TestPhase2BMigrateV14ToV15(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	if rep.PreviousVersion != 14 || rep.CurrentVersion != 15 {
-		t.Fatalf("unexpected versions: prev=%d cur=%d", rep.PreviousVersion, rep.CurrentVersion)
+	if rep.PreviousVersion != 14 || rep.CurrentVersion != CurrentSchemaVersion {
+		t.Fatalf("unexpected versions: prev=%d cur=%d (want %d)", rep.PreviousVersion, rep.CurrentVersion, CurrentSchemaVersion)
 	}
 	for _, rel := range []string{
 		filepath.Join("memory", "radar"),

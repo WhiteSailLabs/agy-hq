@@ -34,22 +34,24 @@ const (
 	// so SnapshotVault's `git add -A` cannot commit staged payloads before .gitignore is migrated.
 	MinVaultSchemaVersionForWatchStage = 14
 
-	MaxStagedThreadBytes       = 256 * 1024       // 256 KiB per staged thread JSON (unescaped)
-	MaxStagedQueryBytes        = 64 * 1024        // 64 KiB per staged query JSON
-	MaxStagedTotalBytes        = 16 * 1024 * 1024 // 16 MiB soft cap across private/watch_stage/
-	DefaultStagedThreadTTL     = 72 * time.Hour   // 3 days (covers weekends + circuit holds)
-	StagedThreadReuseWindow    = 30 * time.Minute // skip refetch across retries/piggyback if fresher
-	DesktopDeferredMaxAge      = 7 * 24 * time.Hour
-	TaintedLiveFallbackTimeout = 5 * time.Second
-	DefaultStagedQueryTTL      = 20 * time.Minute
-	DefaultFreebusyLookahead   = 7 * 24 * time.Hour
-	MaxPollPrestageThreads     = 16
-	BatchPrestageTimeout       = 15 * time.Second
-	DesktopDeferDelay          = 2 * time.Minute
-	OutageDeferDelay           = 2 * time.Minute
+	MaxStagedThreadBytes        = 256 * 1024       // 256 KiB per staged thread JSON (unescaped)
+	MaxStagedQueryBytes         = 64 * 1024        // 64 KiB per staged query JSON
+	MaxStagedTotalBytes         = 16 * 1024 * 1024 // 16 MiB soft cap across private/watch_stage/
+	DefaultStagedThreadTTL      = 72 * time.Hour   // 3 days (covers weekends + circuit holds)
+	StagedThreadReuseWindow     = 30 * time.Minute // skip refetch across retries/piggyback if fresher
+	DesktopDeferredMaxAge       = 7 * 24 * time.Hour
+	TaintedLiveFallbackTimeout  = 5 * time.Second
+	DefaultStagedQueryTTL       = 20 * time.Minute
+	DefaultFreebusyLookahead    = 7 * 24 * time.Hour
+	MaxPollPrestageThreads      = 25
+	BatchPrestageTimeout        = 30 * time.Second
+	PerConnectorPrestageTimeout = 10 * time.Second
+	DesktopDeferDelay           = 2 * time.Minute
+	OutageDeferDelay            = 2 * time.Minute
 
 	corruptQueryRetention = 2 * time.Hour
 	staleTempFileMaxAge   = 1 * time.Hour
+	readBudgetRetention   = 24 * time.Hour
 	minTruncateBodyBytes  = 128
 	stageTruncateMarker   = "\n[truncated by watch_stage: exceeded 256 KiB budget]"
 	maxStageErrorSummary  = 180
@@ -982,6 +984,7 @@ func PruneStagedPayloads(vaultDir string, now time.Time) int {
 	sweepDir("threads", DefaultStagedThreadTTL, DefaultStagedThreadTTL)
 	sweepDir("queries", DefaultStagedQueryTTL, corruptQueryRetention)
 	sweepDir("bundles", DefaultStagedThreadTTL, DefaultStagedThreadTTL)
+	sweepDir("read_budgets", readBudgetRetention, readBudgetRetention)
 
 	// Sweep stale `.tmp-*` directly inside WatchStageRoot (e.g., interrupted .gitignore write).
 	rootDir := WatchStageRoot(vaultDir)
@@ -1445,6 +1448,11 @@ func PrestageBatch(ctx context.Context, vaultDir string, batch events.LeasedBatc
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, BatchPrestageTimeout)
+		defer cancel()
+	}
 	callWall := time.Now().UTC()
 	if now.IsZero() {
 		now = callWall
@@ -1497,8 +1505,9 @@ func PrestageBatch(ctx context.Context, vaultDir string, batch events.LeasedBatc
 		rep.ErrorSummary = msg
 		rep.MissingErrorCodes = make(map[string]string, len(reqs))
 		for _, r := range reqs {
-			rep.MissingThreads = append(rep.MissingThreads, r.ref.ThreadKey)
-			rep.MissingErrorCodes[r.ref.ThreadKey] = code
+			refKey := events.FormatThreadRef(r.ref.Connector, r.ref.Account, r.ref.ThreadKey)
+			rep.MissingThreads = append(rep.MissingThreads, refKey)
+			rep.MissingErrorCodes[refKey] = code
 		}
 		return rep
 	}
@@ -1587,7 +1596,9 @@ func PrestageBatch(ctx context.Context, vaultDir string, batch events.LeasedBatc
 				return fetchResult{ref: reqCopy.ref, errCode: code, errMsg: msg}
 			}
 			fetchStarted := captureFetchStartedAt(callWall, now)
-			qt, qErr := connector.ReadQuarantined(jobCtx, vaultDir, rcCopy.FQID, reqCopy.ref.Account, reqCopy.ref.ThreadKey, allowDesktop)
+			connCtx, connCancel := context.WithTimeout(jobCtx, PerConnectorPrestageTimeout)
+			qt, qErr := connector.ReadQuarantined(connCtx, vaultDir, rcCopy.FQID, reqCopy.ref.Account, reqCopy.ref.ThreadKey, allowDesktop)
+			connCancel()
 			if qErr != nil {
 				if exFreshCopy {
 					return fetchResult{ref: reqCopy.ref, staged: true, reused: true}
@@ -1630,11 +1641,12 @@ func PrestageBatch(ctx context.Context, vaultDir string, batch events.LeasedBatc
 			}
 			continue
 		}
-		rep.MissingThreads = append(rep.MissingThreads, res.ref.ThreadKey)
+		refKey := events.FormatThreadRef(res.ref.Connector, res.ref.Account, res.ref.ThreadKey)
+		rep.MissingThreads = append(rep.MissingThreads, refKey)
 		if rep.MissingErrorCodes == nil {
 			rep.MissingErrorCodes = make(map[string]string)
 		}
-		rep.MissingErrorCodes[res.ref.ThreadKey] = res.errCode
+		rep.MissingErrorCodes[refKey] = res.errCode
 		if res.errCode == "desktop_deferred" {
 			desktopMissing++
 		}
@@ -1671,6 +1683,8 @@ func PrestageBatch(ctx context.Context, vaultDir string, batch events.LeasedBatc
 		if RefreshStagedQueries(ctx, vaultDir, false, allowDesktop, now, "daemon_dispatch") > 0 {
 			rep.QueryStaged = true
 		}
+		// Tier-0 0-token auto-settlement against newly staged threads (strictly outside RankWatcher/RankEvents).
+		_ = AutoSettleCorroboratedCards(ctx, vaultDir, nil, allowDesktop, now)
 	}
 	return rep
 }
@@ -1742,7 +1756,9 @@ func prestageDesktopAccountThreads(vaultDir string, rc connector.ResolvedConnect
 		tk := c.threadKey
 		jobs[i] = func(jobCtx context.Context) bool {
 			fetchStarted := captureFetchStartedAt(callWall, now)
-			qt, err := connector.ReadQuarantined(jobCtx, vaultDir, rc.FQID, acct, tk, true)
+			connCtx, connCancel := context.WithTimeout(jobCtx, PerConnectorPrestageTimeout)
+			qt, err := connector.ReadQuarantined(connCtx, vaultDir, rc.FQID, acct, tk, true)
+			connCancel()
 			if err != nil {
 				return false
 			}

@@ -24,7 +24,7 @@ import (
 
 var (
 	protectedPrivateSubs = []string{
-		"gmail", "gchat", "voice", "credentials", "connectors", "channels", "delegates", "runtime", "taint", "watch_stage", "exec-cache",
+		"gmail", "gchat", "voice", "credentials", "connectors", "channels", "delegates", "runtime", "taint", "watch_stage", "research_rpc", "exec-cache",
 		"trust.json", "approval_asks", "approval_caps", "approval_bridge_caps", "pii-denylist.txt", "daemon_token", "profile.md",
 	}
 	protectedCoreVaultRelTargets = []string{
@@ -144,6 +144,10 @@ type preToolSessionCtx struct {
 
 	hasAuthz    bool
 	authzPolVal authz.SessionPolicy
+
+	checkedLayerAGit bool
+	layerAGitWrapped string
+	layerAGitErr     error
 }
 
 func (c *preToolSessionCtx) canonVault() string {
@@ -422,6 +426,7 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 	}
 
 	// Only renew active event leases after passing fail-closed and No-Prompt gates.
+	// TryRenewLeaseByConversation honors per-event Metadata["lease_ttl"] (e.g. "5m"), using DefaultLeaseTTL only as fallback.
 	defer func() {
 		_, _ = events.TryRenewLeaseByConversation(vaultDir, convID, time.Now(), events.DefaultLeaseTTL)
 	}()
@@ -435,19 +440,33 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 	// Universal Credential Vault Read/Write Guard: protect raw OAuth tokens, connectors, taint, trust, approvals/payloads, approval_asks/caps, daemon_token, pii-denylist.txt, and roots.json across ALL sessions (tainted or untainted)
 	switch payload.ToolCall.Name {
 	case "read_file", "write_file", "edit_file", "grep_search", "find_by_name":
-		credPaths := protectedCredentialTargets(ctx.canonVault(), ctx.extraCredTargets(), false)
-		privateRoot := filepath.Join(ctx.canonVault(), "private")
+		canonVault := ctx.canonVault()
+		credPaths := protectedCredentialTargets(canonVault, ctx.extraCredTargets(), false)
+		privateRoot := filepath.Join(canonVault, "private")
 		isDirScan := payload.ToolCall.Name == "grep_search" || payload.ToolCall.Name == "find_by_name"
-		_, isTaintedRead := ctx.tainted()
-		blockDreamDir := ctx.isUnattendedOrDescendant() || isTaintedRead
-		dreamDir := filepath.Join(ctx.canonVault(), "memory", "dream")
-		for _, key := range []string{"Path", "SearchPath", "SearchDirectory"} {
-			if rawArg, ok := payload.ToolCall.Args[key].(string); ok && strings.TrimSpace(rawArg) != "" {
-				cp := canonicalizeHookPath(vaultDir, rawArg)
-				if matchesAnyPathPrefix(cp, credPaths) || (isDirScan && cp == privateRoot) {
+		authzPol := ctx.authzPolicy()
+		isTaintedRead := authzPol.Tainted
+		isStrictRestricted := isTaintedRead || ctx.isUnattendedOrDescendant()
+		blockedPaths := credPaths
+		if authzPol.Profile == authz.ProfileBackgroundReadOnly && canonVault != "" {
+			blockedPaths = append(append([]string(nil), credPaths...), privateRoot)
+		}
+		dreamDir := filepath.Join(canonVault, "memory", "dream")
+		for _, rawArg := range extractHookPathArgs(payload.ToolCall.Args) {
+			for _, cp := range canonicalizeHookPathCandidates(vaultDir, payload.WorkspacePaths, rawArg) {
+				if matchesAnyPathPrefix(cp, blockedPaths) {
 					return writePreToolDeny(w, "Blocked by agy-hq Credential Vault policy: direct LLM access to protected Vault secrets/trust/taint/approvals or roots.json is strictly prohibited across all sessions.")
 				}
-				if blockDreamDir && pathHasPrefix(cp, dreamDir) {
+				if isDirScan {
+					if isStrictRestricted {
+						if anyTargetUnderPath(blockedPaths, cp) {
+							return writePreToolDeny(w, "Blocked by agy-hq Credential Vault policy: directory scans covering protected Vault secrets/trust/taint/approvals or roots.json are strictly prohibited.")
+						}
+					} else if (canonVault != "" && pathHasPrefix(cp, canonVault) && anyTargetUnderPath(credPaths, cp)) || cp == privateRoot {
+						return writePreToolDeny(w, "Blocked by agy-hq Credential Vault policy: direct LLM access to protected Vault secrets/trust/taint/approvals or roots.json is strictly prohibited across all sessions.")
+					}
+				}
+				if isStrictRestricted && (pathHasPrefix(cp, dreamDir) || (isDirScan && pathHasPrefix(dreamDir, cp))) {
 					return writePreToolDeny(w, "Blocked by agy-hq Dream Packet Isolation policy: unattended [Auto] and quarantined sessions must access staged digests strictly through `hq memory verify-transcript <id>`, never raw file reads under memory/dream/.")
 				}
 			}
@@ -472,8 +491,11 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 		}
 	}
 
-	// Enforce Unified Session Authorization Lattice on all tainted profiles (RFC-0026 §3.4 & RFC-0017b §3)
+	// Enforce Unified Session Authorization Lattice on all tainted profiles (RFC-0026 §3.4, RFC-0017b §3, RFC-0041 §2)
 	if authzPol := ctx.authzPolicy(); authzPol.Tainted {
+		if authzPol.Profile == authz.ProfileBackgroundReadOnly {
+			return handleBackgroundReadOnlyPreTool(w, vaultDir, payload, ctx, authzPol)
+		}
 		switch payload.ToolCall.Name {
 		case "update_focus":
 			return writePreToolAllow(w)
@@ -756,6 +778,12 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 	}
 	strictParsedArgv, strictErr := strictArgv(cmdLine)
 	isStrictHQ := strictErr == nil && len(strictParsedArgv) >= 2 && authz.IsHQBinaryToken(strictParsedArgv[0]) && !strings.EqualFold(strictParsedArgv[1], "exec-sandboxed")
+	isValidLayerAGit := false
+	if !isStrictHQ && ctx.authzPolicy().Profile == authz.ProfileBackgroundReadOnly && strictErr == nil && len(strictParsedArgv) >= 4 && filepath.Base(strictParsedArgv[0]) == "git" {
+		ctx.layerAGitWrapped, ctx.layerAGitErr = prepareLayerAGitCommand(vaultDir, ctx.canonVault(), strictParsedArgv)
+		ctx.checkedLayerAGit = true
+		isValidLayerAGit = ctx.layerAGitErr == nil
+	}
 	if isStrictHQ {
 		hqVerb := strings.ToLower(strings.TrimSpace(strictParsedArgv[1]))
 		if hqVerb == "claim-desk" && (ctx.isSubagent() || isUnattended || isTaintedForTamper) {
@@ -792,7 +820,7 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 		if (isUnattended || isTaintedForTamper) && reConvIDEnvMutation.MatchString(cmdLine) {
 			return true, writePreToolDeny(w, "Blocked by agy-hq Session Identity policy: autonomous [Auto] and quarantined sessions cannot unset or override ANTIGRAVITY_CONVERSATION_ID, ANTIGRAVITY_SOURCE_METADATA, or ANTIGRAVITY_TRAJECTORY_ID.")
 		}
-		if (isUnattended || isTaintedForTamper) && reAutoLedgerShell.MatchString(cmdLine) {
+		if !isValidLayerAGit && (isUnattended || isTaintedForTamper) && reAutoLedgerShell.MatchString(cmdLine) {
 			return true, writePreToolDeny(w, "Blocked by agy-hq Vault Store Integrity policy: autonomous [Auto] and quarantined sessions cannot access kernel ledgers, dream packets, journals, or facts directly via shell (use `hq` CLI verbs).")
 		}
 	}

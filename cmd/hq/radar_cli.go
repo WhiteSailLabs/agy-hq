@@ -12,6 +12,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/proactive"
 	"github.com/zjshen14/agy-hq/internal/radar"
@@ -20,38 +21,35 @@ import (
 
 func init() {
 	kernel.RegisteredPresenceSuppressed = radar.ShouldSuppressRoutineSchedule
+	kernel.RegisteredPresenceLastIdleExitAt = radar.LastIdleExitAt
+	kernel.RegisteredNeedsMeIndexProvider = func(vaultDir string, now time.Time) ([]kernel.OpenCardIndexEntry, error) {
+		entries, err := needsme.BuildOpenCardIndex(vaultDir, now)
+		if err != nil || len(entries) == 0 {
+			return nil, err
+		}
+		out := make([]kernel.OpenCardIndexEntry, len(entries))
+		for i, e := range entries {
+			out[i] = kernel.OpenCardIndexEntry{
+				ID:          e.ID,
+				Lane:        e.Lane,
+				Connector:   e.Connector,
+				Account:     e.Account,
+				ThreadKey:   e.ThreadKey,
+				Title:       e.Title,
+				Status:      e.Status,
+				Revision:    e.Revision,
+				UpdatedDate: e.UpdatedDate,
+			}
+		}
+		return out, nil
+	}
 	outbox.RegisteredEditorialGate = evaluateStageCEditorialGate
 }
 
-func evaluateStageCEditorialGate(ctx context.Context, vaultDir string, item outbox.OutboxItem, now time.Time) outbox.EditorialGateDecision {
+func evaluateStageCEditorialGate(_ context.Context, vaultDir string, item outbox.OutboxItem, now time.Time) outbox.EditorialGateDecision {
 	cfg := proactive.LoadConfig(vaultDir)
 	learned := proactive.LoadLearnedRules(vaultDir)
-	det := proactive.EvaluateDeterministicGate(item, learned, cfg, now)
-	if !cfg.EditorialGateEnabled {
-		return det
-	}
-	// Deterministic critical/corroborated-deadline/goal passes stay 0-token; call LS gate only for borderline items.
-	if det.Reason == "critical_untainted" || det.Reason == "corroborated_deadline_lt_24h" {
-		return det
-	}
-	tom := radar.LoadTopOfMind(vaultDir)
-	var labels []string
-	for i, ft := range tom.Topics {
-		if i >= 5 {
-			break
-		}
-		labels = append(labels, ft.Label)
-	}
-	explicit := proactive.LoadExplicitRules(vaultDir)
-	prompt := proactive.BuildEditorialGatePrompt(item, labels, explicit, learned)
-	reply, err := kernel.RunHiddenGatePrompt(ctx, vaultDir, prompt, cfg.MaxDailyGateCalls, now)
-	if err != nil {
-		return det
-	}
-	if parsed, ok := proactive.ParseEditorialGateJSON(reply); ok {
-		return parsed
-	}
-	return det
+	return proactive.EvaluateDeterministicGate(item, learned, cfg, now)
 }
 
 func runRadarCLI(vaultDir string, args []string) {

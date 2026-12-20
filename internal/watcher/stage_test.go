@@ -442,7 +442,7 @@ echo '{"protocol_version":"v1","ok":false,"error":{"code":"auth_expired","messag
 	if rep.Status != watcher.PrestageStatusPartial || rep.StagedThreads != 1 || rep.ReusedThreads != 1 {
 		t.Fatalf("expected partial (1 reused, 1 missing), got %+v", rep)
 	}
-	if len(rep.MissingThreads) != 1 || rep.MissingThreads[0] != "th-stale" || rep.MissingErrorCodes["th-stale"] != "auth_expired" || rep.PermanentOnly {
+	if len(rep.MissingThreads) != 1 || rep.MissingThreads[0] != "mailtest:acct1:th-stale" || rep.MissingErrorCodes["mailtest:acct1:th-stale"] != "auth_expired" || rep.PermanentOnly {
 		t.Fatalf("unexpected missing details: %+v", rep)
 	}
 	if _, err := os.Stat(watcher.StagedThreadPath(vaultDir, "mailtest", "acct1", "th-stale")); !os.IsNotExist(err) {

@@ -438,6 +438,15 @@
   .nm-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 11px; margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--hq-border); }
   .nm-stale-pill { margin-left: auto; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--accent-glow); border: 1px solid rgba(56, 189, 248, 0.45); color: var(--hq-info-fg); cursor: pointer; }
   .nm-highlight { outline: 2px solid var(--hq-accent); outline-offset: 2px; }
+  .nm-recommendation { display: flex; align-items: baseline; gap: 6px; padding: 5px 8px; margin: 4px 0; border-radius: 6px; background: var(--accent-glow); border-left: 3px solid var(--hq-accent); font-size: 12.5px; color: var(--hq-text); }
+  .nm-rec-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--hq-info-fg); flex-shrink: 0; }
+  .ph-global-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; margin-bottom: 12px; border-radius: 8px; background: var(--warn-glow); border: 1px solid rgba(245, 158, 11, 0.45); color: var(--hq-text); font-size: 12px; }
+  .ph-banner { padding: 10px 12px; margin-bottom: 12px; border-radius: 8px; background: var(--warn-glow); border: 1px solid rgba(245, 158, 11, 0.45); border-left: 3px solid var(--hq-warn-fg); color: var(--hq-text); font-size: 12px; }
+  .ph-banner-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .ph-banner-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 500; }
+  .ph-banner-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .ph-breach-list { margin: 8px 0 0 16px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .ph-breach-row { line-height: 1.4; }
   @media (pointer: coarse) { .btn-sm, .nm-brief-toggle, .nm-menu-item { min-height: 36px; } }
 </style>
 <script>
@@ -581,6 +590,22 @@
     <div class="kpi-val" id="gkpi-cost">{{fmtUSD .Observability.TodayEstCostUSD}}</div>
     <div class="kpi-sub" id="gkpi-cost-sub">Saved {{fmtUSD .Observability.TodayCacheSavedUSD}} via prefix cache</div>
   </div>
+</div>
+
+{{- $phv := pipelineHealthView .PipelineHealth -}}
+<div id="pipeline-health-global-strip"{{if not $phv.ShowBanner}} hidden{{end}}>
+  {{- if $phv.ShowBanner}}
+  <div class="ph-global-strip" role="alert" data-breach-count="{{.PipelineHealth.BreachCount}}">
+    <div class="ph-banner-title">
+      <span class="badge badge-warn">⚠ Pipeline Health · {{.PipelineHealth.BreachCount}} breach{{if ne .PipelineHealth.BreachCount 1}}es{{end}}</span>
+      <span>{{.PipelineHealth.SummaryLine}}</span>
+    </div>
+    <div class="ph-banner-actions">
+      <button type="button" class="btn btn-secondary btn-sm" data-hq-action="watch-poll" data-connector="">Poll now</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-hq-action="open-tab" data-tab-target="ops">View Ops</button>
+    </div>
+  </div>
+  {{- end}}
 </div>
 
 <nav class="tab-nav" role="tablist" aria-label="Console Sections" data-default-tab="{{$defTab}}">
@@ -1050,6 +1075,78 @@
 
 <!-- ==================== TAB 5: OPS ==================== -->
 <section class="tab-panel" id="panel-ops">
+  <div id="ops-pipeline-health-section">
+    <h2>
+      <span>Pipeline Health &amp; Funnel Conversion (OBS-0..OBS-4)</span>
+      <button type="button" class="btn btn-secondary btn-sm" data-hq-action="watch-poll" data-connector="">Poll now</button>
+    </h2>
+    <div class="card" id="ops-pipeline-health-summary">
+      <div class="meta-row">
+        <div>
+          <strong>Status:</strong>
+          <span class="badge {{if .PipelineHealth.HasBreaches}}badge-warn{{else}}badge-pass{{end}}" id="ops-ph-status-badge">{{if .PipelineHealth.HasBreaches}}{{.PipelineHealth.BreachCount}} BREACH(ES){{else}}HEALTHY{{end}}</span>
+          <span class="muted" style="margin-left:6px" id="ops-ph-summary-line">{{.PipelineHealth.SummaryLine}}</span>
+        </div>
+        <div class="mem-badges">
+          <span class="badge {{if eq .PipelineHealth.DaemonState "RUNNING"}}badge-pass{{else}}badge-warn{{end}}">Daemon: {{.PipelineHealth.DaemonState}}</span>
+          <span class="badge {{if eq .PipelineHealth.DreamState "STALLED"}}badge-warn{{else if eq .PipelineHealth.DreamState "HEALTHY"}}badge-pass{{else}}badge-info{{end}}">Dream: {{.PipelineHealth.DreamState}}</span>
+        </div>
+      </div>
+      {{- if .PipelineHealth.Breaches}}
+      <ul class="ph-breach-list" id="ops-ph-breaches">
+        {{- range .PipelineHealth.Breaches}}
+        <li class="ph-breach-row">
+          <span class="badge {{if eq .Severity "error"}}badge-danger{{else}}badge-warn{{end}}">{{.ID}} · {{.Code}}</span>
+          <strong>{{.Title}}</strong>{{- if .Target}} <code>{{.Target}}</code>{{end}}{{- if .Detail}} — <span class="muted">{{.Detail}}</span>{{end}}
+        </li>
+        {{- end}}
+      </ul>
+      {{- end}}
+    </div>
+
+    <h2>
+      <span>Connector Liveness (OBS-1)</span>
+      <span class="muted h2-sub">Coverage, Freshness &amp; Silent-Zero Probe</span>
+    </h2>
+    <div id="ops-connectors-body">
+      {{- if .PipelineHealth.Connectors}}
+      <div class="tok-table-wrap"><table class="tok-table"><thead><tr><th>Connector / Account</th><th>Status</th><th>Last Successful Poll</th><th>Detail</th><th></th></tr></thead><tbody>
+        {{- range .PipelineHealth.Connectors}}
+        <tr>
+          <td><code>{{.Connector}}:{{.Account}}</code>{{if .RequiresDesktop}} <span class="badge badge-info">desktop</span>{{end}}</td>
+          <td><span class="badge {{if eq .Status "HEALTHY"}}badge-pass{{else if .Healthy}}badge-info{{else}}badge-danger{{end}}">{{.Status}}</span></td>
+          <td>{{if .LastSuccessfulPollAt}}<code>{{.LastSuccessfulPollAt}}</code>{{else}}<span class="muted">never</span>{{end}}{{if .StaleAge}} <span class="muted">({{.StaleAge}})</span>{{end}}{{if gt .MissedEligibleSlots 0}} <span class="muted">· {{.MissedEligibleSlots}} missed</span>{{end}}</td>
+          <td class="muted">{{if .LastError}}{{.LastError}}{{else}}{{.Detail}}{{end}}</td>
+          <td><button type="button" class="btn btn-secondary btn-sm" data-hq-action="watch-poll" data-connector="{{.Connector}}">Poll</button></td>
+        </tr>
+        {{- end}}
+      </tbody></table></div>
+      {{- else}}
+      <div class="card muted">No pollable connectors configured.</div>
+      {{- end}}
+    </div>
+
+    <h2>
+      <span>Proactive Funnel Conversion (24h · OBS-2)</span>
+      <span class="muted h2-sub">Pending: <span id="ops-funnel-pending">{{.PipelineHealth.Funnel.WatcherPending}}</span> · Dropped 24h: <span id="ops-funnel-dropped">{{.PipelineHealth.Funnel.WatcherDropped24h}}</span></span>
+    </h2>
+    <div id="ops-funnel-body">
+      {{- if .PipelineHealth.Funnel.TelemetryDisabled}}
+      <div class="card muted" id="ops-funnel-nodata">NO_DATA (telemetry disabled) — Pending watcher events: <strong>{{.PipelineHealth.Funnel.WatcherPending}}</strong> · Dropped 24h: <strong>{{.PipelineHealth.Funnel.WatcherDropped24h}}</strong></div>
+      {{- else}}
+      <div class="tok-table-wrap"><table class="tok-table"><thead><tr><th>Metric</th><th>Stage</th><th class="num">24h Count</th></tr></thead><tbody>
+        {{- range $phv.FunnelRows}}
+        <tr>
+          <td><code>{{.Key}}</code></td>
+          <td>{{.Label}}</td>
+          <td class="num">{{.Count}}</td>
+        </tr>
+        {{- end}}
+      </tbody></table></div>
+      {{- end}}
+    </div>
+  </div>
+
   <h2>Proactive Gatekeeper &amp; Daily Auto-Spawn Quota</h2>
   <div class="card" id="quota-card">
     <div class="meta-row">
@@ -1521,6 +1618,7 @@ function escapeHTML(s) {
 const BARE_URL_RE = /(?:https?|sidecar|conversation|file):\/\/[^\s<>"'`]+/iy;
 let compiledLinkRules = [];
 let compiledLinkRulesKey = '';
+let configuredLinkHosts = new Set();
 
 function setLinkRules(rules) {
   const list = Array.isArray(rules) ? rules : [];
@@ -1529,6 +1627,7 @@ function setLinkRules(rules) {
   if (key === compiledLinkRulesKey) return;
   compiledLinkRulesKey = key;
   const next = [];
+  const hosts = new Set();
   for (let i = 0; i < list.length && next.length < 64; i++) {
     const r = list[i];
     if (!r || typeof r.pattern !== 'string' || typeof r.url !== 'string' || !r.pattern || !r.url) continue;
@@ -1538,9 +1637,53 @@ function setLinkRules(rules) {
       const emptyCheck = re.exec('');
       if (emptyCheck && emptyCheck[0].length === 0) continue;
       next.push({ re: re, url: r.url, title: typeof r.title === 'string' ? r.title : '', pill: Boolean(r.pill) });
+      try {
+        const sample = r.url.replace(/\$([1-4])/g, 'x');
+        const su = new URL(sample);
+        if (su.hostname) hosts.add(su.hostname.toLowerCase());
+      } catch (e) {}
     } catch (e) {}
   }
   compiledLinkRules = next;
+  configuredLinkHosts = hosts;
+}
+
+function needsExternalLinkConfirm(rawUrl) {
+  try {
+    const s = String(rawUrl || '').trim();
+    const u = new URL(s);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const host = (u.hostname || '').toLowerCase();
+    const hasQuery = Boolean(u.search && u.search.length > 1) || s.includes('?');
+    if (!hasQuery) return false;
+    return !configuredLinkHosts.has(host);
+  } catch (e) {
+    return true;
+  }
+}
+
+function openExternalURLDirect(href) {
+  const ui = (window.sidecar && window.sidecar.ui) ? window.sidecar.ui : null;
+  if (ui && typeof ui.openExternal === 'function') {
+    ui.openExternal(href);
+  } else {
+    window.open(href, '_blank', 'noopener,noreferrer');
+  }
+}
+
+function openExternalLinkWithConfirm(anchorEl, rawUrl, tainted) {
+  const san = sanitizeLinkURL(rawUrl, Boolean(tainted));
+  if (!san || san.kind !== 'external') return;
+  if (needsExternalLinkConfirm(san.href)) {
+    hqInlineConfirm(
+      anchorEl,
+      'Open external link to unconfigured host ' + san.host + ' with query parameters? (' + san.href + ')',
+      'Open external link',
+      () => openExternalURLDirect(san.href)
+    );
+    return;
+  }
+  openExternalURLDirect(san.href);
 }
 
 function sanitizeLinkURL(rawUrl, tainted) {
@@ -1660,25 +1803,23 @@ function formatLinkTag(rawLabel, rawUrl, opts, depth) {
   const sanitized = sanitizeLinkURL(rawUrl, tainted);
   if (!sanitized) return labelHtml;
   let spoofSuffix = '';
+  let extraAttrs = '';
   if (tainted && sanitized.kind === 'external' && sanitized.host) {
-    const stripped = String(rawLabel || '').trim().replace(/^[`*~]+|[`*~]+$/g, '').trim();
-    if (/^https?:\/\//i.test(stripped)) {
-      let labelHost = '';
-      try { labelHost = new URL(stripped).hostname.toLowerCase(); } catch (e) {}
-      if (!labelHost || labelHost !== sanitized.host) {
-        spoofSuffix = ' <span class="muted">(' + escapeHTML(sanitized.host) + ')</span>';
-      }
+    spoofSuffix = ' <span class="muted">(' + escapeHTML(sanitized.host) + ')</span>';
+    extraAttrs += ' data-hq-tainted="1" data-hq-host="' + escapeHTML(sanitized.host) + '"';
+    if (needsExternalLinkConfirm(sanitized.href)) {
+      extraAttrs += ' data-hq-confirm-external="1"';
     }
   }
   const isPill = Boolean((opts && opts.pill) || sanitized.kind === 'sidecar');
   const cls = isPill ? 'hq-link-pill' : (sanitized.kind === 'external' ? 'hq-link-ext' : 'hq-link-local');
   const titleOverride = opts && opts.titleOverride ? String(opts.titleOverride) : '';
-  const title = tainted
+  const title = (tainted && sanitized.kind === 'external')
     ? ('External link: ' + sanitized.href)
     : (titleOverride ? (titleOverride + ' — ' + sanitized.href) : sanitized.href);
   const extAttrs = sanitized.kind === 'external' ? ' target="_blank" rel="noopener noreferrer"' : '';
   return '<a href="' + escapeHTML(sanitized.href) + '" data-hq-link="' + sanitized.kind + '" class="' + cls +
-    '" title="' + escapeHTML(title) + '"' + extAttrs + '>' + labelHtml + '</a>' + spoofSuffix;
+    '" title="' + escapeHTML(title) + '"' + extraAttrs + extAttrs + '>' + labelHtml + '</a>' + spoofSuffix;
 }
 
 function renderRichInline(text, opts, depth) {
@@ -1710,8 +1851,15 @@ function renderRichInline(text, opts, depth) {
                 const cls = isPill ? 'hq-link-pill' : (san.kind === 'external' ? 'hq-link-ext' : 'hq-link-local');
                 const title = tainted ? ('External link: ' + san.href) : (rule.title ? (rule.title + ' — ' + san.href) : san.href);
                 const extAttrs = san.kind === 'external' ? ' target="_blank" rel="noopener noreferrer"' : '';
+                let codeExtraAttrs = '';
+                let codeSuffix = '';
+                if (tainted && san.kind === 'external' && san.host) {
+                  codeSuffix = ' <span class="muted">(' + escapeHTML(san.host) + ')</span>';
+                  codeExtraAttrs += ' data-hq-tainted="1" data-hq-host="' + escapeHTML(san.host) + '"';
+                  if (needsExternalLinkConfirm(san.href)) codeExtraAttrs += ' data-hq-confirm-external="1"';
+                }
                 linkedCode = '<a href="' + escapeHTML(san.href) + '" data-hq-link="' + san.kind + '" class="' + cls +
-                  '" title="' + escapeHTML(title) + '"' + extAttrs + '><code>' + escapeHTML(inner) + '</code></a>';
+                  '" title="' + escapeHTML(title) + '"' + codeExtraAttrs + extAttrs + '><code>' + escapeHTML(inner) + '</code></a>' + codeSuffix;
               }
               break;
             }
@@ -2424,6 +2572,7 @@ async function togglePreparedBrief(btn, id, rev) {
   }
   const panel = document.createElement('div');
   panel.className = 'brief-panel hq-md';
+  panel.setAttribute('data-hq-tainted', entry.tainted !== false ? '1' : '0');
   panel.innerHTML = renderRichHTML(entry.markdown || '', { block: true, tainted: entry.tainted !== false });
   if (Array.isArray(entry.evidence) && entry.evidence.length > 0) {
     const evRow = document.createElement('div');
@@ -2436,7 +2585,12 @@ async function togglePreparedBrief(btn, id, rev) {
       b.className = 'evidence-link';
       b.setAttribute('data-hq-action', 'open-external');
       b.setAttribute('data-url', san.href);
-      b.textContent = '↗ ' + ((ev && ev.label) || san.host);
+      b.setAttribute('title', 'External link: ' + san.href);
+      if (san.host) b.setAttribute('data-hq-host', san.host);
+      if (entry.tainted !== false) b.setAttribute('data-hq-tainted', '1');
+      if (needsExternalLinkConfirm(san.href)) b.setAttribute('data-hq-confirm-external', '1');
+      const labelText = (ev && ev.label) || san.host;
+      b.innerHTML = '↗ ' + escapeHTML(labelText) + (san.host ? (' <span class="muted">(' + escapeHTML(san.host) + ')</span>') : '');
       evRow.appendChild(b);
     });
     if (evRow.childNodes.length > 0) panel.appendChild(evRow);
@@ -2701,6 +2855,17 @@ function patchNeedsMe(state) {
   const curBar = curWrap.querySelector('#nm-summary-bar');
   const nextBar = nextWrap.querySelector('#nm-summary-bar');
   if (curBar && nextBar) curBar.replaceWith(nextBar.cloneNode(true));
+  const curPH = curWrap.querySelector('#nm-pipeline-health-banner');
+  const nextPH = nextWrap.querySelector('#nm-pipeline-health-banner');
+  if (curPH && nextPH) {
+    curPH.replaceWith(nextPH.cloneNode(true));
+  } else if (!curPH && nextPH) {
+    const barAfter = curWrap.querySelector('#nm-summary-bar');
+    if (barAfter && barAfter.nextSibling) curWrap.insertBefore(nextPH.cloneNode(true), barAfter.nextSibling);
+    else curWrap.prepend(nextPH.cloneNode(true));
+  } else if (curPH && !nextPH) {
+    curPH.remove();
+  }
   setText('sign-count', String((state.needsMe && state.needsMe.counts && state.needsMe.counts.s) || 0));
   setText('decide-count', String((state.needsMe && state.needsMe.counts && state.needsMe.counts.a) || 0));
   if (!patchCardContainer(curWrap, nextWrap, '#nm-sign-list')) {
@@ -2752,6 +2917,166 @@ function patchNeedsMe(state) {
     }
   });
   lastNeedsMeHash = nextHash;
+}
+
+const FUNNEL_METRIC_SPECS = [
+  { key: 'proactive.funnel.polled', label: 'Polled' },
+  { key: 'proactive.funnel.precheck_filtered', label: 'Precheck Filtered' },
+  { key: 'proactive.funnel.enqueued', label: 'Enqueued' },
+  { key: 'proactive.funnel.triaged', label: 'Triaged' },
+  { key: 'proactive.funnel.surfaced_decide', label: 'Surfaced (DECIDE)' },
+  { key: 'proactive.funnel.rolled_up_later', label: 'Rolled Up (LATER)' },
+  { key: 'proactive.funnel.dropped_gate', label: 'Dropped (Gate)' },
+  { key: 'proactive.funnel.dropped_learned_rule', label: 'Dropped (Learned Rule)' },
+  { key: 'proactive.funnel.settled_handled', label: 'Settled (Handled)' },
+  { key: 'proactive.funnel.acked_noise', label: 'Acked (Noise)' },
+  { key: 'proactive.funnel.budget_capped', label: 'Budget Capped' },
+  { key: 'proactive.funnel.batch_deferred', label: 'Batch Deferred' },
+  { key: 'proactive.funnel.batch_requeued', label: 'Batch Requeued' },
+  { key: 'proactive.funnel.poisoned', label: 'Poisoned' },
+  { key: 'proactive.funnel.worker_ok', label: 'Worker OK' },
+  { key: 'proactive.funnel.worker_error', label: 'Worker Error' }
+];
+
+function renderPipelineHealth(ph) {
+  if (!ph || typeof ph !== 'object') return;
+  const breaches = Array.isArray(ph.breaches) ? ph.breaches : [];
+  const hasBreaches = Boolean(!ph.healthy || (ph.breachCount || 0) > 0 || breaches.length > 0);
+  const bCount = ph.breachCount || breaches.length;
+
+  // Global OBS-4 strip strictly above .tab-nav (auto-clears when healthy; never increments Counts.N).
+  const globalStrip = document.getElementById('pipeline-health-global-strip');
+  if (globalStrip) {
+    if (hasBreaches) {
+      globalStrip.hidden = false;
+      globalStrip.innerHTML = '<div class="ph-global-strip" role="alert" data-breach-count="' + escapeHTML(bCount) + '">' +
+        '<div class="ph-banner-title">' +
+        '<span class="badge badge-warn">⚠ Pipeline Health · ' + escapeHTML(bCount) + ' breach' + (bCount === 1 ? '' : 'es') + '</span>' +
+        '<span>' + escapeHTML(ph.summaryLine || 'Pipeline attention required') + '</span>' +
+        '</div>' +
+        '<div class="ph-banner-actions">' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="watch-poll" data-connector="">Poll now</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-hq-action="open-tab" data-tab-target="ops">View Ops</button>' +
+        '</div></div>';
+    } else {
+      globalStrip.hidden = true;
+      globalStrip.innerHTML = '';
+    }
+  }
+
+  // Ops summary card.
+  const sumCard = document.getElementById('ops-pipeline-health-summary');
+  if (sumCard) {
+    const dState = ph.daemonState || 'STOPPED';
+    const drState = ph.dreamState || 'NEVER_RUN';
+    const dCls = dState === 'RUNNING' ? 'badge-pass' : 'badge-warn';
+    const drCls = drState === 'STALLED' ? 'badge-warn' : (drState === 'HEALTHY' ? 'badge-pass' : 'badge-info');
+    let html = '<div class="meta-row"><div><strong>Status:</strong> ' +
+      '<span class="badge ' + (hasBreaches ? 'badge-warn' : 'badge-pass') + '" id="ops-ph-status-badge">' +
+      (hasBreaches ? (escapeHTML(bCount) + ' BREACH(ES)') : 'HEALTHY') + '</span>' +
+      '<span class="muted" style="margin-left:6px" id="ops-ph-summary-line">' + escapeHTML(ph.summaryLine || '') + '</span></div>' +
+      '<div class="mem-badges">' +
+      '<span class="badge ' + dCls + '">Daemon: ' + escapeHTML(dState) + '</span>' +
+      '<span class="badge ' + drCls + '">Dream: ' + escapeHTML(drState) + '</span>' +
+      '</div></div>';
+    if (breaches.length > 0) {
+      html += '<ul class="ph-breach-list" id="ops-ph-breaches">' + breaches.map(b =>
+        '<li class="ph-breach-row"><span class="badge ' + (b.severity === 'error' ? 'badge-danger' : 'badge-warn') + '">' +
+        escapeHTML((b.id || '') + ' · ' + (b.code || '')) + '</span> <strong>' + escapeHTML(b.title || '') + '</strong>' +
+        (b.target ? (' <code>' + escapeHTML(b.target) + '</code>') : '') +
+        (b.detail ? (' — <span class="muted">' + escapeHTML(b.detail) + '</span>') : '') + '</li>'
+      ).join('') + '</ul>';
+    }
+    sumCard.innerHTML = html;
+  }
+
+  // Ops connector liveness rows.
+  const connBody = document.getElementById('ops-connectors-body');
+  if (connBody) {
+    const conns = Array.isArray(ph.connectors) ? ph.connectors : [];
+    if (conns.length === 0) {
+      connBody.innerHTML = '<div class="card muted">No pollable connectors configured.</div>';
+    } else {
+      connBody.innerHTML = '<div class="tok-table-wrap"><table class="tok-table"><thead><tr><th>Connector / Account</th><th>Status</th><th>Last Successful Poll</th><th>Detail</th><th></th></tr></thead><tbody>' +
+        conns.map(c => {
+          const stCls = c.status === 'HEALTHY' ? 'badge-pass' : (c.healthy ? 'badge-info' : 'badge-danger');
+          const pollCell = (c.lastSuccessfulPollAt ? ('<code>' + escapeHTML(c.lastSuccessfulPollAt) + '</code>') : '<span class="muted">never</span>') +
+            (c.staleAge ? (' <span class="muted">(' + escapeHTML(c.staleAge) + ')</span>') : '') +
+            ((c.missedEligibleSlots || 0) > 0 ? (' <span class="muted">· ' + escapeHTML(c.missedEligibleSlots) + ' missed</span>') : '');
+          return '<tr><td><code>' + escapeHTML((c.connector || '') + ':' + (c.account || '')) + '</code>' +
+            (c.requiresDesktop ? ' <span class="badge badge-info">desktop</span>' : '') + '</td>' +
+            '<td><span class="badge ' + stCls + '">' + escapeHTML(c.status || '') + '</span></td>' +
+            '<td>' + pollCell + '</td>' +
+            '<td class="muted">' + escapeHTML(c.lastError || c.detail || '') + '</td>' +
+            '<td><button type="button" class="btn btn-secondary btn-sm" data-hq-action="watch-poll" data-connector="' + escapeHTML(c.connector || '') + '">Poll</button></td></tr>';
+        }).join('') + '</tbody></table></div>';
+    }
+  }
+
+  // Ops 16-metric funnel conversion table.
+  const funnel = ph.funnel || {};
+  setText('ops-funnel-pending', String(funnel.watcherPending || 0));
+  setText('ops-funnel-dropped', String(funnel.watcherDropped24h || 0));
+  const funnelBody = document.getElementById('ops-funnel-body');
+  if (funnelBody) {
+    if (funnel.telemetryDisabled) {
+      funnelBody.innerHTML = '<div class="card muted" id="ops-funnel-nodata">NO_DATA (telemetry disabled) — Pending watcher events: <strong>' +
+        escapeHTML(funnel.watcherPending || 0) + '</strong> · Dropped 24h: <strong>' + escapeHTML(funnel.watcherDropped24h || 0) + '</strong></div>';
+    } else {
+      const counts = funnel.counts || {};
+      funnelBody.innerHTML = '<div class="tok-table-wrap"><table class="tok-table"><thead><tr><th>Metric</th><th>Stage</th><th class="num">24h Count</th></tr></thead><tbody>' +
+        FUNNEL_METRIC_SPECS.map(m => '<tr><td><code>' + escapeHTML(m.key) + '</code></td><td>' + escapeHTML(m.label) + '</td><td class="num">' + escapeHTML(counts[m.key] || 0) + '</td></tr>').join('') +
+        '</tbody></table></div>';
+    }
+  }
+}
+
+async function triggerWatchPoll(btn, connector) {
+  if (btn) btn.disabled = true;
+  try {
+    const res = await hqFetch('/api/watch/poll', {
+      method: 'POST',
+      headers: postHeaders(),
+      body: JSON.stringify({ connector: connector || '', csrf_token: CSRF_TOKEN })
+    });
+    let data = {};
+    try { data = await res.json(); } catch (e) {}
+    if (res.status === 409) {
+      showFlash((data && data.error) || 'Watch poll already in flight', true);
+    } else if (res.status === 429) {
+      const sec = (data && data.retryAfterSeconds) ? (' — retry in ' + data.retryAfterSeconds + 's') : '';
+      showFlash((data && data.error) || ('Watch poll rate limited' + sec), true);
+    } else {
+      showFlash((data && (data.message || data.error)) || (data && data.ok ? 'Watch poll complete' : 'Watch poll failed'), !data.ok);
+    }
+    if (data && data.pipelineHealth) renderPipelineHealth(data.pipelineHealth);
+    await refreshState();
+  } catch (err) {
+    showFlash('Error: ' + (err && err.message ? err.message : 'Watch poll failed'), true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function triggerPreparedResearch(btn, id, rev) {
+  closeInlinePopover();
+  if (btn) btn.disabled = true;
+  try {
+    const res = await hqFetch('/api/prepared/research', {
+      method: 'POST',
+      headers: postHeaders(),
+      body: JSON.stringify({ id: id, itemRevision: rev || 1, csrf_token: CSRF_TOKEN })
+    });
+    let data = {};
+    try { data = await res.json(); } catch (e) {}
+    const msg = (data && (data.message || data.error)) || (res.ok ? ('Queued deep research for ' + id) : 'Deep research failed');
+    showFlash(msg, !data.ok);
+    await refreshState();
+  } catch (err) {
+    showFlash('Error: ' + (err && err.message ? err.message : 'Deep research failed'), true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function renderOpsNeedsMe(nm) {
@@ -2856,8 +3181,15 @@ document.addEventListener('click', function(ev) {
         return;
       }
     }
-    if (plainClick && (kind === 'external' || href.startsWith('https://') || href.startsWith('http://'))) {
-      if (ui && typeof ui.openExternal === 'function') {
+    if (kind === 'external' || href.startsWith('https://') || href.startsWith('http://')) {
+      const isTaintedLink = link.getAttribute('data-hq-tainted') === '1' ||
+        Boolean(link.closest && link.closest('[data-hq-tainted="1"], .brief-panel[data-hq-tainted="1"]'));
+      if ((isTaintedLink || link.getAttribute('data-hq-confirm-external') === '1') && needsExternalLinkConfirm(href)) {
+        ev.preventDefault();
+        openExternalLinkWithConfirm(link, href, isTaintedLink);
+        return;
+      }
+      if (plainClick && ui && typeof ui.openExternal === 'function') {
         ev.preventDefault();
         ui.openExternal(href);
         return;
@@ -2924,14 +3256,26 @@ document.addEventListener('click', function(ev) {
     return;
   }
   if (act === 'open-external') {
-    closeInlinePopover();
     const u = btn.getAttribute('data-url') || '';
-    if (!u.startsWith('https://')) return;
-    if (window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.openExternal === 'function') {
-      window.sidecar.ui.openExternal(u);
-    } else {
-      window.open(u, '_blank', 'noopener,noreferrer');
+    const isTainted = btn.getAttribute('data-hq-tainted') === '1' ||
+      Boolean(btn.closest && btn.closest('.nm-rail-dashed, [data-hq-tainted="1"]'));
+    const san = sanitizeLinkURL(u, isTainted);
+    if (!san || san.kind !== 'external') return;
+    if (needsExternalLinkConfirm(san.href)) {
+      openExternalLinkWithConfirm(btn, san.href, isTainted);
+      return;
     }
+    closeInlinePopover();
+    openExternalURLDirect(san.href);
+    return;
+  }
+  if (act === 'watch-poll') {
+    triggerWatchPoll(btn, btn.getAttribute('data-connector') || '');
+    return;
+  }
+  if (act === 'prepared-research' && id) {
+    const rev = parseInt(btn.getAttribute('data-rev') || '0', 10) || (getNeedsMeMeta(id).itemRev || 1);
+    triggerPreparedResearch(btn, id, rev);
     return;
   }
   if (act === 'approve') {
@@ -3724,6 +4068,9 @@ function renderAllFromState(state) {
 
   // 1. Needs Me: keyed per-card patch from server-rendered partial (M16)
   patchNeedsMe(state);
+  if (state.pipelineHealth) {
+    renderPipelineHealth(state.pipelineHealth);
+  }
 
   // 2a. Work: Active Goals
   const goalsSec = document.getElementById('work-goals-section');

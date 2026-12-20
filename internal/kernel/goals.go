@@ -13,6 +13,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/store"
+	"github.com/zjshen14/agy-hq/internal/taint"
 )
 
 // Milestone represents a trackable sub-deliverable within a multi-day Goal.
@@ -335,6 +336,109 @@ func AddWaitingOnWithOptions(vaultDir string, opts WaitingOnOptions, now time.Ti
 
 // MarkWaitingReplied resolves a WaitingOn obligation when the counterparty replies.
 func MarkWaitingReplied(vaultDir, goalSlug, target string, now time.Time) (Goal, error) {
+	return MarkWaitingRepliedWithOptions(vaultDir, goalSlug, target, false, now)
+}
+
+func normalizeGoalConnector(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	return strings.TrimPrefix(s, "core/")
+}
+
+func inferConnectorPrefixFromThread(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	prefix, rest, ok := strings.Cut(s, ":")
+	if !ok || prefix == "" || rest == "" {
+		return ""
+	}
+	// Avoid misclassifying generic spaces/ or numeric IDs; match connector-style prefixes (e.g. "gmail:thread:...", "github:pr:...").
+	if prefix == "spaces" || prefix == "thread" || prefix == "threads" {
+		return ""
+	}
+	for _, r := range prefix {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return ""
+		}
+	}
+	return prefix
+}
+
+func waitingOnEffectiveConnector(w WaitingOn) string {
+	if c := normalizeGoalConnector(w.Connector); c != "" {
+		return c
+	}
+	if ch := normalizeGoalConnector(w.Channel); ch != "" && ch != "external" {
+		return ch
+	}
+	if p := inferConnectorPrefixFromThread(w.ThreadKey); p != "" {
+		return p
+	}
+	return inferConnectorPrefixFromThread(w.ThreadOrSpace)
+}
+
+func waitingOnMatchesTargetScoped(w WaitingOn, target, callerConn, callerAcct string, strictThreadKeyOnly bool) bool {
+	if target == "" {
+		return false
+	}
+	wConn := waitingOnEffectiveConnector(w)
+	wantConn := normalizeGoalConnector(callerConn)
+	wantAcct := strings.ToLower(strings.TrimSpace(callerAcct))
+
+	if strictThreadKeyOnly && wantConn != "" {
+		// Fail closed unless WaitingOn belongs to callerConn (preventing cross-connector
+		// collision on identical thread keys like "42" across github vs gmail).
+		if wConn != wantConn {
+			return false
+		}
+		if wantAcct != "" {
+			if wAcct := strings.ToLower(strings.TrimSpace(w.Account)); wAcct != "" && wAcct != wantAcct {
+				return false
+			}
+		}
+	}
+
+	normConn := wConn
+	if normConn == "" {
+		normConn = wantConn
+	}
+	normTarget := target
+	normTK := strings.TrimSpace(w.ThreadKey)
+	normTOS := strings.TrimSpace(w.ThreadOrSpace)
+	if normConn != "" {
+		normTarget = taint.NormThreadKey(normConn, target)
+		if normTK != "" {
+			normTK = taint.NormThreadKey(normConn, normTK)
+		}
+		if normTOS != "" {
+			normTOS = taint.NormThreadKey(normConn, normTOS)
+		}
+	}
+	if strictThreadKeyOnly {
+		if normTarget == "" {
+			return false
+		}
+		return (normTK != "" && normTK == normTarget) || (normTOS != "" && normTOS == normTarget)
+	}
+	return w.ID == target ||
+		(normTK != "" && (w.ThreadKey == target || normTK == normTarget)) ||
+		(normTOS != "" && (w.ThreadOrSpace == target || normTOS == normTarget)) ||
+		strings.EqualFold(w.Counterparty, target) ||
+		strings.Contains(strings.ToLower(w.Counterparty), strings.ToLower(target))
+}
+
+// MarkWaitingRepliedWithOptions resolves a WaitingOn obligation. When strictThreadKeyOnly is true
+// (required for tainted callers per RFC-0041 §2.3), matching is restricted strictly to exact
+// normalized ThreadKey or ThreadOrSpace — never w.ID and never Counterparty substring matching.
+func MarkWaitingRepliedWithOptions(vaultDir, goalSlug, target string, strictThreadKeyOnly bool, now time.Time) (Goal, error) {
+	return MarkWaitingRepliedScoped(vaultDir, goalSlug, target, "", "", strictThreadKeyOnly, now)
+}
+
+// MarkWaitingRepliedScoped resolves a WaitingOn obligation scoped to an optional (connector, account) pair.
+// When strictThreadKeyOnly is true and connector is non-empty, WaitingOn items belonging to another
+// connector (or lacking matching connector/channel provenance) fail closed.
+func MarkWaitingRepliedScoped(vaultDir, goalSlug, target, connector, account string, strictThreadKeyOnly bool, now time.Time) (Goal, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -353,9 +457,7 @@ func MarkWaitingReplied(vaultDir, goalSlug, target string, now time.Time) (Goal,
 			}
 			for j := range goals[i].WaitingOn {
 				w := &goals[i].WaitingOn[j]
-				if w.ID == target || w.ThreadKey == target || w.ThreadOrSpace == target ||
-					strings.EqualFold(w.Counterparty, target) ||
-					(target != "" && strings.Contains(strings.ToLower(w.Counterparty), strings.ToLower(target))) {
+				if waitingOnMatchesTargetScoped(*w, target, connector, account, strictThreadKeyOnly) {
 					w.Status = "replied"
 					w.RepliedAt = nowStr
 					goals[i].UpdatedAt = nowStr

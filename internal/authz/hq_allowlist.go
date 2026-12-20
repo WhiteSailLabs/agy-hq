@@ -47,6 +47,25 @@ func EvalHQArgvWithAllowlist(profile ProfileKind, allowed []string, argv []strin
 	if len(argv) >= 3 && !strings.HasPrefix(argv[2], "-") {
 		sub = argv[2]
 	}
+	if top == "research" {
+		if profile == ProfileBackgroundReadOnly {
+			idx := 2
+			if idx < len(argv) && (argv[idx] == "--json" || argv[idx] == "--json=true" || argv[idx] == "--json=false") {
+				idx++
+			}
+			if idx < len(argv) {
+				verbID := strings.TrimSpace(argv[idx])
+				if verbID != "" && !strings.HasPrefix(verbID, "-") {
+					for _, verb := range allowed {
+						if verb == "research" || verb == "research *" {
+							return nil
+						}
+					}
+				}
+			}
+		}
+		return fmt.Errorf("command `hq %s` is forbidden in %s sessions", strings.TrimSpace(top+" "+sub), profile)
+	}
 	candidate := strings.TrimSpace(top + " " + sub)
 	for _, verb := range allowed {
 		if verb == candidate {

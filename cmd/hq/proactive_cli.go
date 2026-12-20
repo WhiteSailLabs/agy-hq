@@ -14,12 +14,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
+	"github.com/zjshen14/agy-hq/internal/authz"
+	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
@@ -27,12 +28,16 @@ import (
 	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/offer"
 	"github.com/zjshen14/agy-hq/internal/outbox"
+	"github.com/zjshen14/agy-hq/internal/proactive"
 	"github.com/zjshen14/agy-hq/internal/pulse"
+	"github.com/zjshen14/agy-hq/internal/radar"
 	"github.com/zjshen14/agy-hq/internal/routing"
 	"github.com/zjshen14/agy-hq/internal/sandbox"
+	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/taint"
 	"github.com/zjshen14/agy-hq/internal/timers"
 	"github.com/zjshen14/agy-hq/internal/vault"
+	"github.com/zjshen14/agy-hq/internal/watcher"
 	"github.com/zjshen14/agy-hq/internal/webui"
 )
 
@@ -59,7 +64,10 @@ func runOutboxCLI(vaultDir string, args []string) {
 		decisionsJSON := fs.String("decisions-json", "", "Optional JSON array of DecisionOption buttons (max 4)")
 		prepJSON := fs.String("prep-json", "", "Optional RFC-0038 structured prep payload JSON (<= 6 KiB)")
 		prepB64 := fs.String("prep-b64", "", "Optional RFC-0038 base64-encoded structured prep payload JSON (<= 6 KiB decoded)")
+		prepSummaryFlag := fs.String("prep-summary", "", "Optional concise recommendation/prep summary (<= 600 runes)")
 		updateExisting := fs.Bool("update-existing", false, "Update an existing open outbox item in place (checked before cooldowns, trust-partitioned)")
+		targetCardFlag := fs.String("target-card", "", "Optional pinned open card ID for strict append-only cross-thread merge")
+		ackItemsFlag := fs.String("ack-items", "", "Optional comma-separated watcher item/event IDs to acknowledge sequentially after outbox add")
 		proposalIDsRaw := fs.String("proposal-ids", "", "Optional comma-separated proposal IDs linked to this outbox item")
 		corrDomain := fs.String("corroborate-domain", "", "Optional sender/merchant domain for Mode B pre-interrupt corroboration")
 		corrTokensRaw := fs.String("corroborate-tokens", "", "Optional comma-separated entity/amount tokens for Mode B corroboration")
@@ -157,9 +165,22 @@ func runOutboxCLI(vaultDir string, args []string) {
 				*stateFlag = strings.TrimSpace(prep.State)
 			}
 		}
+		if strings.TrimSpace(*prepSummaryFlag) != "" {
+			if strings.TrimSpace(prep.PrepSummary) == "" {
+				prep.PrepSummary = strings.TrimSpace(*prepSummaryFlag)
+			}
+			if !usedPrepFlag {
+				prep.PrepCompleted = true
+			}
+		}
+		targetCardID := strings.TrimSpace(*targetCardFlag)
 		if strings.TrimSpace(*title) == "" {
-			fmt.Fprintln(os.Stderr, "usage: hq outbox add --title=\"...\" [--tier=brief_rollup|ideas_feed|interrupt|silent_ledger] [--scope=...] [--skill=...] [--summary=\"...\" | --summary-stdin] [--prep-json='...' | --prep-b64=...] [--update-existing] [--incident-key=...] [--decisions-json='[...]'] [--critical]")
-			os.Exit(1)
+			allowNoTitle := (targetCardID != "" || *updateExisting) &&
+				(strings.TrimSpace(*summary) != "" || strings.TrimSpace(prep.UpdateSummary) != "" || strings.TrimSpace(prep.PrepSummary) != "" || strings.TrimSpace(prep.BodyMarkdown) != "")
+			if !allowNoTitle {
+				fmt.Fprintln(os.Stderr, "usage: hq outbox add --title=\"...\" [--tier=brief_rollup|ideas_feed|interrupt|silent_ledger] [--scope=...] [--skill=...] [--summary=\"...\" | --summary-stdin] [--prep-json='...' | --prep-b64=...] [--prep-summary=\"...\"] [--update-existing] [--target-card=<id>] [--ack-items=<id,...>] [--incident-key=...] [--decisions-json='[...]'] [--critical]")
+				os.Exit(1)
+			}
 		}
 		var decisions []outbox.DecisionOption
 		if len(prep.Decisions) > 0 {
@@ -221,18 +242,45 @@ func runOutboxCLI(vaultDir string, args []string) {
 		default:
 			obItem.EmitterClass = "interactive"
 		}
+		ackItems := splitCSV(*ackItemsFlag)
+		var (
+			authenticatedActor   string
+			actorDomain          string
+			actorDomainKnown     bool
+			pinnedOpenCardIDs    []string
+			researchTargetCardID string
+			allLeased            []events.Event
+			matchedLeased        []events.Event
+		)
 		if isTainted {
+			authzPol := authz.Resolve(vaultDir, taintRec.ConvID, authz.ResolveHints{})
+			if authzPol.Profile == authz.ProfileFailClosed {
+				fmt.Fprintf(os.Stderr, "hq outbox add blocked: tainted session %s resolved to fail_closed (%s)\n", taintRec.ConvID, authzPol.TaintReason)
+				os.Exit(1)
+			}
 			obItem.Critical = false
 			obItem.Force = false
 			obItem.SourceConvID = taintRec.ConvID
-			if obItem.Connector == "" {
-				obItem.Connector = taintRec.Connector
-			}
-			if obItem.Account == "" {
-				obItem.Account = taintRec.Account
-			}
-			if obItem.ThreadKey == "" && len(taintRec.ItemKeys) > 0 {
-				obItem.ThreadKey = taintRec.ItemKeys[0]
+			scopedTargets := effectiveTaintScopedTargets(taintRec)
+			pinnedOpenCardIDs = effectiveTaintOpenCardIDs(taintRec)
+			requireExplicitTarget := len(scopedTargets) > 1 ||
+				strings.TrimSpace(taintRec.Connector) == "" ||
+				strings.TrimSpace(taintRec.Account) == ""
+			if requireExplicitTarget {
+				if obItem.Connector == "" || obItem.Account == "" || obItem.ThreadKey == "" {
+					fmt.Fprintf(os.Stderr, "hq outbox add blocked: multi-connector/scoped tainted session %s requires explicit --connector, --account, and --thread flags\n", taintRec.ConvID)
+					os.Exit(1)
+				}
+			} else {
+				if obItem.Connector == "" {
+					obItem.Connector = taintRec.Connector
+				}
+				if obItem.Account == "" {
+					obItem.Account = taintRec.Account
+				}
+				if obItem.ThreadKey == "" && len(taintRec.ItemKeys) > 0 {
+					obItem.ThreadKey = taintRec.ItemKeys[0]
+				}
 			}
 			if sErr := offer.VerifyTaintedThreadScope(vaultDir, taintRec.ConvID, obItem.Connector, obItem.Account, obItem.ThreadKey, taintRec); sErr != nil {
 				fmt.Fprintf(os.Stderr, "hq outbox add blocked: %v\n", sErr)
@@ -246,35 +294,37 @@ func runOutboxCLI(vaultDir string, args []string) {
 			} else {
 				obItem.SourceSkill = "inbox-triage"
 			}
-			// Copy Ring-0-computed Stage A score, urgency flags, SourceEventAt, and verified ConnectorAnchors
-			// from the caller's leased event (never worker-supplied).
+			// Copy Ring-0-computed urgency flags, SourceEventAt, verified ConnectorAnchors,
+			// and composite ProcessedItemIDs from the caller's leased events (never worker-supplied).
 			if leased, lErr := events.ListLeasedByConversation(vaultDir, callerConv); lErr == nil {
-				normOutboxTK := taint.NormThreadKey(obItem.Connector, obItem.ThreadKey)
+				allLeased = leased
+				matchedLeased = filterLeasedEventsForThread(leased, obItem.Connector, obItem.Account, obItem.ThreadKey)
 				var maxEvTS time.Time
-				for _, ev := range leased {
-					if ev.Metadata == nil {
-						continue
-					}
-					if !strings.EqualFold(ev.Metadata["connector"], obItem.Connector) ||
-						!strings.EqualFold(ev.Metadata["account"], obItem.Account) ||
-						taint.NormThreadKey(obItem.Connector, ev.Metadata["thread_key"]) != normOutboxTK {
-						continue
-					}
+				for _, ev := range matchedLeased {
 					if evTS, tErr := time.Parse(time.RFC3339, strings.TrimSpace(ev.CreatedAt)); tErr == nil && evTS.After(maxEvTS) {
 						maxEvTS = evTS
 					} else if evTS, tErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(ev.CreatedAt)); tErr == nil && evTS.After(maxEvTS) {
 						maxEvTS = evTS
 					}
-					if sc, pErr := strconv.Atoi(strings.TrimSpace(ev.Metadata["relevance_score"])); pErr == nil && sc > obItem.RelevanceScore {
-						obItem.RelevanceScore = sc
-					}
 					if sf := strings.TrimSpace(ev.Metadata["signal_flags"]); sf != "" {
 						for _, part := range strings.Split(sf, ",") {
-							k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
-							if ok && v == "true" && k != "" {
-								obItem.SignalFlags = append(obItem.SignalFlags, k)
+							tok := strings.TrimSpace(part)
+							if tok == "" {
+								continue
 							}
+							if k, v, ok := strings.Cut(tok, "="); ok {
+								k = strings.TrimSpace(k)
+								v = strings.TrimSpace(v)
+								if k != "" && strings.EqualFold(v, "true") {
+									obItem.SignalFlags = store.AppendUniqueTrimmed(obItem.SignalFlags, k)
+								}
+								continue
+							}
+							obItem.SignalFlags = store.AppendUniqueTrimmed(obItem.SignalFlags, tok)
 						}
+					}
+					for _, pid := range collectLeasedCompositeItemIDs(obItem.Connector, obItem.Account, ev) {
+						obItem.ProcessedItemIDs = store.AppendUniqueTrimmed(obItem.ProcessedItemIDs, pid)
 					}
 					obItem.ConnectorAnchors = extractVerifiedConnectorAnchors(vaultDir, obItem.Connector, ev.Metadata, obItem.ConnectorAnchors)
 				}
@@ -282,6 +332,25 @@ func runOutboxCLI(vaultDir string, args []string) {
 					obItem.SourceEventAt = maxEvTS.UTC().Format(time.RFC3339)
 				}
 			}
+			// Vector C Guard (RFC-0041 §2.6): validate BEFORE AddWithOptions that every --ack-items key
+			// belongs strictly to the emitted card's exact (connector, account, normThreadKey).
+			if len(ackItems) > 0 {
+				if vErr := validateTaintedAckItemsForThread(ackItems, obItem.Connector, obItem.Account, obItem.ThreadKey, allLeased, matchedLeased); vErr != nil {
+					fmt.Fprintf(os.Stderr, "hq outbox add blocked: %v\n", vErr)
+					os.Exit(1)
+				}
+				if strings.EqualFold(strings.TrimSpace(obItem.Tier), outbox.TierSilentLedger) {
+					if p0Err := checkUncorroboratedP0AckItems(vaultDir, "silent_ledger", obItem, ackItems, matchedLeased, now); p0Err != nil {
+						fmt.Fprintf(os.Stderr, "hq outbox add blocked: %v\n", p0Err)
+						os.Exit(1)
+					}
+				}
+			}
+			// Ring-0 Authenticated Actor & Domain Resolution (RFC-0041 §4.2):
+			// strictly resolved from private pre-staged thread envelope, failing closed to "unknown:<conn>:<acct>".
+			authenticatedActor, actorDomain, actorDomainKnown = resolveRing0GuardrailActor(
+				vaultDir, obItem.Connector, obItem.Account, obItem.ThreadKey, obItem.EntityKey, matchedLeased, now,
+			)
 		} else {
 			if obItem.Connector != "" && obItem.ThreadKey != "" {
 				obItem.ThreadKey = taint.NormThreadKey(obItem.Connector, obItem.ThreadKey)
@@ -289,6 +358,21 @@ func runOutboxCLI(vaultDir string, args []string) {
 			if isAuto || isSubagent {
 				if pinned := resolvePinnedCallerSkill(vaultDir, callerConv); pinned != "" {
 					obItem.SourceSkill = pinned
+				}
+			}
+			// RFC-0041 B6.4: For untainted [Auto] manual Deep Research callers, resolve the single-card
+			// prep-fields-only target strictly from Ring-0 leased event metadata (never from a CLI flag).
+			if isAuto && strings.TrimSpace(callerConv) != "" {
+				if leased, lErr := events.ListLeasedByConversation(vaultDir, callerConv); lErr == nil {
+					for _, ev := range leased {
+						if ev.Metadata == nil {
+							continue
+						}
+						if rtID := strings.TrimSpace(ev.Metadata["research_target_card_id"]); rtID != "" {
+							researchTargetCardID = rtID
+							break
+						}
+					}
 				}
 			}
 		}
@@ -351,18 +435,57 @@ func runOutboxCLI(vaultDir string, args []string) {
 				outbox.ApplySilentDeliveryCeiling(&obItem, "silent_ledger", evID)
 			}
 		}
+		pCfg := proactive.LoadConfig(vaultDir)
 		item, cooledDown, err := outbox.AddWithOptions(vaultDir, obItem, outbox.AddOptions{
-			UpdateExisting:  *updateExisting,
-			UpdateSummary:   prep.UpdateSummary,
-			EnforcePrepGate: usedPrepFlag,
+			UpdateExisting:       *updateExisting,
+			UpdateSummary:        prep.UpdateSummary,
+			EnforcePrepGate:      usedPrepFlag,
+			TargetCardID:         targetCardID,
+			PinnedOpenCardIDs:    pinnedOpenCardIDs,
+			AuthenticatedActor:   authenticatedActor,
+			ActorDomain:          actorDomain,
+			ActorDomainKnown:     actorDomainKnown,
+			ResearchTargetCardID: researchTargetCardID,
+			MaxInterruptsBatch:   pCfg.MaxInterruptsPerBatch,
+			MaxTaintedDecideHr:   pCfg.MaxTaintedDecidePerHr,
+			MaxTaintedDecideDay:  pCfg.MaxTaintedDecidePerDay,
 		}, now)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq outbox add failed: %v\n", err)
 			os.Exit(1)
 		}
+		// Sequentially acknowledge paired watcher items strictly AFTER AddWithOptions releases RankOutbox (zero nested locks).
+		// Do NOT set FromOutbox: true on silent_ledger emits so P0 noise guards and acked_noise auditing still apply.
+		var ackRes *watcher.AckResult
+		if len(ackItems) > 0 {
+			isSilentEmit := strings.EqualFold(strings.TrimSpace(obItem.Tier), outbox.TierSilentLedger) ||
+				(!cooledDown && strings.EqualFold(strings.TrimSpace(item.Tier), outbox.TierSilentLedger))
+			ackOpts := watcher.AckOptions{
+				ItemIDs:    ackItems,
+				FromOutbox: !isSilentEmit,
+			}
+			if isSilentEmit {
+				ackOpts.Disposition = "noise"
+				ackOpts.Reason = "silent_ledger"
+			}
+			ar, aErr := watcher.AckWithOptions(context.Background(), vaultDir, callerConv, ackOpts, now)
+			if aErr != nil {
+				fmt.Fprintf(os.Stderr, "hq outbox add: saved %s, but --ack-items failed: %v\n", item.ID, aErr)
+				os.Exit(1)
+			}
+			ackRes = &ar
+		}
 		syncConsoleIfAllowed(vaultDir)
 		if *asJSON {
-			printJSON(map[string]interface{}{"item": item, "cooledDown": cooledDown})
+			outObj := map[string]interface{}{"item": item, "cooledDown": cooledDown}
+			if ackRes != nil {
+				outObj["ackResult"] = ackRes
+			}
+			printJSON(outObj)
+			return
+		}
+		if ackRes != nil {
+			fmt.Printf("Added outbox item %s [tier=%s, status=%s, cooledDown=%v, downgradedBy=%s, acked=%d]\n", item.ID, item.Tier, item.Status, cooledDown, item.DowngradedBy, ackRes.Acked)
 			return
 		}
 		fmt.Printf("Added outbox item %s [tier=%s, status=%s, cooledDown=%v, downgradedBy=%s]\n", item.ID, item.Tier, item.Status, cooledDown, item.DowngradedBy)
@@ -535,6 +658,127 @@ func runOutboxCLI(vaultDir string, args []string) {
 		}
 		fmt.Printf("Resolved outbox item %s (status=%s)\n", updated.ID, updated.Status)
 
+	case "settle":
+		taintRec, isTainted := checkCallerTaintedEnv(vaultDir)
+		callerConv, _, isAuto, isSubagent := callerTrustState(vaultDir)
+		if isTainted {
+			authzPol := authz.Resolve(vaultDir, callerConv, authz.ResolveHints{})
+			if authzPol.Profile != authz.ProfileBackgroundReadOnly {
+				fmt.Fprintf(os.Stderr, "hq outbox settle blocked: tainted session %s profile %s does not hold active %s grant\n", taintRec.ConvID, authzPol.Profile, authz.ProfileBackgroundReadOnly)
+				os.Exit(1)
+			}
+		} else if isAuto || isSubagent {
+			fmt.Fprintln(os.Stderr, "hq outbox settle blocked: only ProfileBackgroundReadOnly workers or untainted interactive users may settle cards")
+			os.Exit(1)
+		}
+		pos, flagArgs := splitArgsWithValueFlags(rest, map[string]bool{
+			"reason": true, "evidence": true, "ack-items": true,
+		})
+		fs := flag.NewFlagSet("outbox settle", flag.ExitOnError)
+		reasonFlag := fs.String("reason", "", "Settlement reason (already_replied, pr_merged, issue_closed, superseded)")
+		evidenceFlag := fs.String("evidence", "", "Concise evidence or reference note")
+		ackItemsFlag := fs.String("ack-items", "", "Optional comma-separated watcher item/event IDs to acknowledge sequentially after settle")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(flagArgs)
+		cardID := ""
+		if len(pos) > 0 {
+			cardID = strings.TrimSpace(pos[0])
+		}
+		reason := strings.ToLower(strings.TrimSpace(*reasonFlag))
+		if cardID == "" || reason == "" {
+			fmt.Fprintln(os.Stderr, "usage: hq outbox settle <card-id> --reason=<already_replied|pr_merged|issue_closed|superseded> --evidence=\"<ref>\" [--ack-items=<id,...>] [--json]")
+			os.Exit(1)
+		}
+		switch reason {
+		case "already_replied", "pr_merged", "issue_closed", "superseded":
+		default:
+			fmt.Fprintf(os.Stderr, "hq outbox settle: invalid --reason %q (expected already_replied, pr_merged, issue_closed, or superseded)\n", reason)
+			os.Exit(1)
+		}
+		card, err := outbox.GetByID(vaultDir, cardID)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq outbox settle failed: %v\n", err)
+			os.Exit(1)
+		}
+		ackItems := splitCSV(*ackItemsFlag)
+		var settleMatchedLeased []events.Event
+		if isTainted && len(ackItems) > 0 {
+			allLeased, _ := events.ListLeasedByConversation(vaultDir, callerConv)
+			cardAcct := strings.TrimSpace(card.Account)
+			if cardAcct == "" && strings.TrimSpace(card.Connector) != "" {
+				cardAcct = watcher.ResolveDefaultAccount(vaultDir, card.Connector, "")
+			}
+			settleMatchedLeased = filterLeasedEventsForThread(allLeased, card.Connector, cardAcct, card.ThreadKey)
+			if vErr := validateTaintedAckItemsForThread(ackItems, card.Connector, cardAcct, card.ThreadKey, allLeased, settleMatchedLeased); vErr != nil {
+				fmt.Fprintf(os.Stderr, "hq outbox settle blocked: %v\n", vErr)
+				os.Exit(1)
+			}
+		}
+		evidence := strings.TrimSpace(*evidenceFlag)
+		corroborated := true
+		corrDetail := ""
+		if isTainted {
+			corroborated, corrDetail = watcher.VerifyCardSettlementCorroboration(vaultDir, card, now)
+			if corroborated && corrDetail != "" {
+				if evidence == "" {
+					evidence = corrDetail
+				} else {
+					evidence = evidence + " (" + corrDetail + ")"
+				}
+			}
+			if !corroborated && len(ackItems) > 0 {
+				if p0Err := checkUncorroboratedP0AckItems(vaultDir, "uncorroborated settle", card, ackItems, settleMatchedLeased, now); p0Err != nil {
+					fmt.Fprintf(os.Stderr, "hq outbox settle blocked: %v\n", p0Err)
+					os.Exit(1)
+				}
+			}
+		}
+		updated, settledClosed, err := outbox.SettleCard(vaultDir, cardID, reason, evidence, corroborated, now)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq outbox settle failed: %v\n", err)
+			os.Exit(1)
+		}
+		// Sequentially acknowledge paired watcher items strictly AFTER SettleCard releases RankOutbox (zero nested locks).
+		// Only corroborated settlements may pass FromOutbox: true; uncorroborated settlements MUST NOT bypass P0 noise guards.
+		var ackRes *watcher.AckResult
+		if len(ackItems) > 0 {
+			ackOpts := watcher.AckOptions{
+				ItemIDs:    ackItems,
+				FromOutbox: corroborated && settledClosed,
+			}
+			if !ackOpts.FromOutbox {
+				ackOpts.Disposition = "noise"
+				ackOpts.Reason = "uncorroborated_settle:" + reason
+			}
+			ar, aErr := watcher.AckWithOptions(context.Background(), vaultDir, callerConv, ackOpts, now)
+			if aErr != nil {
+				fmt.Fprintf(os.Stderr, "hq outbox settle: card %s updated, but --ack-items failed: %v\n", updated.ID, aErr)
+				os.Exit(1)
+			}
+			ackRes = &ar
+		}
+		syncConsoleIfAllowed(vaultDir)
+		if *asJSON {
+			payload := map[string]interface{}{
+				"item":         updated,
+				"settled":      settledClosed,
+				"corroborated": corroborated,
+			}
+			if corrDetail != "" {
+				payload["corroborationDetail"] = corrDetail
+			}
+			if ackRes != nil {
+				payload["ackResult"] = ackRes
+			}
+			printJSON(payload)
+			return
+		}
+		if settledClosed {
+			fmt.Printf("Settled outbox item %s (status=%s, reason=%s)\n", updated.ID, updated.Status, reason)
+			return
+		}
+		fmt.Printf("Flagged outbox item %s as likely handled (uncorroborated; reason=%s)\n", updated.ID, updated.LikelyHandledReason)
+
 	case "dismiss":
 		denyIfCallerRestricted(vaultDir, "outbox dismiss")
 		id, flagArgs := splitFirstPositionalAndFlags(rest)
@@ -677,7 +921,7 @@ func runOutboxCLI(vaultDir string, args []string) {
 		}
 
 	default:
-		fmt.Fprintf(os.Stderr, "unknown outbox subcommand: %s (expected add, list, act, resolve, dismiss, snooze, reopen, sweep, or eval)\n", sub)
+		fmt.Fprintf(os.Stderr, "unknown outbox subcommand: %s (expected add, list, act, resolve, settle, dismiss, snooze, reopen, sweep, or eval)\n", sub)
 		os.Exit(1)
 	}
 }
@@ -1000,47 +1244,156 @@ func runGoalsCLI(vaultDir string, args []string) {
 		fmt.Printf("Registered waiting-on %s for %s on goal %s (followUpAfter=%s)\n", w.ID, w.Counterparty, g.Slug, w.FollowUpAfter)
 
 	case "mark-replied":
-		pos, flagArgs := splitPositionalAndFlags(rest)
+		pos, flagArgs := splitArgsWithValueFlags(rest, map[string]bool{
+			"goal": true, "target": true, "thread": true, "connector": true, "account": true,
+		})
 		fs := flag.NewFlagSet("goals mark-replied", flag.ExitOnError)
 		goalSlug := fs.String("goal", "", "Optional goal slug filter")
 		target := fs.String("target", "", "Waiting-on ID or counterparty name")
 		threadFlag := fs.String("thread", "", "Optional bound thread key")
+		connFlag := fs.String("connector", "", "Optional connector ID (required for multi-connector tainted sessions)")
+		acctFlag := fs.String("account", "", "Optional account alias (required for multi-connector tainted sessions)")
 		asJSON := fs.Bool("json", false, "Output JSON")
 		_ = fs.Parse(flagArgs)
-		if *target == "" && len(pos) >= 1 {
-			*target = pos[0]
+		explicitTarget := strings.TrimSpace(*target)
+		if explicitTarget == "" && len(pos) >= 1 {
+			explicitTarget = strings.TrimSpace(pos[0])
 		}
-		if *target == "" && strings.TrimSpace(*threadFlag) != "" {
-			*target = strings.TrimSpace(*threadFlag)
+		explicitThread := strings.TrimSpace(*threadFlag)
+		effectiveTarget := explicitTarget
+		if effectiveTarget == "" && explicitThread != "" {
+			effectiveTarget = explicitThread
 		}
+		strictThreadOnly := false
+		var resolvedConn, resolvedAcct string
 		if tRec, isTainted := checkCallerTaintedEnv(vaultDir); isTainted {
-			wantThread := strings.TrimSpace(*threadFlag)
+			authzPol := authz.Resolve(vaultDir, tRec.ConvID, authz.ResolveHints{})
+			if authzPol.Profile == authz.ProfileFailClosed {
+				fmt.Fprintf(os.Stderr, "hq goals mark-replied blocked: tainted session %s resolved to fail_closed (%s)\n", tRec.ConvID, authzPol.TaintReason)
+				os.Exit(1)
+			}
+			strictThreadOnly = true
+			wantThread := explicitThread
 			if wantThread == "" {
-				wantThread = strings.TrimSpace(*target)
+				wantThread = explicitTarget
+			}
+			if wantThread == "" {
+				fmt.Fprintf(os.Stderr, "hq goals mark-replied blocked: tainted session %s requires --thread\n", tRec.ConvID)
+				os.Exit(1)
+			}
+			conn := strings.TrimSpace(*connFlag)
+			acct := strings.TrimSpace(*acctFlag)
+			scopedTargets := effectiveTaintScopedTargets(tRec)
+			if len(scopedTargets) > 0 {
+				if len(scopedTargets) > 1 || strings.TrimSpace(tRec.Connector) == "" || strings.TrimSpace(tRec.Account) == "" {
+					if conn == "" || acct == "" {
+						fmt.Fprintf(os.Stderr, "hq goals mark-replied blocked: multi-connector/scoped tainted session %s requires explicit --connector and --account\n", tRec.ConvID)
+						os.Exit(1)
+					}
+				} else {
+					if conn == "" {
+						conn = strings.TrimSpace(tRec.Connector)
+					}
+					if acct == "" {
+						acct = strings.TrimSpace(tRec.Account)
+					}
+				}
+			} else {
+				if conn == "" {
+					conn = strings.TrimSpace(tRec.Connector)
+				}
+				if acct == "" {
+					acct = strings.TrimSpace(tRec.Account)
+				}
+			}
+			// Reject mismatched --target when both --target and --thread are supplied; force target = wantThread.
+			if explicitTarget != "" && explicitThread != "" {
+				normT := explicitTarget
+				normTh := explicitThread
+				if conn != "" {
+					normT = taint.NormThreadKey(conn, explicitTarget)
+					normTh = taint.NormThreadKey(conn, explicitThread)
+				}
+				if explicitTarget != explicitThread && normT != normTh {
+					fmt.Fprintf(os.Stderr, "hq goals mark-replied blocked: tainted session %s cannot pass mismatched --target %q and --thread %q\n", tRec.ConvID, explicitTarget, explicitThread)
+					os.Exit(1)
+				}
+			}
+			normWant := wantThread
+			if conn != "" {
+				normWant = taint.NormThreadKey(conn, wantThread)
 			}
 			allowed := false
-			for _, ik := range tRec.ItemKeys {
-				if ik == wantThread {
-					allowed = true
-					break
+			if len(scopedTargets) > 0 {
+				for _, st := range scopedTargets {
+					if !strings.EqualFold(strings.TrimSpace(st.Connector), conn) {
+						continue
+					}
+					if !strings.EqualFold(strings.TrimSpace(st.Account), acct) {
+						continue
+					}
+					if normWant != "" && taint.NormThreadKey(conn, st.ThreadKey) == normWant {
+						allowed = true
+						break
+					}
+					for _, id := range st.ItemIDs {
+						if strings.TrimSpace(id) == wantThread || (normWant != "" && taint.NormThreadKey(conn, id) == normWant) {
+							allowed = true
+							break
+						}
+					}
+					if allowed {
+						break
+					}
+				}
+			} else {
+				// Legacy v1 fallback to ItemKeys only when ScopedTargets is empty.
+				if strings.TrimSpace(*connFlag) != "" && strings.TrimSpace(tRec.Connector) != "" && !strings.EqualFold(conn, tRec.Connector) {
+					fmt.Fprintf(os.Stderr, "hq goals mark-replied blocked: tainted session %s cannot target connector %q\n", tRec.ConvID, conn)
+					os.Exit(1)
+				}
+				if strings.TrimSpace(*acctFlag) != "" && strings.TrimSpace(tRec.Account) != "" && !strings.EqualFold(acct, tRec.Account) {
+					fmt.Fprintf(os.Stderr, "hq goals mark-replied blocked: tainted session %s cannot target account %q\n", tRec.ConvID, acct)
+					os.Exit(1)
+				}
+				for _, ik := range tRec.ItemKeys {
+					if ik == wantThread || (conn != "" && normWant != "" && taint.NormThreadKey(conn, ik) == normWant) {
+						allowed = true
+						break
+					}
 				}
 			}
 			if !allowed {
 				fmt.Fprintf(os.Stderr, "hq goals mark-replied blocked: quarantined session %s cannot resolve unbound thread %q\n", tRec.ConvID, wantThread)
 				os.Exit(1)
 			}
+			resolvedConn = conn
+			resolvedAcct = acct
+			if normWant != "" {
+				effectiveTarget = normWant
+			} else {
+				effectiveTarget = wantThread
+			}
 		}
-		g, err := kernel.MarkWaitingReplied(vaultDir, *goalSlug, *target, now)
+		var (
+			g   kernel.Goal
+			err error
+		)
+		if strictThreadOnly {
+			g, err = kernel.MarkWaitingRepliedScoped(vaultDir, *goalSlug, effectiveTarget, resolvedConn, resolvedAcct, true, now)
+		} else {
+			g, err = kernel.MarkWaitingRepliedWithOptions(vaultDir, *goalSlug, effectiveTarget, false, now)
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq goals mark-replied failed: %v\n", err)
 			os.Exit(1)
 		}
-		_ = webui.SyncMarkdownConsole(vaultDir)
+		syncConsoleIfAllowed(vaultDir)
 		if *asJSON {
 			printJSON(g)
 			return
 		}
-		fmt.Printf("Marked waiting-on %q replied on goal %s\n", *target, g.Slug)
+		fmt.Printf("Marked waiting-on %q replied on goal %s\n", effectiveTarget, g.Slug)
 
 	case "due":
 		fs := flag.NewFlagSet("goals due", flag.ExitOnError)
@@ -2270,4 +2623,613 @@ func runDispatchCLI(vaultDir string, args []string) {
 		fmt.Fprintf(os.Stderr, "unknown dispatch subcommand %q (expected resolve)\n", sub)
 		os.Exit(1)
 	}
+}
+
+func splitArgsWithValueFlags(args []string, valueFlags map[string]bool) (pos []string, flags []string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flags = append(flags, a)
+			name := strings.TrimLeft(a, "-")
+			if !strings.Contains(name, "=") && valueFlags[name] && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return pos, flags
+}
+
+func effectiveTaintScopedTargets(rec taint.Record) []taint.ScopedTarget {
+	if rec.Grant != nil && len(rec.Grant.ScopedTargets) > 0 {
+		return rec.Grant.ScopedTargets
+	}
+	if len(rec.ScopedTargets) > 0 {
+		return rec.ScopedTargets
+	}
+	return nil
+}
+
+func effectiveTaintOpenCardIDs(rec taint.Record) []string {
+	if rec.Grant != nil && len(rec.Grant.OpenCardIDs) > 0 {
+		return append([]string(nil), rec.Grant.OpenCardIDs...)
+	}
+	if len(rec.OpenCardIDs) > 0 {
+		return append([]string(nil), rec.OpenCardIDs...)
+	}
+	return nil
+}
+
+func collectLeasedCompositeItemIDs(conn, acct string, ev events.Event) []string {
+	c := strings.ToLower(strings.TrimSpace(conn))
+	a := strings.ToLower(strings.TrimSpace(acct))
+	if a == "" && ev.Metadata != nil {
+		a = strings.ToLower(strings.TrimSpace(ev.Metadata["account"]))
+	}
+	if a == "" {
+		a = "default"
+	}
+	var rawIDs []string
+	if ev.Metadata != nil {
+		for _, k := range []string{"item_id", "item_key"} {
+			if v := strings.TrimSpace(ev.Metadata[k]); v != "" {
+				rawIDs = append(rawIDs, v)
+			}
+		}
+		for _, cid := range strings.Split(ev.Metadata["coalesced_item_ids"], ",") {
+			if v := strings.TrimSpace(cid); v != "" {
+				rawIDs = append(rawIDs, v)
+			}
+		}
+	}
+	if len(rawIDs) == 0 && strings.TrimSpace(ev.ID) != "" {
+		rawIDs = append(rawIDs, strings.TrimSpace(ev.ID))
+	}
+	prefix := c + ":" + a + ":"
+	var out []string
+	for _, raw := range rawIDs {
+		formatted := raw
+		if c != "" {
+			if strings.HasPrefix(strings.ToLower(raw), prefix) {
+				formatted = prefix + raw[len(prefix):]
+			} else {
+				formatted = prefix + raw
+			}
+		}
+		out = store.AppendUniqueTrimmed(out, formatted)
+		if len(out) >= outbox.MaxProcessedItemIDs {
+			break
+		}
+	}
+	return out
+}
+
+func parseCleanActorIdentity(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if emails, err := connector.ParseRFC5322Emails(s); err == nil && len(emails) > 0 {
+		return strings.ToLower(strings.TrimSpace(emails[0]))
+	}
+	return strings.ToLower(s)
+}
+
+func extractRoomKeyFromRaw(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if idx := strings.Index(s, "/threads/"); idx > 0 {
+		s = s[:idx]
+	}
+	if idx := strings.Index(s, "/messages/"); idx > 0 {
+		s = s[:idx]
+	}
+	return s
+}
+
+func isRing0ForgeBot(conn, actor, domain string) bool {
+	if actor == "" {
+		return false
+	}
+	isBotAddr := actor == "noreply@github.com" ||
+		strings.Contains(actor, "[bot]") ||
+		strings.HasPrefix(actor, "noreply@") ||
+		strings.HasPrefix(actor, "no-reply@") ||
+		strings.HasPrefix(actor, "notifications@") ||
+		strings.HasPrefix(actor, "bot@")
+	if !isBotAddr {
+		return false
+	}
+	switch conn {
+	case "github", "gitlab", "jira", "gerrit", "linear":
+		return true
+	}
+	return domain == "github.com" || domain == "gitlab.com" ||
+		strings.Contains(domain, "jira") || strings.Contains(domain, "gerrit")
+}
+
+func extractRing0ForgeRepoKey(normThread, entityKey, subject string, leased []events.Event) string {
+	for _, ev := range leased {
+		if ev.Metadata == nil {
+			continue
+		}
+		for _, key := range []string{"meta_repo", "repo", "repository", "meta_project", "project"} {
+			if v := strings.ToLower(strings.TrimSpace(ev.Metadata[key])); v != "" {
+				return v
+			}
+		}
+	}
+	for _, raw := range []string{entityKey, normThread} {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if idx := strings.IndexAny(s, "#:"); idx > 0 {
+			cand := s[:idx]
+			if strings.Count(cand, "/") == 1 {
+				return strings.ToLower(cand)
+			}
+		}
+		if parts := strings.Split(s, "/"); len(parts) >= 2 && parts[0] != "" && parts[1] != "" {
+			return strings.ToLower(parts[0] + "/" + parts[1])
+		}
+		if idx := strings.IndexByte(s, '-'); idx >= 2 && idx <= 10 {
+			prefix := s[:idx]
+			rest := s[idx+1:]
+			allAlpha := true
+			for _, r := range prefix {
+				if (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') {
+					allAlpha = false
+					break
+				}
+			}
+			allDigits := len(rest) > 0
+			for _, r := range rest {
+				if r < '0' || r > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allAlpha && allDigits {
+				return strings.ToLower(prefix)
+			}
+		}
+	}
+	if subj := strings.TrimSpace(subject); strings.HasPrefix(subj, "[") {
+		if end := strings.IndexByte(subj, ']'); end > 1 {
+			inner := strings.ToLower(strings.TrimSpace(subj[1:end]))
+			if strings.Count(inner, "/") == 1 && !strings.ContainsAny(inner, " \t") {
+				return inner
+			}
+		}
+	}
+	return ""
+}
+
+func isRing0SharedWebmailDomain(domain string) (shared bool, needsActorWebmailSuffix bool) {
+	switch strings.ToLower(strings.TrimSpace(domain)) {
+	case "gmail.com", "googlemail.com", "outlook.com", "icloud.com", "yahoo.com":
+		return true, false
+	case "hotmail.com", "live.com", "me.com":
+		return true, true
+	default:
+		return false, false
+	}
+}
+
+func resolveRing0GuardrailActor(vaultDir, conn, acct, normThread, entityKey string, leased []events.Event, now time.Time) (canonicalActor, actorDomain string, domainKnown bool) {
+	connTrim := strings.TrimSpace(conn)
+	acctTrim := strings.TrimSpace(acct)
+	c := strings.ToLower(connTrim)
+	a := strings.ToLower(acctTrim)
+	if acctTrim == "" && connTrim != "" {
+		acctTrim = strings.TrimSpace(watcher.ResolveDefaultAccount(vaultDir, connTrim, acctTrim))
+		a = strings.ToLower(acctTrim)
+	}
+	failClosed := fmt.Sprintf("unknown:%s:%s", c, a)
+
+	_, qt, ok := watcher.LoadStagedThread(vaultDir, connTrim, acctTrim, normThread, now)
+	if !ok && (connTrim != c || acctTrim != a) {
+		_, qt, ok = watcher.LoadStagedThread(vaultDir, c, a, normThread, now)
+	}
+	if !ok {
+		return failClosed, "", false
+	}
+
+	var ownerEmail string
+	if rc, rErr := connector.Resolve(vaultDir, c); rErr == nil {
+		ownerEmail = strings.ToLower(strings.TrimSpace(rc.Instance.Accounts[a].Email))
+	}
+
+	// gchat rooms (spaces/...) partition strictly per room.
+	if c == "gchat" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(normThread)), "spaces/") {
+		roomKey := ""
+		for _, p := range qt.AuthenticatedParticipants {
+			lp := strings.ToLower(strings.TrimSpace(p))
+			if strings.HasPrefix(lp, "spaces/") {
+				roomKey = extractRoomKeyFromRaw(lp)
+				break
+			}
+		}
+		if roomKey == "" {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(qt.ThreadKey)), "spaces/") {
+				roomKey = extractRoomKeyFromRaw(qt.ThreadKey)
+			} else if strings.HasPrefix(strings.ToLower(strings.TrimSpace(normThread)), "spaces/") {
+				roomKey = extractRoomKeyFromRaw(normThread)
+			}
+		}
+		if roomKey == "" {
+			return failClosed, "", false
+		}
+		latestSender := ""
+		for i := len(qt.Messages) - 1; i >= 0; i-- {
+			if !qt.Messages[i].DKIMOrSPFAligned {
+				continue
+			}
+			cand := parseCleanActorIdentity(qt.Messages[i].Sender)
+			if cand != "" && cand != ownerEmail {
+				latestSender = cand
+				break
+			}
+		}
+		known := isActorOrDomainKnown(vaultDir, c, a, normThread, roomKey, "", "", latestSender, now)
+		return roomKey, "", known
+	}
+
+	// Non-gchat: resolve authenticated external sender from latest DKIM/SPF-aligned message or AuthenticatedParticipants.
+	rawActor := ""
+	for i := len(qt.Messages) - 1; i >= 0; i-- {
+		if !qt.Messages[i].DKIMOrSPFAligned {
+			continue
+		}
+		cand := parseCleanActorIdentity(qt.Messages[i].Sender)
+		if cand != "" && (ownerEmail == "" || cand != ownerEmail) {
+			rawActor = cand
+			break
+		}
+	}
+	if rawActor == "" {
+		for _, p := range qt.AuthenticatedParticipants {
+			cand := parseCleanActorIdentity(p)
+			if cand != "" && (ownerEmail == "" || cand != ownerEmail) {
+				rawActor = cand
+				break
+			}
+		}
+	}
+	if rawActor == "" {
+		for i := len(qt.Messages) - 1; i >= 0; i-- {
+			if !qt.Messages[i].DKIMOrSPFAligned {
+				continue
+			}
+			if cand := parseCleanActorIdentity(qt.Messages[i].Sender); cand != "" {
+				rawActor = cand
+				break
+			}
+		}
+	}
+	if rawActor == "" && len(qt.AuthenticatedParticipants) > 0 {
+		rawActor = parseCleanActorIdentity(qt.AuthenticatedParticipants[0])
+	}
+	if rawActor == "" {
+		return failClosed, "", false
+	}
+
+	rawDomain := ""
+	if _, dom, hasAt := strings.Cut(rawActor, "@"); hasAt {
+		rawDomain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(dom)), ".")
+	}
+
+	// Forge/tracker notification bots partition per repo/project so reviews across repos never collide.
+	if isRing0ForgeBot(c, rawActor, rawDomain) {
+		repoKey := extractRing0ForgeRepoKey(normThread, entityKey, qt.SubjectOrRoom, leased)
+		canon := rawActor
+		if repoKey != "" {
+			canon = rawActor + "|repo:" + repoKey
+		}
+		known := isActorOrDomainKnown(vaultDir, c, a, normThread, "", "", repoKey, rawActor, now)
+		return canon, "", known
+	}
+
+	// Shared public webmail domains enforce per-sender 2/h cap with ActorDomain = "" (zero same-domain wave bundling).
+	if shared, needsSuffix := isRing0SharedWebmailDomain(rawDomain); shared {
+		canon := rawActor
+		if needsSuffix {
+			canon = rawActor + ":webmail"
+		}
+		known := isActorOrDomainKnown(vaultDir, c, a, normThread, "", "", "", rawActor, now)
+		return canon, "", known
+	}
+
+	known := isActorOrDomainKnown(vaultDir, c, a, normThread, "", rawDomain, "", rawActor, now)
+	return rawActor, rawDomain, known
+}
+
+func isActorOrDomainKnown(vaultDir, conn, acct, normThread, roomKey, extDomain, repoKey, rawActor string, now time.Time) bool {
+	matchesText := func(raw string) bool {
+		low := strings.ToLower(strings.TrimSpace(raw))
+		if low == "" {
+			return false
+		}
+		if rawActor != "" && strings.Contains(low, rawActor) {
+			return true
+		}
+		if extDomain != "" && (low == extDomain || strings.Contains(low, "@"+extDomain) || strings.HasSuffix(low, "."+extDomain)) {
+			return true
+		}
+		if roomKey != "" && (low == roomKey || strings.HasPrefix(low, roomKey+"/")) {
+			return true
+		}
+		if repoKey != "" && strings.Contains(low, repoKey) {
+			return true
+		}
+		return false
+	}
+
+	// 1. Active goals (waiting_on).
+	if goals, err := kernel.ListGoals(vaultDir); err == nil {
+		for _, g := range goals {
+			if g.Status != "" && !strings.EqualFold(g.Status, "active") {
+				continue
+			}
+			if repoKey != "" && (matchesText(g.Title) || matchesText(g.Slug)) {
+				return true
+			}
+			for _, w := range g.WaitingOn {
+				if matchesText(w.Counterparty) || matchesText(w.ThreadKey) || matchesText(w.ThreadOrSpace) {
+					return true
+				}
+				if repoKey != "" && matchesText(w.Summary) {
+					return true
+				}
+			}
+		}
+	}
+
+	// 2. top_of_mind.json & radar outbound signals.
+	tom := radar.LoadTopOfMind(vaultDir)
+	for _, topicList := range [][]radar.FocusTopic{tom.Topics, tom.OutboundTopics} {
+		for _, t := range topicList {
+			if matchesText(t.Key) || matchesText(t.Label) {
+				return true
+			}
+			for _, tok := range t.Tokens {
+				lt := strings.ToLower(strings.TrimSpace(tok))
+				if lt == "" {
+					continue
+				}
+				if (rawActor != "" && lt == rawActor) ||
+					(extDomain != "" && lt == extDomain) ||
+					(roomKey != "" && lt == roomKey) ||
+					(repoKey != "" && lt == repoKey) {
+					return true
+				}
+			}
+		}
+	}
+
+	// 3. outbound_watermarks.json (Ring-0 private staged outbound signals).
+	wmPath := filepath.Join(watcher.WatchStageRoot(vaultDir), "outbound_watermarks.json")
+	if fi, err := os.Lstat(wmPath); err == nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() {
+		if f, oErr := store.OpenReadNoFollow(wmPath); oErr == nil {
+			defer f.Close()
+			if stat, sErr := f.Stat(); sErr == nil && store.VerifyOwnedPrivateFile(stat) && stat.Size() <= 256*1024 {
+				var doc struct {
+					Watermarks map[string]string `json:"watermarks"`
+				}
+				if json.NewDecoder(f).Decode(&doc) == nil && len(doc.Watermarks) > 0 {
+					cutoff := now.Add(-7 * 24 * time.Hour)
+					wantRef := events.FormatThreadRef(conn, acct, normThread)
+					roomPrefix := ""
+					if roomKey != "" {
+						roomPrefix = conn + ":" + acct + ":" + roomKey
+					}
+					for k, tsRaw := range doc.Watermarks {
+						ts, tErr := time.Parse(time.RFC3339, strings.TrimSpace(tsRaw))
+						if tErr != nil {
+							ts, tErr = time.Parse(time.RFC3339Nano, strings.TrimSpace(tsRaw))
+						}
+						if tErr != nil || ts.Before(cutoff) {
+							continue
+						}
+						if k == wantRef {
+							return true
+						}
+						if roomPrefix != "" && (k == roomPrefix || strings.HasPrefix(k, roomPrefix+"/")) {
+							return true
+						}
+						if repoKey != "" && strings.Contains(strings.ToLower(k), repoKey) {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return false
+}
+
+func eventMatchesAckKey(ev events.Event, rawKey string) bool {
+	k := strings.TrimSpace(rawKey)
+	if k == "" {
+		return false
+	}
+	if ev.ID == k {
+		return true
+	}
+	if ev.Metadata == nil {
+		return false
+	}
+	c := strings.ToLower(strings.TrimSpace(ev.Metadata["connector"]))
+	if c == "" && strings.HasPrefix(ev.Source, "connector:") {
+		rest := strings.TrimPrefix(ev.Source, "connector:")
+		cPart, _, _ := strings.Cut(rest, ":")
+		c = strings.ToLower(strings.TrimSpace(cPart))
+	}
+	a := strings.ToLower(strings.TrimSpace(ev.Metadata["account"]))
+	if a == "" && strings.HasPrefix(ev.Source, "connector:") {
+		rest := strings.TrimPrefix(ev.Source, "connector:")
+		if _, aPart, ok := strings.Cut(rest, ":"); ok {
+			a = strings.ToLower(strings.TrimSpace(aPart))
+		}
+	}
+	if a == "" {
+		a = "default"
+	}
+	matchCandidate := func(cand string) bool {
+		cand = strings.TrimSpace(cand)
+		if cand == "" {
+			return false
+		}
+		if cand == k {
+			return true
+		}
+		if c != "" {
+			if c+":"+a+":"+cand == k || events.FormatThreadRef(c, a, cand) == k {
+				return true
+			}
+		}
+		return false
+	}
+	if matchCandidate(ev.Metadata["thread_key"]) {
+		return true
+	}
+	for _, field := range []string{"item_key", "item_id"} {
+		if matchCandidate(ev.Metadata[field]) {
+			return true
+		}
+	}
+	for _, cid := range strings.Split(ev.Metadata["coalesced_item_ids"], ",") {
+		if matchCandidate(cid) {
+			return true
+		}
+	}
+	return false
+}
+
+func filterLeasedEventsForThread(leased []events.Event, conn, acct, threadKey string) []events.Event {
+	normTK := taint.NormThreadKey(conn, threadKey)
+	wantAcct := strings.TrimSpace(acct)
+	if wantAcct == "" {
+		wantAcct = "default"
+	}
+	var matched []events.Event
+	for _, ev := range leased {
+		if ev.Metadata == nil {
+			continue
+		}
+		evConn := strings.TrimSpace(ev.Metadata["connector"])
+		evAcct := strings.TrimSpace(ev.Metadata["account"])
+		if evAcct == "" {
+			evAcct = "default"
+		}
+		evTK := strings.TrimSpace(ev.Metadata["thread_key"])
+		if evTK == "" {
+			evTK = strings.TrimSpace(ev.Metadata["item_key"])
+		}
+		if evTK == "" {
+			evTK = strings.TrimSpace(ev.Metadata["item_id"])
+		}
+		if !strings.EqualFold(evConn, conn) ||
+			!strings.EqualFold(evAcct, wantAcct) ||
+			taint.NormThreadKey(conn, evTK) != normTK {
+			continue
+		}
+		matched = append(matched, ev)
+	}
+	return matched
+}
+
+func validateTaintedAckItemsForThread(ackItems []string, conn, acct, threadKey string, allLeased, matchedLeased []events.Event) error {
+	if len(ackItems) == 0 {
+		return nil
+	}
+	normTK := taint.NormThreadKey(conn, threadKey)
+	if len(matchedLeased) == 0 {
+		return fmt.Errorf("--ack-items requires an active leased watcher event matching (%s:%s:%s)", conn, acct, normTK)
+	}
+	matchedIDs := make(map[string]bool, len(matchedLeased))
+	for _, ev := range matchedLeased {
+		matchedIDs[ev.ID] = true
+	}
+	for _, rawKey := range ackItems {
+		hitTarget := false
+		for _, ev := range matchedLeased {
+			if eventMatchesAckKey(ev, rawKey) {
+				hitTarget = true
+				break
+			}
+		}
+		if !hitTarget {
+			return fmt.Errorf("--ack-items key %q does not belong to target thread (%s:%s:%s); cross-thread ack refused", rawKey, conn, acct, normTK)
+		}
+		for _, ev := range allLeased {
+			if matchedIDs[ev.ID] {
+				continue
+			}
+			if eventMatchesAckKey(ev, rawKey) {
+				return fmt.Errorf("--ack-items key %q ambiguously matches sibling leased event %s outside target thread (%s:%s:%s); qualify as <connector>:<account>:<item_id>", rawKey, ev.ID, conn, acct, normTK)
+			}
+		}
+	}
+	return nil
+}
+
+func firstP0FlagOnLeasedEvent(ev events.Event) string {
+	if ev.Metadata == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(ev.Metadata["signal_flags"])
+	if raw == "" {
+		return ""
+	}
+	flags := make(map[string]bool)
+	for _, part := range strings.Split(raw, ",") {
+		tok := strings.ToLower(strings.TrimSpace(part))
+		if tok == "" {
+			continue
+		}
+		if k, v, ok := strings.Cut(tok, "="); ok {
+			if k != "" && v == "true" {
+				flags[k] = true
+			}
+			continue
+		}
+		flags[tok] = true
+	}
+	for _, p0 := range []string{"security_alert", "waiting_on_reply", "priority_rule", "matched_open_card"} {
+		if flags[p0] {
+			return p0
+		}
+	}
+	return ""
+}
+
+func checkUncorroboratedP0AckItems(vaultDir, contextLabel string, card outbox.OutboxItem, ackItems []string, matchedLeased []events.Event, now time.Time) error {
+	for _, ev := range matchedLeased {
+		p0 := firstP0FlagOnLeasedEvent(ev)
+		if p0 == "" {
+			continue
+		}
+		matched := false
+		for _, k := range ackItems {
+			if eventMatchesAckKey(ev, k) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		if ok, _ := watcher.VerifyCardSettlementCorroboration(vaultDir, card, now); !ok {
+			return fmt.Errorf("refusing %s --ack-items on P0-flagged item %s (%s) without Ring-0 corroboration", contextLabel, ev.ID, p0)
+		}
+	}
+	return nil
 }

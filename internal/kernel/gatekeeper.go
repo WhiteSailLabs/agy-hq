@@ -114,6 +114,26 @@ var RegisteredPulsePrecheck func(ctx context.Context, vaultDir string, now time.
 // without introducing an import cycle from internal/kernel to internal/radar (RFC-0038).
 var RegisteredPresenceSuppressed func(vaultDir, schedID, skill string, now time.Time) (bool, string)
 
+func isPresenceReasonIdleOnly(reason string) bool {
+	return strings.EqualFold(strings.TrimSpace(reason), "idle_sleep")
+}
+
+// checkSchedulePresenceSuppression evaluates RegisteredPresenceSuppressed honoring RFC-0041 D4=4A:
+// schedules with ignore_idle: true bypass ONLY idle_sleep, while still suppressing on out_of_office (IsOOO).
+func checkSchedulePresenceSuppression(vaultDir string, s ScheduleTrigger, now time.Time) (bool, string) {
+	if RegisteredPresenceSuppressed == nil {
+		return false, ""
+	}
+	suppressed, reason := RegisteredPresenceSuppressed(vaultDir, s.ID, s.Skill, now)
+	if !suppressed {
+		return false, ""
+	}
+	if s.IgnoreIdle && isPresenceReasonIdleOnly(reason) {
+		return false, ""
+	}
+	return true, reason
+}
+
 func isSelfPulsePrecheckArgs(args []string) bool {
 	return len(args) >= 2 && args[0] == "pulse" && args[1] == "precheck"
 }
@@ -150,6 +170,69 @@ func parseSelfWatchPrecheckArgs(args []string) (watcher.PrecheckOptions, bool) {
 		}
 	}
 	return opts, true
+}
+
+// ScheduleCoversConnector reports whether s's precheck command invokes `hq watch precheck`
+// covering connID (either unfiltered across all connectors or targeting connID explicitly).
+func ScheduleCoversConnector(s ScheduleTrigger, connID string) bool {
+	want := strings.ToLower(strings.TrimSpace(connID))
+	if want == "" || len(s.PrecheckCmd) < 3 {
+		return false
+	}
+	bin0 := strings.TrimSpace(s.PrecheckCmd[0])
+	isSelfHQ := bin0 == "hq" || bin0 == "./bin/hq" || bin0 == "bin/hq" || extension.IsSelfHQBinary(bin0)
+	if !isSelfHQ {
+		return false
+	}
+	opts, ok := parseSelfWatchPrecheckArgs(s.PrecheckCmd[1:])
+	if !ok {
+		return false
+	}
+	filter := strings.ToLower(strings.TrimSpace(opts.ConnectorFilter))
+	if filter == "" {
+		return true
+	}
+	if filter == want {
+		return true
+	}
+	return strings.TrimPrefix(filter, "core/") == strings.TrimPrefix(want, "core/")
+}
+
+// RecordGatekeeperWorkerOutcome records the terminal success or failure of an async
+// gatekeeper worker (e.g., sleep-consolidate after CommitDreamRunCAS or worker crash)
+// under RankTriggerCur.
+func RecordGatekeeperWorkerOutcome(vaultDir, schedID string, ok bool, errMsg string, now time.Time) {
+	schedID = extension.BareCoreScheduleID(schedID)
+	if schedID == "" || strings.TrimSpace(vaultDir) == "" {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowStr := now.UTC().Format(time.RFC3339)
+	_ = store.With(context.Background(), store.RankTriggerCur, triggerCursorsLockPath(vaultDir), func(_ context.Context) error {
+		cursors := LoadTriggerCursors(vaultDir)
+		cur := cursors[schedID]
+		cur.ID = schedID
+		cur.LastCheckedAt = nowStr
+		if ok {
+			cur.ConsecutiveErrors = 0
+			cur.LastError = ""
+			cur.LastErrorAt = ""
+			cur.LastStatus = "ok"
+		} else {
+			cur.ConsecutiveErrors++
+			msg := strings.TrimSpace(errMsg)
+			if msg == "" {
+				msg = "gatekeeper worker failed"
+			}
+			cur.LastError = store.TruncateRunes(msg, 240)
+			cur.LastErrorAt = nowStr
+			cur.LastStatus = "error"
+		}
+		cursors[schedID] = cur
+		return saveTriggerCursorsUnlocked(vaultDir, cursors)
+	})
 }
 
 func matchCronField(expr string, val, minVal, maxVal int, allowSevenAsZero bool) bool {
@@ -435,16 +518,17 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 	}
 
 	type cursorMutation struct {
-		id            string
-		slotKey       string
-		localDate     string
-		errMsg        string
-		statusNote    string
-		pausedNoSkip  bool
-		skipped       bool
-		spawned       bool
-		nextStdoutSHA string
-		alertSkill    string
+		id             string
+		slotKey        string
+		localDate      string
+		errMsg         string
+		statusNote     string
+		pausedNoSkip   bool
+		skipped        bool
+		spawned        bool
+		preserveErrors bool
+		nextStdoutSHA  string
+		alertSkill     string
 	}
 	var mutations []cursorMutation
 
@@ -470,8 +554,8 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 	for _, cand := range candidates {
 		s := cand.sched
 		slotKey := cand.slotKey
-		if scheduledMode && !forceCheck && !s.IgnoreIdle && RegisteredPresenceSuppressed != nil {
-			if suppressed, reason := RegisteredPresenceSuppressed(vaultDir, s.ID, s.Skill, now); suppressed {
+		if scheduledMode && !forceCheck {
+			if suppressed, reason := checkSchedulePresenceSuppression(vaultDir, s, now); suppressed {
 				zeroTokenSaves++
 				mutations = append(mutations, cursorMutation{
 					id:         s.ID,
@@ -721,12 +805,16 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 				Metadata:     meta,
 			}, now)
 			if enqErr == nil {
+				preserveErr := strings.EqualFold(strings.TrimSpace(s.ID), "sleep-consolidate") ||
+					strings.EqualFold(strings.TrimSpace(s.Skill), "sleep-consolidate") ||
+					s.EffectiveMode() == "daemon_gatekeeper"
 				mutations = append(mutations, cursorMutation{
-					id:            s.ID,
-					slotKey:       slotKey,
-					localDate:     cand.localDate,
-					spawned:       true,
-					nextStdoutSHA: nextStdoutSHA,
+					id:             s.ID,
+					slotKey:        slotKey,
+					localDate:      cand.localDate,
+					spawned:        true,
+					preserveErrors: preserveErr,
+					nextStdoutSHA:  nextStdoutSHA,
 				})
 			}
 		}
@@ -748,9 +836,11 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 						alerts = append(alerts, m)
 					}
 				} else {
-					cur.ConsecutiveErrors = 0
-					cur.LastError = ""
-					cur.LastErrorAt = ""
+					if !(m.spawned && m.preserveErrors) {
+						cur.ConsecutiveErrors = 0
+						cur.LastError = ""
+						cur.LastErrorAt = ""
+					}
 					if m.pausedNoSkip {
 						cur.LastCronSlot = m.slotKey
 						cur.LastStatus = m.statusNote
@@ -767,7 +857,9 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 						if m.localDate != "" {
 							cur.LastLocalDate = m.localDate
 						}
-						cur.LastStatus = "ok"
+						if !m.preserveErrors || cur.ConsecutiveErrors == 0 {
+							cur.LastStatus = "ok"
+						}
 						cur.LastStdoutSHA256 = m.nextStdoutSHA
 						cur.LastTriggeredAt = now.UTC().Format(time.RFC3339)
 					}

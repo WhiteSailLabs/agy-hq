@@ -542,3 +542,43 @@ func TestHandleStopSilentViolationOnlyCountsAutoWorkers(t *testing.T) {
 		t.Fatalf("expected [Auto] dream holder SilentViolations=1, got ok=%v run=%+v", ok, dr)
 	}
 }
+
+func TestNoPromptBypassDenialBackgroundReadOnly(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("ANTIGRAVITY_SOURCE_METADATA", "")
+	vaultDir := t.TempDir()
+	convID := "conv-bgro-noprompt"
+	_, err := taint.Mark(context.Background(), vaultDir, taint.Record{
+		SchemaVersion: taint.SchemaVersion,
+		ConvID:        convID,
+		Source:        "spawn_batch:watch:triage",
+		Grant: &taint.SessionGrant{
+			GrantID:        "bgro-np-1",
+			Profile:        taint.ProfileBackgroundReadOnly,
+			AllowedHQVerbs: []string{"watch manifest", "watch read", "research"},
+			ExpiresAt:      time.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339),
+		},
+	})
+	if err != nil {
+		t.Fatalf("taint.Mark: %v", err)
+	}
+
+	raw, _ := json.Marshal(map[string]interface{}{
+		"conversationId": convID,
+		"toolCall": map[string]interface{}{
+			"name": "run_command",
+			"args": map[string]interface{}{
+				"BypassSandbox": true,
+				"CommandLine":   "hq research gh-pr-view -- -R owner/repo 42",
+			},
+		},
+	})
+	resp := runPreToolRaw(t, vaultDir, raw)
+	if resp["decision"] != "deny" {
+		t.Fatalf("expected NI-5 deny for ProfileBackgroundReadOnly BypassSandbox, got %+v", resp)
+	}
+	reason, _ := resp["reason"].(string)
+	if !strings.Contains(reason, "No-Prompt") || !strings.Contains(reason, "background read-only") || !strings.Contains(reason, "RESEARCH_BROKER_UNAVAILABLE") {
+		t.Fatalf("expected background_read_only NI-5 guidance, got %q", reason)
+	}
+}

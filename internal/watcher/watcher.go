@@ -13,10 +13,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/connector"
@@ -31,12 +31,21 @@ import (
 )
 
 const (
-	StateSchemaVersion = 1
-	MaxAckedHistory    = 1024
-	MaxPoisonedHistory = 512
-	DefaultMaxPages    = 3
-	HardCapMaxPages    = 10
-	DefaultPageSize    = 50
+	StateSchemaVersion          = 1
+	MaxAckedHistory             = 1024
+	MaxPoisonedHistory          = 512
+	DefaultMaxPages             = 3
+	HardCapMaxPages             = 10
+	DefaultPageSize             = 50
+	PrecheckPerConnectorTimeout = 25 * time.Second
+	WatcherEventMaxAttempts     = 3
+	DefaultWatcherDeferDelay    = 5 * time.Minute
+	DefaultWatcherDeferMaxAge   = 24 * time.Hour
+
+	MaxBgReadOnlyThreadsPerBatch     = 12
+	BgReadOnlyDefaultThreadBytes     = 8 * 1024
+	BgReadOnlyFullThreadBytes        = 32 * 1024
+	MaxBgReadOnlyFullThreadsPerBatch = 2
 )
 
 var (
@@ -75,6 +84,20 @@ type AccountWatchState struct {
 	LastStatus              string                   `json:"last_status,omitempty"`
 	LastError               string                   `json:"last_error,omitempty"`
 	LastPolledAt            string                   `json:"last_polled_at,omitempty"`
+	LastSuccessfulPollAt    string                   `json:"last_successful_poll_at,omitempty"`
+	LastNonEmptyPollAt      string                   `json:"last_non_empty_poll_at,omitempty"`
+	ConsecutiveZeroPolls    int                      `json:"consecutive_zero_polls,omitempty"`
+	AuthVerifiedAt          string                   `json:"auth_verified_at,omitempty"`
+	FirstSeenAt             string                   `json:"first_seen_at,omitempty"`
+}
+
+// ConfiguredPollTarget identifies an enabled pollable (connector, account) pair.
+type ConfiguredPollTarget struct {
+	Connector        string    `json:"connector"`
+	Account          string    `json:"account"`
+	RequiresDesktop  bool      `json:"requires_desktop,omitempty"`
+	StrictQuarantine bool      `json:"strict_quarantine,omitempty"`
+	ConfiguredAt     time.Time `json:"configured_at,omitempty"`
 }
 
 // State persists `<vault>/memory/watcher/state.json` under `store.RankWatcher`.
@@ -85,12 +108,14 @@ type State struct {
 
 // PrecheckOptions configures `hq watch precheck`.
 type PrecheckOptions struct {
-	ConnectorFilter   string
-	AccountFilter     string
-	DesktopOnly       bool
-	AllowDesktopScope bool
-	DryRun            bool
-	Now               time.Time
+	ConnectorFilter        string
+	AccountFilter          string
+	DesktopOnly            bool
+	AllowDesktopScope      bool
+	ForceBypassCooldown    bool // bypasses CooldownUntil, PausedConfigHash, and ScopeCooldowns for manual recovery
+	SkipDesktopUnavailable bool // skips non-ready requires_desktop_session accounts without ConsecutiveDesktopPause++
+	DryRun                 bool
+	Now                    time.Time
 }
 
 // AccountPrecheckResult summarizes a single `(connector, account)` poll outcome.
@@ -493,6 +518,78 @@ func SanitizeUntrustedBody(raw string) string {
 	return strings.TrimSpace(b.String())
 }
 
+// ListConfiguredPollTargets returns enabled pollable (connector, account) pairs strictly
+// filtered to connectors with Capabilities.Poll.Enabled && Instance.IsEnabled(), excluding
+// query-only connectors (e.g. gcalendar) and unconfigured built-in mock-only fallbacks.
+func ListConfiguredPollTargets(vaultDir string) ([]ConfiguredPollTarget, error) {
+	resolvedList, err := connector.ListConnectors(vaultDir)
+	if err != nil {
+		return nil, err
+	}
+	var out []ConfiguredPollTarget
+	for _, rc := range resolvedList {
+		if rc.Manifest.Capabilities.Poll == nil || !rc.Manifest.Capabilities.Poll.Enabled || !rc.Instance.IsEnabled() {
+			continue
+		}
+		var accts []string
+		if len(rc.Instance.Accounts) > 0 {
+			for k, acc := range rc.Instance.Accounts {
+				if acc.IsEnabled() {
+					accts = append(accts, k)
+				}
+			}
+			sort.Strings(accts)
+		} else if rc.SourceID != "builtin" {
+			accts = []string{"default"}
+		}
+		var configuredAt time.Time
+		if fi, sErr := os.Stat(filepath.Join(vaultDir, "private", "connectors", rc.ID, "instance.json")); sErr == nil && !fi.IsDir() {
+			configuredAt = fi.ModTime().UTC()
+		}
+		for _, acct := range accts {
+			out = append(out, ConfiguredPollTarget{
+				Connector:        rc.ID,
+				Account:          acct,
+				RequiresDesktop:  rc.EffectiveRequiresDesktopSession(vaultDir, acct),
+				StrictQuarantine: rc.Instance.Accounts[acct].StrictQuarantine,
+				ConfiguredAt:     configuredAt,
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Connector != out[j].Connector {
+			return out[i].Connector < out[j].Connector
+		}
+		return out[i].Account < out[j].Account
+	})
+	return out, nil
+}
+
+func loadOpenTaintedOutboxThreads(vaultDir string) map[string]bool {
+	items, err := outbox.LoadAll(vaultDir)
+	if err != nil || len(items) == 0 {
+		return nil
+	}
+	out := make(map[string]bool)
+	for _, it := range items {
+		if !it.Tainted || isClosedOutboxCardStatus(it.Status) {
+			continue
+		}
+		c := strings.ToLower(strings.TrimSpace(it.Connector))
+		tk := taint.NormThreadKey(c, it.ThreadKey)
+		if c == "" || tk == "" {
+			continue
+		}
+		a := strings.ToLower(strings.TrimSpace(it.Account))
+		if a == "" {
+			a = "default"
+		}
+		out[events.FormatThreadRef(c, a, tk)] = true
+		out[c+":"+tk] = true
+	}
+	return out
+}
+
 func resolveAccountsToPoll(vaultDir string, rc connector.ResolvedConnector, acctFilter string) []string {
 	acctFilter = strings.TrimSpace(acctFilter)
 	if len(rc.Instance.Accounts) > 0 {
@@ -606,27 +703,40 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		cfgHash := configFingerprint(tgt.rc, tgt.acct)
 
 		tasks[idx] = func(pCtx context.Context) rawPollOutcome {
-			if curAcctState.PausedConfigHash != "" && curAcctState.PausedConfigHash == cfgHash {
+			if opts.SkipDesktopUnavailable && !allowDesktop && tgt.rc.EffectiveRequiresDesktopSession(vaultDir, tgt.acct) {
 				return rawPollOutcome{
 					target:     tgt,
 					cfgHash:    cfgHash,
 					skipped:    true,
-					skipStatus: "paused (permanent error; awaiting config update)",
+					skipStatus: "desktop_scope_unavailable",
 				}
 			}
-			if untilT, cooling := IsCoolingDown(curAcctState.CooldownUntil, now); cooling {
-				codeLabel := curAcctState.CooldownCode
-				if codeLabel == "" {
-					codeLabel = "backoff"
+			if !opts.ForceBypassCooldown {
+				if curAcctState.PausedConfigHash != "" && curAcctState.PausedConfigHash == cfgHash {
+					return rawPollOutcome{
+						target:     tgt,
+						cfgHash:    cfgHash,
+						skipped:    true,
+						skipStatus: "paused (permanent error; awaiting config update)",
+					}
 				}
-				return rawPollOutcome{
-					target:        tgt,
-					cfgHash:       cfgHash,
-					skipped:       true,
-					skipStatus:    fmt.Sprintf("cooldown (%s until %s)", codeLabel, untilT.UTC().Format(time.RFC3339)),
-					cooldownUntil: untilT.UTC().Format(time.RFC3339),
+				if untilT, cooling := IsCoolingDown(curAcctState.CooldownUntil, now); cooling {
+					codeLabel := curAcctState.CooldownCode
+					if codeLabel == "" {
+						codeLabel = "backoff"
+					}
+					return rawPollOutcome{
+						target:        tgt,
+						cfgHash:       cfgHash,
+						skipped:       true,
+						skipStatus:    fmt.Sprintf("cooldown (%s until %s)", codeLabel, untilT.UTC().Format(time.RFC3339)),
+						cooldownUntil: untilT.UTC().Format(time.RFC3339),
+					}
 				}
 			}
+			connCtx, connCancel := context.WithTimeout(pCtx, PrecheckPerConnectorTimeout)
+			defer connCancel()
+
 			maxPages := tgt.rc.Manifest.Capabilities.Poll.MaxPages
 			if maxPages <= 0 {
 				maxPages = DefaultMaxPages
@@ -650,7 +760,7 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 				hasMore := false
 
 				for page := 0; page < maxPages; page++ {
-					resp, pErr := connector.PollWithParams(pCtx, vaultDir, tgt.rc.FQID, tgt.acct, cursor, pageToken, pageSize, extraParams, allowDesktop)
+					resp, pErr := connector.PollWithParams(connCtx, vaultDir, tgt.rc.FQID, tgt.acct, cursor, pageToken, pageSize, extraParams, allowDesktop)
 					if pErr != nil {
 						return pageItems, nextCur, partial, hasMore, degraded, pErr
 					}
@@ -711,7 +821,7 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 					if viewName == "" {
 						continue
 					}
-					if curAcctState.ScopeCooldowns != nil {
+					if !opts.ForceBypassCooldown && curAcctState.ScopeCooldowns != nil {
 						if sc, ok := curAcctState.ScopeCooldowns[viewName]; ok {
 							if untilT, cooling := IsCoolingDown(sc.CooldownUntil, now); cooling {
 								if degraded == nil {
@@ -824,11 +934,13 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 
 	outcomes := connector.RunPool(ctx, connector.DefaultMaxWorkers, tasks)
 
-	// 3. Load WaitingOn thread keys + active Goal tokens (RankGoals = 50) & priority patterns outside RankWatcher
+	// 3. Load WaitingOn thread keys + active Goal tokens (RankGoals = 50), structured precheck rules,
+	// open tainted outbox threads (RankOutbox = 60), & priority patterns outside RankWatcher.
 	waitingSet, goalTokens := loadWaitingAndGoalSignals(ctx, vaultDir)
 	priorityPatterns := loadPriorityPatterns(vaultDir)
 	excludePatterns := loadExcludePatterns(vaultDir)
-	topOfMindTopics := loadTopOfMindLite(vaultDir)
+	structRules := LoadStructuredPrecheckRules(vaultDir)
+	openCardThreads := loadOpenTaintedOutboxThreads(vaultDir)
 	proactiveCfg := proactive.LoadConfig(vaultDir)
 	type pendingBundleSpec struct {
 		connID    string
@@ -836,9 +948,17 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		threadKey string
 		subject   string
 		sender    string
+		snippet   string
 		meta      map[string]string
 	}
 	var bundleSpecs []pendingBundleSpec
+	liveItemMeta := make(map[string]map[string]string)
+	type filterMetricKey struct {
+		conn   string
+		reason string
+	}
+	precheckFilteredCounts := make(map[filterMetricKey]int)
+	polledCountsByConn := make(map[string]int)
 
 	var eventsBatch []events.Event
 	var pendingOutbox []outbox.OutboxItem
@@ -848,6 +968,8 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		key                string
 		connID             string
 		acct               string
+		targetRC           connector.ResolvedConnector
+		polledItemCount    int
 		newCursor          string
 		preserveCursor     bool
 		viewCursors        map[string]string
@@ -978,6 +1100,10 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		ackedSet := sliceSet(prevAcct.AckedItemIDs)
 		poisonSet := sliceSet(prevAcct.PoisonedItems)
 		seenInPoll := make(map[string]bool)
+		accCfg := out.target.rc.Instance.Accounts[acct]
+		if len(out.items) > 0 {
+			polledCountsByConn[connID] += len(out.items)
+		}
 
 		var enqIDs []string
 		var autoAcked []string
@@ -1005,8 +1131,38 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 			if !ValidateItemIdentifier(itemID) || !ValidateItemIdentifier(threadKey) {
 				continue
 			}
+			if len(item.Meta) > 0 {
+				liveItemMeta[events.FormatThreadRef(connID, acct, threadKey)] = item.Meta
+			}
 			if matchesExcludePatterns(item, excludePatterns) {
 				excluded++
+				precheckFilteredCounts[filterMetricKey{conn: connID, reason: "exclude_pattern"}]++
+				continue
+			}
+			if matchedRule, ok := MatchStructuredPrecheckRule(connID, item, structRules); ok {
+				precheckFilteredCounts[filterMetricKey{conn: connID, reason: matchedRule.Source + "_" + matchedRule.Directive}]++
+				if matchedRule.Action == RuleActionDrop {
+					excluded++
+					continue
+				}
+				rollups++
+				autoAcked = append(autoAcked, itemID)
+				subj := SanitizeBoundedSubject(item.SubjectOrRoom, 100)
+				if subj == "" {
+					subj = itemID
+				}
+				pendingOutbox = append(pendingOutbox, outbox.OutboxItem{
+					SourceSkill:  "inbox-triage",
+					Scope:        fmt.Sprintf("watch:%s:%s", connID, acct),
+					Tier:         outbox.TierBriefRollup,
+					Tainted:      true,
+					Connector:    connID,
+					Account:      acct,
+					ThreadKey:    threadKey,
+					DowngradedBy: "learned_rule:" + matchedRule.Directive,
+					Title:        fmt.Sprintf("Filtered %s update (%s)", connID, acct),
+					Summary:      fmt.Sprintf("[%s:%s thread=%s] %s", connID, acct, threadKey, subj),
+				})
 				continue
 			}
 			if seenInPoll[itemID] || ackedSet[itemID] || poisonSet[itemID] {
@@ -1018,8 +1174,10 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 			isPriority := matchesPriorityRules(item, priorityPatterns)
 			isGoalMatch := matchesActiveGoal(item, goalTokens)
 			isActionCue := hasActionableSubjectSignal(item)
+			normTK := taint.NormThreadKey(connID, threadKey)
+			isMatchedOpenCard := openCardThreads[events.FormatThreadRef(connID, acct, normTK)] || openCardThreads[strings.ToLower(connID)+":"+normTK]
 
-			if item.IsAutomated && !item.HasSecurityOverride && !item.HasSchedule && !isWaiting && !isPriority && !isGoalMatch && !isActionCue {
+			if item.IsAutomated && !item.HasSecurityOverride && !item.HasSchedule && !isWaiting && !isPriority && !isGoalMatch && !isActionCue && !isMatchedOpenCard {
 				rollups++
 				autoAcked = append(autoAcked, itemID)
 				subj := SanitizeBoundedSubject(item.SubjectOrRoom, 100)
@@ -1041,38 +1199,55 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 			}
 
 			itemTier := "quick"
-			var signalFlags []string
+			var promptSignals []string
+			var metaSignals []string
+			addSignal := func(name string) {
+				promptSignals = append(promptSignals, name+"=true")
+				metaSignals = append(metaSignals, name+"=true", name)
+			}
 			if isWaiting {
-				signalFlags = append(signalFlags, "waiting_on_reply=true")
+				addSignal("waiting_on_reply")
 			}
 			if isGoalMatch {
-				signalFlags = append(signalFlags, "active_goal_match=true")
+				addSignal("active_goal_match")
 			}
 			if isActionCue {
-				signalFlags = append(signalFlags, "deadline_or_action_cue=true")
+				addSignal("deadline_or_action_cue")
 			}
 			if item.HasSchedule {
-				signalFlags = append(signalFlags, "schedule_or_invite=true")
+				addSignal("schedule_or_invite")
 			}
 			if isPriority {
-				signalFlags = append(signalFlags, "priority_rule=true")
+				addSignal("priority_rule")
 			}
 			if item.HasSecurityOverride {
-				signalFlags = append(signalFlags, "security_alert=true")
+				addSignal("security_alert")
+			}
+			if isMatchedOpenCard {
+				addSignal("matched_open_card")
+			}
+			if item.IsDirect || item.IsMention {
+				addSignal("direct_or_mention")
+			}
+			if strings.EqualFold(strings.TrimSpace(item.Meta["ci_state"]), "FAILURE") {
+				addSignal("ci_failure")
+			}
+			if strings.EqualFold(strings.TrimSpace(item.Meta["review_decision"]), "CHANGES_REQUESTED") {
+				addSignal("changes_requested")
 			}
 			expiredOffer := approvals.FindUnrestagedExpiredOfferForThread(vaultDir, connID, acct, threadKey, 30*24*time.Hour, now)
 			if expiredOffer != nil {
-				signalFlags = append(signalFlags, "prior_staged_reply_expired_unsent=true")
+				addSignal("prior_staged_reply_expired_unsent")
 			}
-			if len(signalFlags) > 0 {
+			if len(promptSignals) > 0 {
 				itemTier = "routine"
 			}
 			dedupSum := sha256.Sum256([]byte(connID + "\x00" + acct + "\x00" + itemID))
 			dedupKey := fmt.Sprintf("watch:%s:%s:%s", connID, acct, hex.EncodeToString(dedupSum[:12]))
 
 			signalHint := ""
-			if len(signalFlags) > 0 {
-				signalHint = fmt.Sprintf(" [Precheck Urgency Signals: %s — use `--tier=interrupt` if actionable or time-sensitive.]", strings.Join(signalFlags, ", "))
+			if len(promptSignals) > 0 {
+				signalHint = fmt.Sprintf(" [Precheck Urgency Signals: %s — use `--tier=interrupt` if actionable or time-sensitive.]", strings.Join(promptSignals, ", "))
 			}
 			expiredPropID := ""
 			if expiredOffer != nil {
@@ -1087,18 +1262,25 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 			// Opaque IDs ONLY in Title & Prompt — zero Sender/Subject/Body text
 			title := fmt.Sprintf("[Auto] Channel Triage (%s:%s · %s)", connID, acct, itemID)
 			prompt := fmt.Sprintf(
-				"Activate the inbox-triage skill to process quarantined channel item %s on connector=%s account=%s thread=%s.%s "+
-					"Read content strictly via `hq watch read --connector=%s --account=%s --thread=%s` (single canonical `hq` commands only — never use shell `for` loops, `;`, `&&`, or pipes; pass comma-separated `--thread=t1,t2` to batch multiple threads), "+
-					"stage any outbound reply via `hq offer stage`, record findings via `hq outbox add` (`--tier=interrupt` for actionable replies, active-goal deadlines, schedule changes, or urgent family/school/ops alerts), "+
-					"and acknowledge completion via `hq watch ack --item=%s` (or `hq watch ack --all` once all items in the batch are processed).",
+				"Activate the inbox-triage skill to process channel item %s on connector=%s account=%s thread=%s.%s "+
+					"Run `hq watch manifest` first, selectively read actionable threads via `hq watch read --connector=%s --account=%s --thread=%s` (single canonical `hq` commands only — never use shell `for` loops, `;`, `&&`, or pipes), "+
+					"record findings via `hq outbox add` (`--tier=interrupt` for actionable replies, active-goal deadlines, schedule changes, or urgent alerts), "+
+					"and acknowledge each item explicitly via `hq watch ack --item=%s:%s:%s`.",
 				itemID, connID, acct, threadKey, signalHint,
 				connID, acct, threadKey,
-				itemID,
+				strings.ToLower(strings.TrimSpace(connID)), strings.ToLower(strings.TrimSpace(acct)), itemID,
 			)
 			resolvedModel := routing.Resolve(vaultDir, routing.Request{
 				Prompt:       prompt,
 				ExplicitTier: itemTier,
 			}).ModelID
+
+			scopeKey := "watch:triage"
+			authzProfile := taint.ProfileBackgroundReadOnly
+			if accCfg.StrictQuarantine {
+				scopeKey = fmt.Sprintf("watch:quarantined:%s:%s", connID, acct)
+				authzProfile = "quarantined_reader"
+			}
 
 			evMeta := map[string]string{
 				"requires_ack":           "1",
@@ -1108,40 +1290,26 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 				"item_key":               itemID,
 				"thread_key":             threadKey,
 				"tier":                   itemTier,
+				"authz_profile":          authzProfile,
 				"trigger":                fmt.Sprintf("watch:%s:%s", connID, acct),
 				"action_label":           fmt.Sprintf("%s:%s/%s -> /inbox-triage", connID, acct, itemID),
 				"expired_prior_proposal": expiredPropID,
 			}
-			// RFC-0038 Stage A: deterministic 0-token cross-source opportunity score (no raw prose persisted in metadata).
-			tomHits := matchTopOfMindLabels(topOfMindTopics, item.SubjectOrRoom+" "+item.Sender+" "+threadKey, 1)
-			stageA := proactive.ScoreOpportunity(proactive.ScoreInput{
-				TopOfMindMatch:          len(tomHits) > 0,
-				GoalOrWaitingMatch:      isWaiting || isGoalMatch,
-				DirectOrMentionOrReview: item.IsDirect || item.IsMention || item.ViewName == "poll_reviews",
-				PriorityRuleMatch:       isPriority,
-				SecurityAlert:           item.HasSecurityOverride,
-				ScheduleOrInvite:        item.HasSchedule,
-				ActionCue:               isActionCue,
-				CIState:                 item.Meta["ci_state"],
-				ReviewDecision:          item.Meta["review_decision"],
-				Now:                     now,
-			}, proactiveCfg.PrepScoreThreshold)
-			evMeta["relevance_score"] = strconv.Itoa(stageA.Score)
-			if len(signalFlags) > 0 {
-				evMeta["signal_flags"] = strings.Join(signalFlags, ",")
+			if !accCfg.StrictQuarantine {
+				evMeta["max_runtime"] = "10m"
+				evMeta["lease_ttl"] = "5m"
 			}
-			if stageA.RouteToPrep {
-				evMeta["prep_recommended"] = "true"
-			} else {
-				evMeta["prep_recommended"] = "false"
+			if len(metaSignals) > 0 {
+				evMeta["signal_flags"] = strings.Join(metaSignals, ",")
 			}
-			if proactiveCfg.WorkAheadEnabled {
+			if proactiveCfg.WorkAheadEnabled || !accCfg.StrictQuarantine {
 				bundleSpecs = append(bundleSpecs, pendingBundleSpec{
 					connID:    connID,
 					account:   acct,
 					threadKey: threadKey,
 					subject:   item.SubjectOrRoom,
 					sender:    item.Sender,
+					snippet:   item.Body,
 					meta:      item.Meta,
 				})
 			}
@@ -1159,12 +1327,13 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 				Source:               "connector:" + connID,
 				DedupKey:             dedupKey,
 				DedupIncludesDropped: true,
-				ScopeKey:             fmt.Sprintf("watch:%s:%s", connID, acct),
+				ScopeKey:             scopeKey,
 				Skill:                "inbox-triage",
 				Model:                resolvedModel,
 				Title:                title,
 				Prompt:               prompt,
 				TaintOnSpawn:         true,
+				MaxAttempts:          WatcherEventMaxAttempts,
 				Metadata:             evMeta,
 			})
 			enqIDs = append(enqIDs, itemID)
@@ -1206,6 +1375,8 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 			key:             aKey,
 			connID:          connID,
 			acct:            acct,
+			targetRC:        out.target.rc,
+			polledItemCount: len(out.items),
 			newCursor:       out.nextCursor,
 			preserveCursor:  preserveCursor,
 			viewCursors:     out.viewCursors,
@@ -1259,9 +1430,19 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		return summary, nil
 	}
 
-	// 4. Single locked EnqueueBatch call (RankEvents = 40) BEFORE advancing PollCursor
+	// 3b. Assemble ContextBundles / manifest snippets BEFORE EnqueueBatchNoWake (RFC-0041 §3.1 race fix).
+	for _, bs := range bundleSpecs {
+		_, _ = BuildAndSaveContextBundleWithSnippet(vaultDir, bs.connID, bs.account, bs.threadKey, bs.subject, bs.sender, bs.snippet, bs.meta, now)
+	}
+
+	// 4. Single locked EnqueueBatchNoWake call (RankEvents = 40) BEFORE advancing PollCursor;
+	// TriggerWake() is withheld until Step 6 cursor commit and Step 7 pre-staging complete.
+	var storedEvents []events.Event
+	dedupCount := 0
 	if len(eventsBatch) > 0 {
-		if _, _, enqErr := events.EnqueueBatch(vaultDir, eventsBatch, now); enqErr != nil {
+		var enqErr error
+		storedEvents, dedupCount, enqErr = events.EnqueueBatchNoWake(vaultDir, eventsBatch, now)
+		if enqErr != nil {
 			return summary, enqErr
 		}
 	}
@@ -1306,8 +1487,16 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		}
 	}
 
-	// 6. Commit PollCursor & error counters under RankWatcher (30)
+	// 6. Commit PollCursor, liveness timestamps & error counters under RankWatcher (30)
 	nowStr := now.UTC().Format(time.RFC3339)
+	type zeroProbeCandidate struct {
+		rc       connector.ResolvedConnector
+		acct     string
+		stateKey string
+		accState AccountWatchState
+	}
+	var zeroProbeCands []zeroProbeCandidate
+
 	err = store.With(ctx, store.RankWatcher, stateLockPath(vaultDir), func(_ context.Context) error {
 		st, lErr := loadStateUnlocked(vaultDir)
 		if lErr != nil {
@@ -1318,7 +1507,19 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 			cur.Connector = mut.connID
 			cur.Account = mut.acct
 			cur.LastPolledAt = nowStr
+			if strings.TrimSpace(cur.FirstSeenAt) == "" {
+				cur.FirstSeenAt = nowStr
+			}
+			prevLastSuccessful := cur.LastSuccessfulPollAt
 			if mut.resetErrors {
+				cur.LastSuccessfulPollAt = nowStr
+				if mut.polledItemCount > 0 {
+					cur.LastNonEmptyPollAt = nowStr
+					cur.ConsecutiveZeroPolls = 0
+					cur.AuthVerifiedAt = nowStr
+				} else {
+					cur.ConsecutiveZeroPolls++
+				}
 				if !mut.preserveCursor {
 					if mut.newCursor != "" {
 						cur.PollCursor = mut.newCursor
@@ -1369,6 +1570,16 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 					cur.LastStatus = "ok"
 				}
 				cur.LastError = ""
+				if mut.polledItemCount == 0 {
+					probeState := cur
+					probeState.LastSuccessfulPollAt = prevLastSuccessful
+					zeroProbeCands = append(zeroProbeCands, zeroProbeCandidate{
+						rc:       mut.targetRC,
+						acct:     mut.acct,
+						stateKey: mut.key,
+						accState: probeState,
+					})
+				}
 			} else if mut.desktopIdlePause {
 				if mut.desktopOpenStalled {
 					cur.ConsecutiveDesktopPause++
@@ -1421,7 +1632,7 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		return nil
 	})
 	if err == nil && !opts.DryRun {
-		// 7. Post-commit best-effort thread pre-staging & trusted Context Bundles (RFC-0036 P1-4 / RFC-0038 §4.4).
+		// 7. Post-commit best-effort desktop thread pre-staging (RFC-0036 P1-4).
 		if allowDesktop {
 			stagedBy := "daemon_precheck"
 			if opts.DesktopOnly {
@@ -1433,14 +1644,67 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 				}
 			}
 		}
-		for _, bs := range bundleSpecs {
-			_, _ = BuildAndSaveContextBundle(vaultDir, bs.connID, bs.account, bs.threadKey, bs.subject, bs.sender, bs.meta, now)
+
+		// 8. Signal daemon wake strictly AFTER Step 6 cursor commit + Step 7 pre-staging complete (RFC-0041 §3.1).
+		if len(storedEvents) > dedupCount {
+			events.TriggerWake()
+		}
+
+		// 9. Tier-0 0-token corroborated card auto-settlement & OBS-1c silent-zero probes (outside all locks).
+		_ = AutoSettleCorroboratedCards(ctx, vaultDir, liveItemMeta, allowDesktop, now)
+
+		if len(zeroProbeCands) > 0 {
+			loc := resolveWatcherLocation(vaultDir, now)
+			for _, cand := range zeroProbeCands {
+				if !NeedsSilentZeroProbe(cand.accState, now, loc) {
+					continue
+				}
+				probe := RunSilentZeroProbe(ctx, vaultDir, cand.rc, cand.acct, cand.accState, allowDesktop, now)
+				if probe.Status == "cursor_drift" || probe.Status == "auth_expired" || probe.Status == "error" {
+					_ = store.With(ctx, store.RankWatcher, stateLockPath(vaultDir), func(_ context.Context) error {
+						st, lErr := loadStateUnlocked(vaultDir)
+						if lErr != nil {
+							return lErr
+						}
+						cur := st.Accounts[cand.stateKey]
+						cur.LastStatus = "error:" + probe.Status
+						cur.LastError = probe.Error
+						if probe.Status == "auth_expired" {
+							cur.AuthNoticeActive = true
+						}
+						st.Accounts[cand.stateKey] = cur
+						return saveStateUnlocked(vaultDir, st)
+					})
+					for i := range summary.Results {
+						if summary.Results[i].Connector == cand.rc.ID && summary.Results[i].Account == cand.acct {
+							summary.Results[i].Status = "error:" + probe.Status
+							summary.Results[i].ErrorCode = probe.Status
+							summary.Results[i].ErrorMessage = probe.Error
+						}
+					}
+				}
+			}
+		}
+
+		// 10. Emit OBS-2 proactive.funnel.* counters strictly OUTSIDE all locks.
+		for connID, n := range polledCountsByConn {
+			if n > 0 {
+				metrics.Count(vaultDir, "proactive.funnel.polled", float64(n), metrics.Attr("connector", connID))
+			}
+		}
+		for fk, n := range precheckFilteredCounts {
+			if n > 0 {
+				metrics.Count(vaultDir, "proactive.funnel.precheck_filtered", float64(n), metrics.Attr("connector", fk.conn), metrics.Attr("reason", fk.reason))
+			}
+		}
+		if newlyEnq := len(storedEvents) - dedupCount; newlyEnq > 0 {
+			metrics.Count(vaultDir, "proactive.funnel.enqueued", float64(newlyEnq))
 		}
 	}
 	return summary, err
 }
 
-const MaxWatchReadThreads = 16
+const MaxWatchReadThreads = 25
 
 func metadataContainsItemID(meta map[string]string, target string) bool {
 	if meta == nil || target == "" {
@@ -1479,6 +1743,9 @@ func collectEventItemKeys(meta map[string]string) []string {
 }
 
 func itemAllowedByLeasedOrTaintedScope(connID, acct, targetKey string, leased []events.Event, rec taint.Record, alreadyTainted bool) error {
+	if alreadyTainted && rec.IsFailClosed() {
+		return fmt.Errorf("quarantined session scope violation: tainted session is fail-closed (source=%s)", rec.Source)
+	}
 	normTarget := taint.NormThreadKey(connID, targetKey)
 	if len(leased) > 0 {
 		hasWatcherLease := false
@@ -1492,7 +1759,7 @@ func itemAllowedByLeasedOrTaintedScope(connID, acct, targetKey string, leased []
 			}
 			hasWatcherLease = true
 			evAcct := strings.TrimSpace(ev.Metadata["account"])
-			if evConn != connID || (evAcct != "" && acct != "" && evAcct != acct) {
+			if !strings.EqualFold(evConn, connID) || (evAcct != "" && acct != "" && !strings.EqualFold(evAcct, acct)) {
 				continue
 			}
 			if metadataContainsItemID(ev.Metadata, targetKey) || metadataContainsItemID(ev.Metadata, normTarget) ||
@@ -1505,13 +1772,38 @@ func itemAllowedByLeasedOrTaintedScope(connID, acct, targetKey string, leased []
 		}
 	}
 	if alreadyTainted {
-		if strings.HasPrefix(rec.Source, "fail_closed:") || len(rec.ItemKeys) == 0 {
+		// v2 composite ScopedTargets validation (ProfileBackgroundReadOnly and multi-connector grants).
+		scopedTargets := rec.ScopedTargets
+		if len(scopedTargets) == 0 && rec.Grant != nil {
+			scopedTargets = rec.Grant.ScopedTargets
+		}
+		if len(scopedTargets) > 0 {
+			for _, st := range scopedTargets {
+				if !strings.EqualFold(strings.TrimSpace(st.Connector), connID) {
+					continue
+				}
+				if strings.TrimSpace(st.Account) != "" && acct != "" && !strings.EqualFold(strings.TrimSpace(st.Account), acct) {
+					continue
+				}
+				if normTarget != "" && taint.NormThreadKey(connID, st.ThreadKey) == normTarget {
+					return nil
+				}
+				for _, id := range st.ItemIDs {
+					if id == targetKey || (normTarget != "" && taint.NormThreadKey(connID, id) == normTarget) {
+						return nil
+					}
+				}
+			}
+			return fmt.Errorf("quarantined session scope violation: %s:%s target %q is not in bound scoped_targets", connID, acct, targetKey)
+		}
+		// Legacy v1 single-connector fallback when ScopedTargets is empty.
+		if len(rec.ItemKeys) == 0 {
 			return fmt.Errorf("quarantined session scope violation: tainted session has no bound item keys (source=%s)", rec.Source)
 		}
-		if rec.Connector != "" && rec.Connector != connID {
+		if rec.Connector != "" && !strings.EqualFold(rec.Connector, connID) {
 			return fmt.Errorf("quarantined session scope violation: locked to connector %q (got %q)", rec.Connector, connID)
 		}
-		if rec.Account != "" && acct != "" && rec.Account != acct {
+		if rec.Account != "" && acct != "" && !strings.EqualFold(rec.Account, acct) {
 			return fmt.Errorf("quarantined session scope violation: locked to account %q (got %q)", rec.Account, acct)
 		}
 		for _, k := range rec.ItemKeys {
@@ -1522,6 +1814,128 @@ func itemAllowedByLeasedOrTaintedScope(connID, acct, targetKey string, leased []
 		return fmt.Errorf("quarantined session scope violation: target %q is not in bound batch keys %v", targetKey, rec.ItemKeys)
 	}
 	return nil
+}
+
+type bgReadBudgetState struct {
+	SchemaVersion int      `json:"schema_version"`
+	StagedAt      string   `json:"staged_at"`
+	ConvID        string   `json:"conv_id"`
+	ThreadsRead   []string `json:"threads_read,omitempty"`
+	FullThreads   []string `json:"full_threads,omitempty"`
+}
+
+func bgReadBudgetPath(vaultDir, convID string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(convID))))
+	return filepath.Join(WatchStageRoot(vaultDir), "read_budgets", hex.EncodeToString(sum[:16])+".json")
+}
+
+func loadBgReadBudget(vaultDir, convID string) bgReadBudgetState {
+	p := bgReadBudgetPath(vaultDir, convID)
+	fi, err := os.Lstat(p)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return bgReadBudgetState{SchemaVersion: WatchStageSchemaVersion, ConvID: convID}
+	}
+	f, err := store.OpenReadNoFollow(p)
+	if err != nil {
+		return bgReadBudgetState{SchemaVersion: WatchStageSchemaVersion, ConvID: convID}
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil || !store.VerifyOwnedPrivateFile(stat) || stat.Size() > 64*1024 {
+		return bgReadBudgetState{SchemaVersion: WatchStageSchemaVersion, ConvID: convID}
+	}
+	var st bgReadBudgetState
+	if json.NewDecoder(f).Decode(&st) != nil {
+		return bgReadBudgetState{SchemaVersion: WatchStageSchemaVersion, ConvID: convID}
+	}
+	st.SchemaVersion = WatchStageSchemaVersion
+	st.ConvID = convID
+	return st
+}
+
+func saveBgReadBudget(vaultDir string, st bgReadBudgetState, now time.Time) error {
+	if err := checkVaultSchemaForStage(vaultDir); err != nil {
+		return err
+	}
+	if err := EnsureWatchStageDirs(vaultDir); err != nil {
+		return err
+	}
+	dir := filepath.Join(WatchStageRoot(vaultDir), "read_budgets")
+	if err := checkDirNotSymlinkIfExists(dir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	st.SchemaVersion = WatchStageSchemaVersion
+	st.StagedAt = now.UTC().Format(time.RFC3339)
+	return store.WriteJSONAtomic(bgReadBudgetPath(vaultDir, st.ConvID), st, 0o600)
+}
+
+func mergeUniqueRefs(existing, additions []string) []string {
+	seen := make(map[string]bool, len(existing)+len(additions))
+	out := make([]string, 0, len(existing)+len(additions))
+	for _, s := range existing {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, s := range additions {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func truncateThreadForBgReadOnly(qt connector.QuarantinedThread, maxBytes int, isFull bool) connector.QuarantinedThread {
+	if maxBytes <= 0 || len(qt.Messages) == 0 {
+		return qt
+	}
+	total := 0
+	for _, m := range qt.Messages {
+		total += len(m.Body)
+	}
+	if total <= maxBytes {
+		return qt
+	}
+	cp := qt
+	cp.Messages = append([]connector.QuarantinedMessage(nil), qt.Messages...)
+	rem := maxBytes
+	omitted := 0
+	lastTruncIdx := len(cp.Messages) - 1
+	// Allocate budget newest-first so the latest message is preserved over stale quoted history.
+	for i := len(cp.Messages) - 1; i >= 0; i-- {
+		body := cp.Messages[i].Body
+		if len(body) <= rem {
+			rem -= len(body)
+			continue
+		}
+		if rem == 0 {
+			omitted += len(body)
+			cp.Messages[i].Body = ""
+			lastTruncIdx = i
+			continue
+		}
+		cut := rem
+		for cut > 0 && !utf8.RuneStart(body[cut]) {
+			cut--
+		}
+		omitted += len(body) - cut
+		cp.Messages[i].Body = body[:cut]
+		lastTruncIdx = i
+		rem = 0
+	}
+	if omitted > 0 {
+		marker := fmt.Sprintf("\n[TRUNCATED: %d bytes omitted; pass --full if needed]", omitted)
+		if isFull {
+			marker = fmt.Sprintf("\n[TRUNCATED: %d bytes omitted]", omitted)
+		}
+		cp.Messages[lastTruncIdx].Body = strings.TrimRight(cp.Messages[lastTruncIdx].Body, "\n") + marker
+	}
+	return cp
 }
 
 func renderQuarantinedThreadFence(qt connector.QuarantinedThread, stagedEnv *StagedThreadEnvelope) string {
@@ -1560,11 +1974,12 @@ func renderQuarantinedThreadFence(qt connector.QuarantinedThread, stagedEnv *Sta
 	return sb.String()
 }
 
-// ReadItemsOptions extends ReadItems with RFC-0040 batch-key seeding (for --brief-reader-token)
-// and staged freshness watermark enforcement (for --outbox-id).
+// ReadItemsOptions extends ReadItems with RFC-0040 batch-key seeding (for --brief-reader-token),
+// staged freshness watermark enforcement (for --outbox-id), and RFC-0041 Step 2 --full body allowance.
 type ReadItemsOptions struct {
 	BatchKeys  []string
 	MinFetchAt time.Time
+	Full       bool
 }
 
 // ReadItems (`hq watch read --thread=t1,t2,...`) CAS-binds optional spawnToken, verifies batch scope
@@ -1637,19 +2052,35 @@ func ReadItemsWithOptions(ctx context.Context, vaultDir, connID, account string,
 			hasWatcherLease = true
 		}
 		if ev.Metadata != nil {
+			evConn := strings.TrimSpace(ev.Metadata["connector"])
+			evAcct := strings.TrimSpace(ev.Metadata["account"])
+			if evAcct == "" {
+				evAcct = "default"
+			}
 			tk := strings.TrimSpace(ev.Metadata["thread_key"])
-			if tk != "" {
+			if tk != "" && (evConn == "" || strings.EqualFold(evConn, connID)) && (account == "" || strings.EqualFold(evAcct, account)) {
 				batchKeys = append(batchKeys, tk)
 			}
 			for _, ik := range collectEventItemKeys(ev.Metadata) {
-				batchKeys = append(batchKeys, ik)
-				if tk != "" {
-					itemToThread[ik] = tk
+				if evConn == "" || (strings.EqualFold(evConn, connID) && (account == "" || strings.EqualFold(evAcct, account))) {
+					batchKeys = append(batchKeys, ik)
+				}
+				if tk != "" && evConn != "" {
+					itemToThread[events.FormatThreadRef(evConn, evAcct, ik)] = tk
 				}
 			}
 			for _, mk := range strings.Split(ev.Metadata["watch_stage_missing"], ",") {
-				if trimmedMK := strings.TrimSpace(mk); trimmedMK != "" {
-					missingInLease[trimmedMK] = true
+				trimmedMK := strings.TrimSpace(mk)
+				if trimmedMK == "" {
+					continue
+				}
+				lowMK := strings.ToLower(trimmedMK)
+				isLegacyPrefixedTK := evConn != "" && (strings.HasPrefix(lowMK, strings.ToLower(evConn)+":thread:") || strings.HasPrefix(lowMK, strings.ToLower(evConn)+":space:"))
+				if strings.Count(trimmedMK, ":") >= 2 && !isLegacyPrefixedTK {
+					parts := strings.SplitN(trimmedMK, ":", 3)
+					missingInLease[events.FormatThreadRef(parts[0], parts[1], parts[2])] = true
+				} else if evConn != "" {
+					missingInLease[events.FormatThreadRef(evConn, evAcct, trimmedMK)] = true
 				}
 			}
 		}
@@ -1659,7 +2090,7 @@ func ReadItemsWithOptions(ctx context.Context, vaultDir, connID, account string,
 	seenThread := make(map[string]bool)
 	for _, reqKey := range requested {
 		resolved := reqKey
-		if mapped, ok := itemToThread[reqKey]; ok && mapped != "" {
+		if mapped, ok := itemToThread[events.FormatThreadRef(connID, account, reqKey)]; ok && mapped != "" {
 			resolved = mapped
 		}
 		if !seenThread[resolved] {
@@ -1679,21 +2110,55 @@ func ReadItemsWithOptions(ctx context.Context, vaultDir, connID, account string,
 		}
 	}
 
+	isBgReadOnly := alreadyTainted && taintRec.Grant != nil && taintRec.Grant.Profile == taint.ProfileBackgroundReadOnly
+	readNow := time.Now().UTC()
+
+	// Step 2 selective-read caps for ProfileBackgroundReadOnly (RFC-0041 §3.4 / B7.2):
+	// hard cap 12 unique threads/batch, default <= 8 KiB/thread, --full up to 32 KiB/thread (max 2 --full/batch).
+	var nextBudget bgReadBudgetState
+	if isBgReadOnly {
+		reqRefs := make([]string, 0, len(resolvedThreads))
+		for _, tk := range resolvedThreads {
+			reqRefs = append(reqRefs, events.FormatThreadRef(connID, account, tk))
+		}
+		curBudget := loadBgReadBudget(vaultDir, convID)
+		nextThreads := mergeUniqueRefs(curBudget.ThreadsRead, reqRefs)
+		if len(nextThreads) > MaxBgReadOnlyThreadsPerBatch {
+			return "", nil, fmt.Errorf("background_read_only selective-read budget exceeded: %d unique threads exceeds hard cap of %d threads/batch", len(nextThreads), MaxBgReadOnlyThreadsPerBatch)
+		}
+		nextFull := curBudget.FullThreads
+		if opts.Full {
+			nextFull = mergeUniqueRefs(curBudget.FullThreads, reqRefs)
+			if len(nextFull) > MaxBgReadOnlyFullThreadsPerBatch {
+				return "", nil, fmt.Errorf("background_read_only --full read budget exceeded: %d --full threads exceeds hard cap of %d/batch", len(nextFull), MaxBgReadOnlyFullThreadsPerBatch)
+			}
+		}
+		nextBudget = bgReadBudgetState{
+			SchemaVersion: WatchStageSchemaVersion,
+			ConvID:        convID,
+			ThreadsRead:   nextThreads,
+			FullThreads:   nextFull,
+		}
+	}
+
 	// CRITICAL INVARIANT: Persist fsynced taint marker BEFORE reading any untrusted payload!
-	if _, mErr := taint.Mark(ctx, vaultDir, taint.Record{
-		ConvID:    convID,
-		Source:    fmt.Sprintf("watch_read:%s:%s:%s", connID, account, strings.Join(resolvedThreads, ",")),
-		Connector: connID,
-		Account:   account,
-		EventIDs:  evIDs,
-		ItemKeys:  batchKeys,
-	}); mErr != nil {
-		return "", nil, fmt.Errorf("failed to persist quarantine taint before read: %w", mErr)
+	// For ProfileBackgroundReadOnly sessions, the immutable v2 SessionGrant is already persisted on disk
+	// and verified against ScopedTargets above; skip grantless v1 taint.Mark rewrite to preserve grant immutability.
+	if !isBgReadOnly {
+		if _, mErr := taint.Mark(ctx, vaultDir, taint.Record{
+			ConvID:    convID,
+			Source:    fmt.Sprintf("watch_read:%s:%s:%s", connID, account, strings.Join(resolvedThreads, ",")),
+			Connector: connID,
+			Account:   account,
+			EventIDs:  evIDs,
+			ItemKeys:  batchKeys,
+		}); mErr != nil {
+			return "", nil, fmt.Errorf("failed to persist quarantine taint before read: %w", mErr)
+		}
 	}
 
 	allowDesktop := connector.HasActiveDesktopPluginScope(vaultDir)
 	preferStaged := alreadyTainted || hasWatcherLease
-	readNow := time.Now().UTC()
 	threads := make([]connector.QuarantinedThread, 0, len(resolvedThreads))
 	fences := make([]string, 0, len(resolvedThreads))
 	for _, tk := range resolvedThreads {
@@ -1702,7 +2167,7 @@ func ReadItemsWithOptions(ctx context.Context, vaultDir, connID, account string,
 			maxEvCreated = opts.MinFetchAt
 		}
 		tryLoadStaged := func() (StagedThreadEnvelope, connector.QuarantinedThread, bool) {
-			if missingInLease[tk] {
+			if missingInLease[events.FormatThreadRef(connID, account, tk)] {
 				return StagedThreadEnvelope{}, connector.QuarantinedThread{}, false
 			}
 			env, sqt, ok := LoadStagedThread(vaultDir, connID, account, tk, readNow)
@@ -1777,12 +2242,22 @@ func ReadItemsWithOptions(ctx context.Context, vaultDir, connID, account string,
 			qt.Messages[i].Cc = SanitizeBoundedSubject(qt.Messages[i].Cc, 240)
 			qt.Messages[i].Body = SanitizeUntrustedBody(qt.Messages[i].Body)
 		}
+		if isBgReadOnly {
+			capBytes := BgReadOnlyDefaultThreadBytes
+			if opts.Full {
+				capBytes = BgReadOnlyFullThreadBytes
+			}
+			qt = truncateThreadForBgReadOnly(qt, capBytes, opts.Full)
+		}
 		threads = append(threads, qt)
 		block := renderQuarantinedThreadFence(qt, stagedEnv)
 		if bundle, ok := LoadContextBundle(vaultDir, connID, account, tk, readNow); ok {
 			block += FormatContextBundleSection(bundle)
 		}
 		fences = append(fences, block)
+	}
+	if isBgReadOnly {
+		_ = saveBgReadBudget(vaultDir, nextBudget, readNow)
 	}
 	return strings.Join(fences, "\n"), threads, nil
 }
@@ -1889,9 +2364,133 @@ func Query(ctx context.Context, vaultDir, connID, account, queryName string, par
 	return data, qErr
 }
 
-// Ack (`hq watch ack`) stamps `Metadata["acked"] = "1"` on leased events under `RankEvents` only,
-// then monotonically records acknowledged IDs in `<vault>/memory/watcher/state.json` after releasing `RankEvents`.
-func Ack(ctx context.Context, vaultDir string, itemIDs []string, flagConv string, now time.Time) (int, error) {
+// AckOptions configures 4-state `hq watch ack` handling (`acked`, `deferred`, `failed`, or single-item `--all`).
+type AckOptions struct {
+	ItemIDs     []string // items/threads/events to acknowledge (`acked`)
+	DeferIDs    []string // items to defer back to StatusPending (+5m delay, 24h max age)
+	FailIDs     []string // items to fail (AttemptCount++ on matched items only)
+	All         bool     // acknowledge all leased events (forbidden when batch has >1 unique item/thread)
+	Disposition string   // "noise" | "fyi" | "already_handled" (required when !FromOutbox)
+	Reason      string   // required non-empty explanation when !FromOutbox
+	FromOutbox  bool     // true when paired with an outbox emit (`--ack-items`) or legacy Ack wrapper
+}
+
+// AckResult summarizes 4-state `AckWithOptions` outcomes.
+type AckResult struct {
+	Acked    int `json:"acked"`
+	Deferred int `json:"deferred"`
+	Failed   int `json:"failed"`
+	Dropped  int `json:"dropped,omitempty"`
+}
+
+func normalizeWatcherAckKey(raw string, leasedConnAccts map[string]bool) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.HasPrefix(s, "evt-") {
+		return s
+	}
+	if strings.Count(s, ":") >= 2 {
+		parts := strings.SplitN(s, ":", 3)
+		c := strings.ToLower(strings.TrimSpace(parts[0]))
+		a := strings.ToLower(strings.TrimSpace(parts[1]))
+		rest := strings.TrimSpace(parts[2])
+		if c != "" && a != "" && rest != "" && a != "thread" && a != "space" {
+			if len(leasedConnAccts) == 0 || leasedConnAccts[c+":"+a] {
+				return c + ":" + a + ":" + rest
+			}
+		}
+	}
+	return s
+}
+
+func normalizeWatcherAckKeys(keys []string, leasedConnAccts map[string]bool) []string {
+	if len(keys) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if nk := normalizeWatcherAckKey(k, leasedConnAccts); nk != "" {
+			out = append(out, nk)
+		}
+	}
+	return out
+}
+
+func checkAmbiguousWatcherAckKeys(keys []string, watcherLeased []events.Event, leasedConnAccts map[string]bool) error {
+	for _, raw := range keys {
+		k := normalizeWatcherAckKey(raw, leasedConnAccts)
+		if k == "" || strings.HasPrefix(k, "evt-") {
+			continue
+		}
+		singleKeySet := map[string]bool{k: true}
+		matchedPairs := make(map[string]bool)
+		for _, ev := range watcherLeased {
+			if eventMatchesAckKeySet(ev, singleKeySet) {
+				c, a, _, _ := eventConnAcctItemThread(ev)
+				matchedPairs[c+":"+a] = true
+			}
+		}
+		if len(matchedPairs) > 1 {
+			return fmt.Errorf("ambiguous watcher ack key %q matches %d connector accounts; qualify as <connector>:<account>:<item_id> or event ID", raw, len(matchedPairs))
+		}
+	}
+	return nil
+}
+
+func eventMatchesAckKeySet(ev events.Event, wantSet map[string]bool) bool {
+	if len(wantSet) == 0 {
+		return true
+	}
+	if wantSet[ev.ID] {
+		return true
+	}
+	if ev.Metadata == nil {
+		return false
+	}
+	conn, acct, _, tk := eventConnAcctItemThread(ev)
+	matchCandidate := func(raw string) bool {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return false
+		}
+		if wantSet[raw] {
+			return true
+		}
+		if conn != "" {
+			if wantSet[conn+":"+acct+":"+raw] || wantSet[events.FormatThreadRef(conn, acct, raw)] {
+				return true
+			}
+		}
+		return false
+	}
+	if matchCandidate(tk) {
+		return true
+	}
+	for _, ik := range collectEventItemKeys(ev.Metadata) {
+		if matchCandidate(ik) {
+			return true
+		}
+	}
+	return false
+}
+
+func firstP0FlagOnEvent(ev events.Event) string {
+	if ev.Metadata == nil {
+		return ""
+	}
+	flags := parseSignalFlagSet(ev.Metadata["signal_flags"])
+	for _, p0 := range []string{"security_alert", "waiting_on_reply", "priority_rule", "matched_open_card"} {
+		if flags[p0] {
+			return p0
+		}
+	}
+	return ""
+}
+
+// AckWithOptions executes RFC-0041 §3.3 4-state watcher acknowledgment (`acked`, `deferred`, `failed`),
+// forbidding `--all` on multi-item/thread batches, requiring `--disposition`+`--reason` when not
+// paired with an outbox emit, blocking `--disposition=noise` on uncorroborated P0-flagged items,
+// and emitting `proactive.funnel.triaged` / `proactive.funnel.acked_noise` strictly outside locks.
+func AckWithOptions(ctx context.Context, vaultDir, flagConv string, opts AckOptions, now time.Time) (AckResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1900,43 +2499,156 @@ func Ack(ctx context.Context, vaultDir string, itemIDs []string, flagConv string
 	}
 	convID, err := taint.ResolveCallerConvID(vaultDir, flagConv)
 	if err != nil {
-		return 0, err
+		return AckResult{}, err
 	}
 
-	// Capture connector/account pairs from leased events before/after single-lock AckWatcherEvents
+	var res AckResult
 	leased, _ := events.ListLeasedByConversation(vaultDir, convID)
-	ackedCount, err := events.AckWatcherEvents(vaultDir, convID, itemIDs, now)
-	if err != nil {
-		return 0, err
+
+	var watcherLeased []events.Event
+	leasedConnAccts := make(map[string]bool)
+	uniqueThreads := make(map[string]bool)
+	uniqueItems := make(map[string]bool)
+	for _, ev := range leased {
+		if !isWatcherLeaseEvent(ev) {
+			continue
+		}
+		watcherLeased = append(watcherLeased, ev)
+		c, a, iid, tk := eventConnAcctItemThread(ev)
+		leasedConnAccts[c+":"+a] = true
+		uniqueThreads[events.FormatThreadRef(c, a, tk)] = true
+		for _, ik := range collectEventItemKeys(ev.Metadata) {
+			uniqueItems[c+":"+a+":"+ik] = true
+		}
+		if len(collectEventItemKeys(ev.Metadata)) == 0 {
+			uniqueItems[c+":"+a+":"+iid] = true
+		}
 	}
 
-	perAcctItems := make(map[string][]string)
-	wantSet := sliceSet(itemIDs)
-	for _, ev := range leased {
-		if ev.Metadata == nil {
-			continue
+	normDeferIDs := normalizeWatcherAckKeys(opts.DeferIDs, leasedConnAccts)
+	normFailIDs := normalizeWatcherAckKeys(opts.FailIDs, leasedConnAccts)
+	normItemIDs := normalizeWatcherAckKeys(opts.ItemIDs, leasedConnAccts)
+
+	// Pre-validate ALL ambiguity, --all, --disposition/--reason, and P0 noise guards up front
+	// BEFORE executing any state mutation (DeferWatcherEvents / FailWatcherEvents / AckWatcherEvents).
+	if err := checkAmbiguousWatcherAckKeys(opts.DeferIDs, watcherLeased, leasedConnAccts); err != nil {
+		return res, err
+	}
+	if err := checkAmbiguousWatcherAckKeys(opts.FailIDs, watcherLeased, leasedConnAccts); err != nil {
+		return res, err
+	}
+	if err := checkAmbiguousWatcherAckKeys(opts.ItemIDs, watcherLeased, leasedConnAccts); err != nil {
+		return res, err
+	}
+
+	wantAck := opts.All || len(normItemIDs) > 0 || (len(normDeferIDs) == 0 && len(normFailIDs) == 0)
+	isAll := opts.All || len(normItemIDs) == 0
+	disp := strings.ToLower(strings.TrimSpace(opts.Disposition))
+	var ackKeys []string
+	var wantSet map[string]bool
+	if wantAck {
+		if isAll && (len(uniqueThreads) > 1 || len(uniqueItems) > 1) {
+			return res, fmt.Errorf("hq watch ack --all is forbidden on multi-item batch (%d threads, %d items); acknowledge items explicitly with --item=<conn>:<acct>:<id>", len(uniqueThreads), len(uniqueItems))
 		}
-		c := strings.TrimSpace(ev.Metadata["connector"])
-		a := strings.TrimSpace(ev.Metadata["account"])
-		tk := strings.TrimSpace(ev.Metadata["thread_key"])
-		evItems := collectEventItemKeys(ev.Metadata)
-		if c == "" || len(evItems) == 0 {
-			continue
+		if !opts.FromOutbox {
+			switch disp {
+			case "noise", "fyi", "already_handled":
+			default:
+				return res, fmt.Errorf("--disposition=noise|fyi|already_handled is required when acknowledging without an outbox emit")
+			}
+			if strings.TrimSpace(opts.Reason) == "" {
+				return res, fmt.Errorf("--reason is required when acknowledging without an outbox emit")
+			}
 		}
-		if a == "" {
-			a = "default"
+		if !isAll {
+			ackKeys = normItemIDs
 		}
-		matched := len(wantSet) == 0 || (tk != "" && wantSet[tk]) || wantSet[ev.ID]
-		if !matched {
-			for _, ik := range evItems {
-				if wantSet[ik] {
-					matched = true
-					break
+		wantSet = sliceSet(ackKeys)
+
+		// Forbid --disposition=noise on P0-flagged items unless Ring-0 Tier-0 corroborated AFTER event creation or paired with outbox emit.
+		if disp == "noise" && !opts.FromOutbox {
+			for _, ev := range watcherLeased {
+				if !eventMatchesAckKeySet(ev, wantSet) {
+					continue
+				}
+				if p0 := firstP0FlagOnEvent(ev); p0 != "" {
+					c, a, _, tk := eventConnAcctItemThread(ev)
+					if !hasTier0CorroborationForThread(vaultDir, c, a, tk, ev.CreatedAt, now) {
+						return res, fmt.Errorf("refusing --disposition=noise on P0-flagged item %s (%s) without Ring-0 corroboration or an outbox emit", ev.ID, p0)
+					}
 				}
 			}
 		}
-		if matched {
-			perAcctItems[accountKey(c, a)] = append(perAcctItems[accountKey(c, a)], evItems...)
+	}
+
+	// 1. Handle --defer (5m delay, 24h max age).
+	if len(normDeferIDs) > 0 {
+		reason := strings.TrimSpace(opts.Reason)
+		if reason == "" {
+			reason = "deferred by watcher worker"
+		}
+		matched, dropped, dErr := events.DeferWatcherEvents(vaultDir, convID, normDeferIDs, reason, DefaultWatcherDeferDelay, DefaultWatcherDeferMaxAge, now)
+		if dErr != nil {
+			return res, dErr
+		}
+		res.Deferred = matched
+		if len(dropped) > 0 {
+			res.Dropped += len(dropped)
+			RecordPoisonedDrops(vaultDir, dropped, now)
+		}
+	}
+
+	// 2. Handle --fail (AttemptCount++ on matched items only).
+	if len(normFailIDs) > 0 {
+		reason := strings.TrimSpace(opts.Reason)
+		if reason == "" {
+			reason = "failed by watcher worker"
+		}
+		failed, dropped, fErr := events.FailWatcherEvents(vaultDir, convID, normFailIDs, reason, now)
+		if fErr != nil {
+			return res, fErr
+		}
+		res.Failed = failed
+		if len(dropped) > 0 {
+			res.Dropped += len(dropped)
+			RecordPoisonedDrops(vaultDir, dropped, now)
+		}
+	}
+
+	// 3. Handle ack (`--item` or `--all`).
+	if !wantAck {
+		return res, nil
+	}
+
+	ackedCount, err := events.AckWatcherEvents(vaultDir, convID, ackKeys, now)
+	if err != nil {
+		return res, err
+	}
+	res.Acked = ackedCount
+
+	perAcctItems := make(map[string][]string)
+	if ackedCount > 0 {
+		deferSet := sliceSet(normDeferIDs)
+		failSet := sliceSet(normFailIDs)
+		for _, ev := range watcherLeased {
+			if ev.Metadata == nil {
+				continue
+			}
+			if (len(deferSet) > 0 && eventMatchesAckKeySet(ev, deferSet)) || (len(failSet) > 0 && eventMatchesAckKeySet(ev, failSet)) {
+				continue
+			}
+			c := strings.TrimSpace(ev.Metadata["connector"])
+			a := strings.TrimSpace(ev.Metadata["account"])
+			evItems := collectEventItemKeys(ev.Metadata)
+			if c == "" || len(evItems) == 0 {
+				continue
+			}
+			if a == "" {
+				a = "default"
+			}
+			if eventMatchesAckKeySet(ev, wantSet) {
+				perAcctItems[accountKey(c, a)] = append(perAcctItems[accountKey(c, a)], evItems...)
+			}
 		}
 	}
 	if len(perAcctItems) > 0 {
@@ -1958,7 +2670,27 @@ func Ack(ctx context.Context, vaultDir string, itemIDs []string, flagConv string
 			return saveStateUnlocked(vaultDir, st)
 		})
 	}
-	return ackedCount, nil
+
+	// Emit OBS-2 funnel metrics strictly OUTSIDE all locks.
+	if ackedCount > 0 {
+		metrics.Count(vaultDir, "proactive.funnel.triaged", float64(ackedCount))
+		if disp == "noise" && !opts.FromOutbox {
+			metrics.Count(vaultDir, "proactive.funnel.acked_noise", float64(ackedCount))
+		}
+	}
+	return res, nil
+}
+
+// Ack (`hq watch ack`) stamps `Metadata["acked"] = "1"` on leased events under `RankEvents` only,
+// then monotonically records acknowledged IDs in `<vault>/memory/watcher/state.json` after releasing `RankEvents`.
+// Retained as a compatibility wrapper over AckWithOptions for outbox-paired and legacy callers.
+func Ack(ctx context.Context, vaultDir string, itemIDs []string, flagConv string, now time.Time) (int, error) {
+	res, err := AckWithOptions(ctx, vaultDir, flagConv, AckOptions{
+		ItemIDs:    itemIDs,
+		All:        len(itemIDs) == 0,
+		FromOutbox: true,
+	}, now)
+	return res.Acked, err
 }
 
 // RecordPoisonedDrops records exhausted `connector:*` events in `PoisonedItems` (outside `RankEvents`)
@@ -2115,6 +2847,11 @@ type AccountStatusSummary struct {
 	LastStatus              string            `json:"last_status"`
 	LastError               string            `json:"last_error,omitempty"`
 	LastPolledAt            string            `json:"last_polled_at,omitempty"`
+	LastSuccessfulPollAt    string            `json:"last_successful_poll_at,omitempty"`
+	LastNonEmptyPollAt      string            `json:"last_non_empty_poll_at,omitempty"`
+	ConsecutiveZeroPolls    int               `json:"consecutive_zero_polls,omitempty"`
+	AuthVerifiedAt          string            `json:"auth_verified_at,omitempty"`
+	FirstSeenAt             string            `json:"first_seen_at,omitempty"`
 	AckedCount              int               `json:"acked_count"`
 	PoisonedCount           int               `json:"poisoned_count"`
 	ConsecutiveTransient    int               `json:"consecutive_transient,omitempty"`
@@ -2240,6 +2977,11 @@ func InspectStatus(ctx context.Context, vaultDir, connFilter, acctFilter string,
 			LastStatus:              status,
 			LastError:               cur.LastError,
 			LastPolledAt:            cur.LastPolledAt,
+			LastSuccessfulPollAt:    cur.LastSuccessfulPollAt,
+			LastNonEmptyPollAt:      cur.LastNonEmptyPollAt,
+			ConsecutiveZeroPolls:    cur.ConsecutiveZeroPolls,
+			AuthVerifiedAt:          cur.AuthVerifiedAt,
+			FirstSeenAt:             cur.FirstSeenAt,
 			AckedCount:              len(cur.AckedItemIDs),
 			PoisonedCount:           len(cur.PoisonedItems),
 			ConsecutiveTransient:    cur.ConsecutiveTransient,

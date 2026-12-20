@@ -331,9 +331,10 @@ func HandleSessionStart(r io.Reader, w io.Writer, vaultDir string) error {
 	now := time.Now().UTC()
 	scopeCtx := ResolveSessionScopes(vaultDir, payload, matchedTask, hasMatchedTask, isFrontDesk, isSubagent, isAutoWorker, leanAuto, promptText)
 
-	// Tainted Session (fail_closed / classifier / quarantined_reader / scoped_delegate): omit all private Vault memory layers.
+	// Tainted Session (fail_closed / classifier / quarantined_reader / scoped_delegate / background_read_only):
+	// render profile-bounded tainted banner (omitting dynamic Zone 2 & pending proposals per S-8).
 	if isTaintedStart {
-		msg, _ := renderAuthzTaintedSessionBanner(authzPol, zone2Sections)
+		msg, _ := renderAuthzTaintedSessionBanner(vaultDir, authzPol, zone2Sections)
 		return writeSessionStartMessage(w, msg)
 	}
 

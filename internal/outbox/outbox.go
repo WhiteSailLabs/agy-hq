@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"unicode"
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
+	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/taint"
 	"github.com/zjshen14/agy-hq/internal/yamlmini"
@@ -60,17 +62,29 @@ type EvidenceRef struct {
 
 // ItemUpdate records one in-place revision entry appended via `--update-existing` or WakePredicate wakeup.
 type ItemUpdate struct {
-	At       string `json:"at"`
-	Summary  string `json:"summary"`
-	Revision int    `json:"revision"`
+	At           string `json:"at"`
+	Summary      string `json:"summary"`
+	Revision     int    `json:"revision"`
+	SourceConvID string `json:"sourceConvId,omitempty"`
+	ThreadRef    string `json:"threadRef,omitempty"`
+	ItemRef      string `json:"itemRef,omitempty"`
 }
 
-// AddOptions configures optional RFC-0038 prep-first persistence on `AddWithOptions`.
+// AddOptions configures optional RFC-0038/RFC-0041 persistence, cross-thread append, and Ring-0 flood guardrails on `AddWithOptions`.
 type AddOptions struct {
-	UpdateExisting  bool
-	UpdateSummary   string
-	EnforcePrepGate bool
-	ReArmOnUpdate   bool
+	UpdateExisting       bool
+	UpdateSummary        string
+	EnforcePrepGate      bool
+	ReArmOnUpdate        bool
+	TargetCardID         string
+	PinnedOpenCardIDs    []string
+	AuthenticatedActor   string
+	ActorDomain          string
+	ActorDomainKnown     bool
+	ResearchTargetCardID string
+	MaxInterruptsBatch   int
+	MaxTaintedDecideHr   int
+	MaxTaintedDecideDay  int
 }
 
 // CoalescedBullet captures a secondary alert merged into a pending burst OutboxItem.
@@ -153,14 +167,33 @@ type OutboxItem struct {
 	FrontDeskDeferred         bool               `json:"frontDeskDeferred,omitempty"`
 	OutcomeGrade              string             `json:"outcomeGrade,omitempty"`
 	FailureStage              string             `json:"failureStage,omitempty"`
-	EmitterClass              string             `json:"emitterClass,omitempty"`     // daemon | interactive | auto | subagent | tainted (Ring-0 stamped, RFC-0040 F2)
-	ConnectorAnchors          []string           `json:"connectorAnchors,omitempty"` // cap 8, Ring-0-only from provider_api meta_* allowlist (RFC-0040 F1)
-	SourceEventAt             string             `json:"sourceEventAt,omitempty"`    // RFC3339 max leased ev.CreatedAt freshness watermark (RFC-0040 §4.3)
-	BodyMarkdown              string             `json:"-"`                          // persisted off-row at memory/outbox/briefs/<id>.{md,html}
+	EmitterClass              string             `json:"emitterClass,omitempty"`        // daemon | interactive | auto | subagent | tainted (Ring-0 stamped, RFC-0040 F2)
+	ConnectorAnchors          []string           `json:"connectorAnchors,omitempty"`    // cap 8, Ring-0-only from provider_api meta_* allowlist (RFC-0040 F1)
+	SourceEventAt             string             `json:"sourceEventAt,omitempty"`       // RFC3339 max leased ev.CreatedAt freshness watermark (RFC-0040 §4.3)
+	ProcessedItemIDs          []string           `json:"processedItemIds,omitempty"`    // cap 16, composite conn:acct:item_id (Ring-0 stamped, RFC-0041 §3.3)
+	RelatedThreads            []string           `json:"relatedThreads,omitempty"`      // cap 8, composite conn:acct:threadKey (RFC-0041 §2.6)
+	LikelyHandledHint         bool               `json:"likelyHandledHint,omitempty"`   // non-destructive Tier-1 hint -> MootHint (RFC-0041 §3.5)
+	LikelyHandledReason       string             `json:"likelyHandledReason,omitempty"` // <= 140 runes
+	GuardrailActorKey         string             `json:"guardrailActorKey,omitempty"`   // canonical (connector, actor) partition key for 2/h cap
+	GuardrailDomain           string             `json:"guardrailDomain,omitempty"`     // non-webmail external domain for 15m wave breaker
+	GuardrailDomainNew        bool               `json:"guardrailDomainNew,omitempty"`  // true when !ActorDomainKnown at ingest
+	PromotedToDecideAt        string             `json:"promotedToDecideAt,omitempty"`  // RFC3339 timestamp when promoted LATER->DECIDE
+	PromotedByConvID          string             `json:"promotedByConvId,omitempty"`    // promoting batch SourceConvID for per-batch cap accounting
+	BodyMarkdown              string             `json:"-"`                             // persisted off-row at memory/outbox/briefs/<id>.{md,html}
 	UpdatedAt                 string             `json:"updatedAt"`
 }
 
-const MaxConnectorAnchors = 8
+const (
+	MaxConnectorAnchors        = 8
+	MaxProcessedItemIDs        = 16
+	MaxRelatedThreads          = 8
+	DefaultMaxInterruptsBatch  = 5
+	DefaultMaxTaintedDecideHr  = 8
+	DefaultMaxTaintedDecideDay = 20
+	MaxPerActorPerHour         = 2
+	WaveBreakerThreshold       = 3
+	WaveBreakerWindow          = 15 * time.Minute
+)
 
 // EffectiveEmitterClass evaluates legacy empty EmitterClass fail-closed at read/POST time (RFC-0040 F16).
 func EffectiveEmitterClass(it OutboxItem) string {
@@ -175,7 +208,7 @@ func EffectiveEmitterClass(it OutboxItem) string {
 	}
 }
 
-func unionConnectorAnchors(existing, incoming []string) []string {
+func unionBoundedStrings(existing, incoming []string, maxLen, maxCap int) []string {
 	if len(existing) == 0 && len(incoming) == 0 {
 		return nil
 	}
@@ -184,17 +217,21 @@ func unionConnectorAnchors(existing, incoming []string) []string {
 	for _, list := range [][]string{existing, incoming} {
 		for _, raw := range list {
 			s := strings.TrimSpace(raw)
-			if s == "" || len(s) > 256 || seen[s] {
+			if s == "" || (maxLen > 0 && len(s) > maxLen) || seen[s] {
 				continue
 			}
 			seen[s] = true
 			out = append(out, s)
-			if len(out) >= MaxConnectorAnchors {
+			if maxCap > 0 && len(out) >= maxCap {
 				return out
 			}
 		}
 	}
 	return out
+}
+
+func unionConnectorAnchors(existing, incoming []string) []string {
+	return unionBoundedStrings(existing, incoming, 256, MaxConnectorAnchors)
 }
 
 func maxRFC3339(a, b string) string {
@@ -861,13 +898,9 @@ func inferRelativeStartRelevantUntil(title, summary string, now time.Time) strin
 }
 
 func applyDeliveryAttentionGates(cfg AttentionConfig, now time.Time, item *OutboxItem) {
-	// 2. Quiet-hours DND hold: downgrade interrupt -> brief_rollup unless critical breach is permitted
-	if item.Tier == TierInterrupt && InQuietHours(cfg, now) {
-		if !(item.Critical && cfg.QuietHours.AllowCriticalBreach) {
-			item.Tier = TierBriefRollup
-			item.DowngradedBy = "quiet_hours"
-		}
-	}
+	// Note (RFC-0041 D2=2A): Quiet hours no longer destructively downgrades TierInterrupt -> TierBriefRollup
+	// on ingest; DispatchPendingInterruptsUnified suppresses overnight delivery while urgent items remain
+	// TierInterrupt + StatusPending for morning DECIDE.
 
 	// 3. Focused attention mode: downgrade non-critical interrupts to brief_rollup
 	if item.Tier == TierInterrupt && strings.EqualFold(cfg.Mode, "focused") && !item.Critical {
@@ -1144,30 +1177,445 @@ func sanitizeEvidence(raw []EvidenceRef) []EvidenceRef {
 	return out
 }
 
-func canUpdateExistingItem(prev, incoming OutboxItem) bool {
-	if isClosedOutboxStatus(prev.Status) || prev.Status == StatusDispatching {
+func formatCompositeThreadRef(conn, acct, threadKey string) string {
+	c := strings.ToLower(strings.TrimSpace(conn))
+	a := strings.ToLower(strings.TrimSpace(acct))
+	tk := taint.NormThreadKey(c, threadKey)
+	if c == "" || tk == "" {
+		return ""
+	}
+	return c + ":" + a + ":" + tk
+}
+
+func formatCrossThreadTag(conn, acct, threadKey string) string {
+	c := strings.ToLower(strings.TrimSpace(conn))
+	a := strings.ToLower(strings.TrimSpace(acct))
+	tk := taint.NormThreadKey(c, threadKey)
+	if c == "" && tk == "" {
+		return ""
+	}
+	head := c
+	if a != "" {
+		head = c + ":" + a
+	}
+	if tk != "" {
+		if head != "" {
+			return "[" + head + " " + tk + "]"
+		}
+		return "[" + tk + "]"
+	}
+	return "[" + head + "]"
+}
+
+func isSharedPublicWebmailDomain(domain string) bool {
+	switch strings.ToLower(strings.TrimSpace(domain)) {
+	case "gmail.com", "googlemail.com", "outlook.com", "icloud.com", "yahoo.com":
+		return true
+	default:
 		return false
 	}
-	if !sameTrustPartition(prev, incoming) {
+}
+
+func isForgeNotificationBot(conn, actor string) bool {
+	c := strings.ToLower(strings.TrimSpace(conn))
+	a := strings.ToLower(strings.TrimSpace(actor))
+	if a == "" {
 		return false
+	}
+	if a == "noreply@github.com" ||
+		strings.Contains(a, "[bot]") || strings.HasPrefix(a, "noreply@") ||
+		strings.HasPrefix(a, "no-reply@") || strings.HasPrefix(a, "notifications@") ||
+		strings.HasPrefix(a, "bot@") {
+		if c == "github" || c == "gitlab" || c == "jira" || c == "gerrit" || c == "linear" ||
+			strings.HasSuffix(a, "@github.com") || strings.HasSuffix(a, "@gitlab.com") ||
+			strings.Contains(a, "jira") || strings.Contains(a, "gerrit") {
+			return true
+		}
+	}
+	return false
+}
+
+func extractForgeRepoPartition(item OutboxItem) string {
+	for _, raw := range []string{item.EntityKey, item.ThreadKey} {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if idx := strings.IndexAny(s, "#:"); idx > 0 {
+			cand := s[:idx]
+			if strings.Count(cand, "/") == 1 {
+				return strings.ToLower(cand)
+			}
+		}
+		parts := strings.Split(s, "/")
+		if len(parts) >= 2 && parts[0] != "" && parts[1] != "" {
+			return strings.ToLower(parts[0] + "/" + parts[1])
+		}
+	}
+	if sc := strings.ToLower(strings.TrimSpace(item.Scope)); sc != "" {
+		return sc
+	}
+	return ""
+}
+
+func extractGChatRoomKey(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if idx := strings.Index(s, "/threads/"); idx > 0 {
+		return s[:idx]
+	}
+	if idx := strings.Index(s, "/messages/"); idx > 0 {
+		return s[:idx]
+	}
+	return s
+}
+
+func canonicalGuardrailActorKey(item OutboxItem, authenticatedActor string) string {
+	actor := strings.ToLower(strings.TrimSpace(authenticatedActor))
+	if actor == "" {
+		return ""
+	}
+	conn := strings.ToLower(strings.TrimSpace(item.Connector))
+	if conn == "gchat" || strings.HasPrefix(actor, "spaces/") {
+		return conn + "|" + extractGChatRoomKey(actor)
+	}
+	if isForgeNotificationBot(conn, actor) {
+		if repo := extractForgeRepoPartition(item); repo != "" {
+			return conn + "|" + actor + "|repo:" + repo
+		}
+	}
+	return conn + "|" + actor
+}
+
+func normalizeGuardrailDomain(item OutboxItem, actorDomain, authenticatedActor string) string {
+	if isForgeNotificationBot(item.Connector, authenticatedActor) {
+		domTrim := strings.ToLower(strings.TrimSpace(actorDomain))
+		actorTrim := strings.ToLower(strings.TrimSpace(authenticatedActor))
+		if domTrim == "" || strings.HasSuffix(actorTrim, "@"+domTrim) {
+			return ""
+		}
+	}
+	dom := strings.ToLower(strings.TrimSpace(actorDomain))
+	if dom == "" {
+		a := strings.ToLower(strings.TrimSpace(authenticatedActor))
+		if _, after, ok := strings.Cut(a, "@"); ok {
+			dom = strings.TrimSpace(after)
+		}
+	}
+	if dom == "" || strings.ContainsAny(dom, " /:@") {
+		return ""
+	}
+	if isSharedPublicWebmailDomain(dom) {
+		return ""
+	}
+	return dom
+}
+
+func decideBudgetTime(it OutboxItem) (time.Time, bool) {
+	if raw := strings.TrimSpace(it.PromotedToDecideAt); raw != "" {
+		if ts, err := time.Parse(time.RFC3339, raw); err == nil {
+			return ts, true
+		}
+	}
+	if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(it.CreatedAt)); err == nil {
+		return ts, true
+	}
+	return time.Time{}, false
+}
+
+func upsertGuardrailCardUnlocked(existing *[]OutboxItem, incidentKey, title, summary string, now time.Time, nowStr string) {
+	inc := strings.TrimSpace(incidentKey)
+	if inc == "" || existing == nil {
+		return
+	}
+	items := *existing
+	for i := len(items) - 1; i >= 0; i-- {
+		ex := &items[i]
+		if ex.Tainted || isClosedOutboxStatus(ex.Status) {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(ex.IncidentKey), inc) {
+			continue
+		}
+		if ex.Revision < 1 {
+			ex.Revision = 1
+		}
+		ex.Revision++
+		ex.Title = title
+		ex.Summary = summary
+		ex.PrepCompleted = true
+		ex.PrepSummary = SanitizeAntiCue(summary, 280)
+		ex.CoalescedCount++
+		ex.Updates = appendBoundedUpdate(ex.Updates, ItemUpdate{
+			At:       nowStr,
+			Summary:  SanitizeAntiCue(summary, 280),
+			Revision: ex.Revision,
+		})
+		ex.UpdatedAt = nowStr
+		return
+	}
+	*existing = append(items, OutboxItem{
+		ID:             generateID(now),
+		CreatedAt:      nowStr,
+		UpdatedAt:      nowStr,
+		SourceSkill:    "guardrail",
+		Scope:          "proactive",
+		Tier:           TierInterrupt,
+		Status:         StatusPending,
+		Title:          title,
+		Summary:        summary,
+		PrepCompleted:  true,
+		PrepSummary:    SanitizeAntiCue(summary, 280),
+		IncidentKey:    inc,
+		Tainted:        false,
+		EmitterClass:   "daemon",
+		Revision:       1,
+		CoalescedCount: 1,
+	})
+}
+
+// evaluateTaintedGuardrailsUnlocked enforces RFC-0041 §4.2 Ring-0 flood/actor/wave guardrails
+// strictly inside an already-held WithOutboxLock (mutating existing in memory, never acquiring locks recursively).
+func evaluateTaintedGuardrailsUnlocked(existing *[]OutboxItem, item *OutboxItem, opts AddOptions, now time.Time, nowStr string) (downgradedBy string, metricReason string) {
+	if existing == nil || item == nil || !item.Tainted {
+		return "", ""
+	}
+	maxBatch := opts.MaxInterruptsBatch
+	if maxBatch <= 0 {
+		maxBatch = DefaultMaxInterruptsBatch
+	}
+	maxHr := opts.MaxTaintedDecideHr
+	if maxHr <= 0 {
+		maxHr = DefaultMaxTaintedDecideHr
+	}
+	maxDay := opts.MaxTaintedDecideDay
+	if maxDay <= 0 {
+		maxDay = DefaultMaxTaintedDecideDay
+	}
+
+	convID := strings.TrimSpace(item.SourceConvID)
+	actorKey := canonicalGuardrailActorKey(*item, opts.AuthenticatedActor)
+	domain := normalizeGuardrailDomain(*item, opts.ActorDomain, opts.AuthenticatedActor)
+	domainUnseen := !opts.ActorDomainKnown && domain != ""
+
+	batchCount := 0
+	hourlyCount := 0
+	dailyCount := 0
+	actorHourCount := 0
+	sameDomainCount := 0
+	unseenDomainCount := 0
+
+	for _, ex := range *existing {
+		if !ex.Tainted || ex.Tier != TierInterrupt {
+			continue
+		}
+		effectiveConvID := strings.TrimSpace(ex.PromotedByConvID)
+		if effectiveConvID == "" {
+			effectiveConvID = strings.TrimSpace(ex.SourceConvID)
+		}
+		if convID != "" && strings.EqualFold(effectiveConvID, convID) {
+			batchCount++
+		}
+		ts, okTS := decideBudgetTime(ex)
+		age := time.Duration(-1)
+		if okTS {
+			age = now.Sub(ts)
+		}
+		if okTS && age >= 0 && age < time.Hour {
+			hourlyCount++
+			if actorKey != "" && ex.GuardrailActorKey == actorKey {
+				actorHourCount++
+			}
+		}
+		if okTS && age >= 0 && age < 24*time.Hour {
+			dailyCount++
+		}
+		if okTS && age >= 0 && age < WaveBreakerWindow {
+			if domain != "" && ex.GuardrailDomain == domain {
+				sameDomainCount++
+			}
+		}
+		if domainUnseen && ex.GuardrailDomainNew {
+			sameConv := convID != "" && strings.EqualFold(effectiveConvID, convID)
+			withinWin := okTS && age >= 0 && age < WaveBreakerWindow
+			if sameConv || withinWin {
+				unseenDomainCount++
+			}
+		}
+	}
+
+	// 1. Per-actor 2/h cap (partitioned by connector + canonical actor; forge bots per repo, gchat per room, webmail per sender).
+	if actorKey != "" && actorHourCount >= MaxPerActorPerHour {
+		return "sender_burst_cap", "sender"
+	}
+
+	// 2. Wave breaker (zero retroactive demotion): >=3 in 15m from same non-webmail external domain.
+	if domain != "" && sameDomainCount >= WaveBreakerThreshold-1 {
+		upsertGuardrailCardUnlocked(
+			existing,
+			"guardrail:wave_breaker:domain:"+domain,
+			fmt.Sprintf("Inbound surge held from %s", domain),
+			fmt.Sprintf("Held additional urgent items from %s in Later after %d alerts in 15m; earlier cards remain in Decide.", domain, sameDomainCount),
+			now,
+			nowStr,
+		)
+		return "domain_burst_cap", "burst"
+	}
+
+	// 3. Wave breaker (zero retroactive demotion): #3+ in batch/15m from unseen external domains.
+	if domainUnseen && unseenDomainCount >= WaveBreakerThreshold-1 {
+		upsertGuardrailCardUnlocked(
+			existing,
+			"guardrail:wave_breaker:unseen:"+now.UTC().Format("2006-01-02"),
+			"Inbound surge held from unseen external domains",
+			fmt.Sprintf("Held additional urgent items from unseen external domains in Later after %d alerts in 15m/batch; earlier cards remain in Decide.", unseenDomainCount),
+			now,
+			nowStr,
+		)
+		return "domain_burst_cap", "burst"
+	}
+
+	// 4. Per-batch new/promoted interrupt cap (default 5 per SourceConvID).
+	if convID != "" && batchCount >= maxBatch {
+		upsertGuardrailCardUnlocked(
+			existing,
+			"guardrail:batch_overflow:"+convID,
+			"Batch Decide overflow held in Later",
+			fmt.Sprintf("Triage batch reached the per-batch cap (%d); additional items were held in Later (zero silent drops).", maxBatch),
+			now,
+			nowStr,
+		)
+		return "batch_interrupt_cap", "batch"
+	}
+
+	// 5. Rolling hourly tainted DECIDE budget (default 8/h).
+	if hourlyCount >= maxHr {
+		upsertGuardrailCardUnlocked(
+			existing,
+			"guardrail:decide_budget:"+now.UTC().Format("2006-01-02"),
+			"Hourly Decide budget reached",
+			fmt.Sprintf("Tainted Decide hourly budget (%d/h) reached; additional items were held in Later (zero silent drops).", maxHr),
+			now,
+			nowStr,
+		)
+		return "decide_budget_overflow", "hourly"
+	}
+
+	// 6. Rolling daily tainted DECIDE budget (default 20/d).
+	if dailyCount >= maxDay {
+		upsertGuardrailCardUnlocked(
+			existing,
+			"guardrail:decide_budget:"+now.UTC().Format("2006-01-02"),
+			"Daily Decide budget reached",
+			fmt.Sprintf("Tainted Decide daily budget (%d/d) reached; additional items were held in Later (zero silent drops).", maxDay),
+			now,
+			nowStr,
+		)
+		return "decide_budget_overflow", "daily"
+	}
+
+	item.GuardrailActorKey = actorKey
+	item.GuardrailDomain = domain
+	item.GuardrailDomainNew = domainUnseen
+	return "", ""
+}
+
+// canCrossThreadAppend enforces RFC-0041 §2.6 strict append-only cross-thread merge gating for `--target-card`.
+func canCrossThreadAppend(prev, incoming OutboxItem, opts AddOptions, existing []OutboxItem) (bool, string) {
+	targetID := strings.TrimSpace(opts.TargetCardID)
+	if targetID == "" || prev.ID != targetID {
+		return false, "target card id mismatch"
+	}
+	if !prev.Tainted || !incoming.Tainted {
+		return false, "cross-thread append cannot cross tainted/untainted trust boundary"
+	}
+	if isClosedOutboxStatus(prev.Status) || prev.Status == StatusDispatching {
+		return false, fmt.Sprintf("target card %q is not open (status=%s)", prev.ID, prev.Status)
+	}
+	if !slices.Contains(opts.PinnedOpenCardIDs, prev.ID) {
+		return false, fmt.Sprintf("target card %q is not pinned in SessionGrant.OpenCardIDs", prev.ID)
+	}
+	if len(prev.Updates) >= MaxItemUpdates {
+		return false, fmt.Sprintf("target card %q reached MaxItemUpdates (%d)", prev.ID, MaxItemUpdates)
+	}
+
+	convID := strings.TrimSpace(incoming.SourceConvID)
+	inThreadRef := formatCompositeThreadRef(incoming.Connector, incoming.Account, incoming.ThreadKey)
+	inItemSet := make(map[string]bool, len(incoming.ProcessedItemIDs))
+	for _, pid := range incoming.ProcessedItemIDs {
+		if p := strings.TrimSpace(pid); p != "" {
+			inItemSet[p] = true
+		}
+	}
+
+	// Cap 1 cross-thread merge per leased item across all open cards, and prevent duplicate updates
+	// from the same SourceConvID for the same leased item/thread.
+	if len(inItemSet) > 0 {
+		for _, ex := range existing {
+			if !ex.Tainted || isClosedOutboxStatus(ex.Status) {
+				continue
+			}
+			for _, u := range ex.Updates {
+				if u.ItemRef != "" && inItemSet[u.ItemRef] {
+					return false, fmt.Sprintf("leased item %q already performed a cross-thread merge", u.ItemRef)
+				}
+			}
+		}
+	} else if convID != "" {
+		for _, u := range prev.Updates {
+			if !strings.EqualFold(strings.TrimSpace(u.SourceConvID), convID) {
+				continue
+			}
+			if inThreadRef == "" || strings.TrimSpace(u.ThreadRef) == "" || strings.EqualFold(strings.TrimSpace(u.ThreadRef), inThreadRef) {
+				return false, fmt.Sprintf("conversation %q already appended a cross-thread update for this item to %q", convID, prev.ID)
+			}
+		}
+		if inThreadRef != "" {
+			for _, ex := range existing {
+				if ex.ID == prev.ID || !ex.Tainted || isClosedOutboxStatus(ex.Status) {
+					continue
+				}
+				for _, u := range ex.Updates {
+					if strings.EqualFold(strings.TrimSpace(u.SourceConvID), convID) && strings.EqualFold(strings.TrimSpace(u.ThreadRef), inThreadRef) {
+						return false, fmt.Sprintf("leased thread %q already performed a cross-thread merge", inThreadRef)
+					}
+				}
+			}
+		}
+	}
+	return true, ""
+}
+
+func canUpdateExistingItem(prev, incoming OutboxItem, researchTargetID string) (ok bool, prepFieldsOnly bool) {
+	if isClosedOutboxStatus(prev.Status) || prev.Status == StatusDispatching {
+		return false, false
+	}
+	if !sameTrustPartition(prev, incoming) {
+		return false, false
 	}
 	if incoming.Tainted {
 		tk := taint.NormThreadKey(incoming.Connector, incoming.ThreadKey)
-		return tk != "" && taint.NormThreadKey(prev.Connector, prev.ThreadKey) == tk
+		return tk != "" && taint.NormThreadKey(prev.Connector, prev.ThreadKey) == tk, false
+	}
+	// RFC-0041 §3.5 B6.4: narrow user-authorized single-card prep-fields-only exception for untainted Deep Research.
+	if rtID := strings.TrimSpace(researchTargetID); rtID != "" {
+		if prev.ID == rtID && !prev.Tainted && !incoming.Tainted {
+			return true, true
+		}
+		return false, false
 	}
 	// Prevent lower-trust untainted auto/subagent callers from overwriting daemon/interactive items (RFC-0040 F2/F16).
 	prevCls := EffectiveEmitterClass(prev)
 	inCls := EffectiveEmitterClass(incoming)
 	if (prevCls == "daemon" || prevCls == "interactive") && (inCls == "auto" || inCls == "subagent") {
-		return false
+		return false, false
 	}
 	if inc := strings.TrimSpace(incoming.IncidentKey); inc != "" && strings.EqualFold(strings.TrimSpace(prev.IncidentKey), inc) {
-		return true
+		return true, false
 	}
 	if ek := strings.TrimSpace(incoming.EntityKey); ek != "" && strings.EqualFold(strings.TrimSpace(prev.EntityKey), ek) {
-		return true
+		return true, false
 	}
-	return false
+	return false, false
 }
 
 // Add evaluates attention delivery rules and appends an OutboxItem to local/memory/outbox/items.jsonl.
@@ -1176,17 +1624,22 @@ func Add(vaultDir string, item OutboxItem, now time.Time) (OutboxItem, bool, err
 }
 
 // AddWithOptions evaluates attention delivery rules and persists an OutboxItem, supporting
-// RFC-0038 in-place updates (checked before cooldowns, strictly trust-partitioned), Ring-0
-// ProposalSHA stamping, off-row brief HTML rendering, and the plan-only prep gate.
+// RFC-0038/RFC-0041 in-place updates, ProcessedItemIDs idempotency, strict append-only cross-thread
+// `--target-card` merges, Ring-0 flood/actor/wave guardrails, ProposalSHA stamping, off-row brief HTML
+// rendering, and the plan-only prep gate.
 func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.Time) (OutboxItem, bool, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	if strings.TrimSpace(item.Title) == "" && strings.TrimSpace(item.Summary) == "" {
+	if strings.TrimSpace(item.Title) == "" && strings.TrimSpace(item.Summary) == "" && strings.TrimSpace(opts.UpdateSummary) == "" {
 		return OutboxItem{}, false, fmt.Errorf("outbox item requires --title or --summary")
 	}
 	if strings.TrimSpace(item.Title) == "" {
-		item.Title = store.TruncateRunesWithSuffix(item.Summary, 72, "...")
+		fallback := item.Summary
+		if strings.TrimSpace(fallback) == "" {
+			fallback = opts.UpdateSummary
+		}
+		item.Title = store.TruncateRunesWithSuffix(fallback, 72, "...")
 	}
 	if strings.TrimSpace(item.SourceSkill) == "" {
 		item.SourceSkill = "general"
@@ -1207,6 +1660,9 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 		item.ThreadKey = taint.NormThreadKey(item.Connector, item.ThreadKey)
 	}
 	item.ConnectorAnchors = unionConnectorAnchors(nil, item.ConnectorAnchors)
+	item.ProcessedItemIDs = unionBoundedStrings(nil, item.ProcessedItemIDs, 256, MaxProcessedItemIDs)
+	item.RelatedThreads = unionBoundedStrings(nil, item.RelatedThreads, 256, MaxRelatedThreads)
+	item.LikelyHandledReason = SanitizeAntiCue(item.LikelyHandledReason, 140)
 	if err := ValidateDecisionOptions(&item); err != nil {
 		return OutboxItem{}, false, err
 	}
@@ -1240,6 +1696,13 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 		}
 	}
 
+	type guardrailMetric struct {
+		name   string
+		reason string
+	}
+	var guardrailMetrics []guardrailMetric
+	rolledUpIngestCount := 0
+
 	var evaluated OutboxItem
 	var cooled bool
 	err := WithOutboxLock(vaultDir, func() error {
@@ -1247,9 +1710,99 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 		if lErr != nil {
 			return lErr
 		}
+
+		// 0. Crash-window idempotency (RFC-0041 §3.3): if incoming is tainted and any ProcessedItemID
+		//    already exists on an open tainted card, return that existing card as a strict no-op —
+		//    EXCEPT when TargetCardID targets a DIFFERENT open card, in which case explicitly refuse
+		//    cross-card reuse of the same leased item (RFC-0041 §2.6 1 cross-thread merge per leased item).
+		targetID := strings.TrimSpace(opts.TargetCardID)
+		if item.Tainted && len(item.ProcessedItemIDs) > 0 {
+			inIDs := make(map[string]bool, len(item.ProcessedItemIDs))
+			for _, pid := range item.ProcessedItemIDs {
+				inIDs[pid] = true
+			}
+			for i := len(existing) - 1; i >= 0; i-- {
+				prev := existing[i]
+				if !prev.Tainted || isClosedOutboxStatus(prev.Status) || len(prev.ProcessedItemIDs) == 0 {
+					continue
+				}
+				for _, existingPID := range prev.ProcessedItemIDs {
+					if inIDs[existingPID] {
+						if targetID != "" && prev.ID != targetID {
+							return fmt.Errorf("outbox: cross-thread append refused: leased item %q already performed a cross-thread merge", existingPID)
+						}
+						evaluated = prev
+						cooled = false
+						return nil
+					}
+				}
+			}
+		}
+
+		// 1. Dedicated strict append-only cross-thread merge (--target-card=<id>, RFC-0041 §2.6, B5.3).
+		if targetID != "" {
+			for i := len(existing) - 1; i >= 0; i-- {
+				if existing[i].ID != targetID {
+					continue
+				}
+				allowed, rejectReason := canCrossThreadAppend(existing[i], item, opts, existing)
+				if !allowed {
+					return fmt.Errorf("outbox: cross-thread append refused: %s", rejectReason)
+				}
+				prev := &existing[i]
+				if prev.Revision < 1 {
+					prev.Revision = 1
+				}
+				prev.Revision++
+
+				tag := formatCrossThreadTag(item.Connector, item.Account, item.ThreadKey)
+				rawSum := SanitizeAntiCue(opts.UpdateSummary, 240)
+				if rawSum == "" {
+					rawSum = SanitizeAntiCue(item.Summary, 240)
+				}
+				if rawSum == "" {
+					rawSum = SanitizeAntiCue(item.Title, 240)
+				}
+				if rawSum == "" {
+					rawSum = "Related update"
+				}
+				uSum := rawSum
+				if tag != "" && !strings.HasPrefix(uSum, tag) {
+					uSum = SanitizeAntiCue(tag+" "+uSum, 280)
+				}
+				threadRef := formatCompositeThreadRef(item.Connector, item.Account, item.ThreadKey)
+				primaryThreadRef := formatCompositeThreadRef(prev.Connector, prev.Account, prev.ThreadKey)
+				primaryItemRef := ""
+				if len(item.ProcessedItemIDs) > 0 {
+					primaryItemRef = item.ProcessedItemIDs[0]
+				}
+				// Append 1 provenance-tagged update while freezing ALL 15 immutable fields (incl. Tier and Status!).
+				prev.Updates = append(prev.Updates, ItemUpdate{
+					At:           nowStr,
+					Summary:      uSum,
+					Revision:     prev.Revision,
+					SourceConvID: strings.TrimSpace(item.SourceConvID),
+					ThreadRef:    threadRef,
+					ItemRef:      primaryItemRef,
+				})
+				if threadRef != "" && threadRef != primaryThreadRef {
+					prev.RelatedThreads = unionBoundedStrings(prev.RelatedThreads, []string{threadRef}, 256, MaxRelatedThreads)
+				}
+				prev.ConnectorAnchors = unionConnectorAnchors(prev.ConnectorAnchors, item.ConnectorAnchors)
+				prev.ProcessedItemIDs = unionBoundedStrings(prev.ProcessedItemIDs, item.ProcessedItemIDs, 256, MaxProcessedItemIDs)
+				prev.UpdatedAt = nowStr
+				evaluated = *prev
+				cooled = false
+				// Return immediately BEFORE same-thread update / StatusSnoozed wake logic (B5.3).
+				return SaveCanonicalUnlocked(vaultDir, existing)
+			}
+			return fmt.Errorf("outbox: cross-thread target card %q not found", targetID)
+		}
+
 		if opts.UpdateExisting {
 			for i := len(existing) - 1; i >= 0; i-- {
-				if !canUpdateExistingItem(existing[i], item) {
+				canUpd, prepFieldsOnly := canUpdateExistingItem(existing[i], item, opts.ResearchTargetCardID)
+				if !canUpd {
 					continue
 				}
 				prev := &existing[i]
@@ -1257,6 +1810,44 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 					prev.Revision = 1
 				}
 				prev.Revision++
+
+				// RFC-0041 B6.4: Untainted Deep Research prep-fields-only update leaves immutable card metadata untouched.
+				if prepFieldsOnly {
+					if item.PrepCompleted {
+						prev.PrepCompleted = true
+					}
+					if item.PrepSummary != "" {
+						prev.PrepSummary = item.PrepSummary
+					}
+					if len(item.Evidence) > 0 {
+						prev.Evidence = item.Evidence
+					}
+					if bodyMD != "" {
+						if rel, wErr := WriteBriefFiles(vaultDir, prev.ID, bodyMD); wErr == nil {
+							prev.BriefRelPath = rel
+						}
+					}
+					uSum := SanitizeAntiCue(opts.UpdateSummary, 280)
+					if uSum == "" {
+						uSum = SanitizeAntiCue(item.PrepSummary, 280)
+					}
+					if uSum == "" {
+						uSum = "Updated Deep Research brief"
+					}
+					prev.Updates = appendBoundedUpdate(prev.Updates, ItemUpdate{
+						At:       nowStr,
+						Summary:  uSum,
+						Revision: prev.Revision,
+					})
+					prev.UpdatedAt = nowStr
+					evaluated = *prev
+					cooled = false
+					if bodyMD != "" {
+						_ = PruneBriefFiles(vaultDir, existing, now)
+					}
+					return SaveCanonicalUnlocked(vaultDir, existing)
+				}
+
 				if strings.TrimSpace(item.Title) != "" {
 					prev.Title = item.Title
 				}
@@ -1310,8 +1901,9 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 				if item.RelevanceScore > prev.RelevanceScore {
 					prev.RelevanceScore = item.RelevanceScore
 				}
-				// Union Ring-0 ConnectorAnchors (cap 8, never clear) and maintain SourceEventAt watermark (F16, §4.3).
+				// Union Ring-0 ConnectorAnchors (cap 8), ProcessedItemIDs (cap 16), and maintain SourceEventAt watermark.
 				prev.ConnectorAnchors = unionConnectorAnchors(prev.ConnectorAnchors, item.ConnectorAnchors)
+				prev.ProcessedItemIDs = unionBoundedStrings(prev.ProcessedItemIDs, item.ProcessedItemIDs, 256, MaxProcessedItemIDs)
 				if strings.TrimSpace(item.SourceEventAt) != "" {
 					prev.SourceEventAt = maxRFC3339(prev.SourceEventAt, item.SourceEventAt)
 				} else if item.Tainted {
@@ -1334,6 +1926,36 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 					Summary:  uSum,
 					Revision: prev.Revision,
 				})
+
+				// RFC-0041 B5.2: Tainted same-thread LATER -> DECIDE promotion must pass all Ring-0 flood/actor/wave guardrails.
+				if prev.Tainted && item.Tainted && prev.Tier == TierBriefRollup && normalizeTier(item.Tier) == TierInterrupt {
+					promCandidate := item
+					if strings.TrimSpace(promCandidate.SourceConvID) == "" {
+						promCandidate.SourceConvID = prev.SourceConvID
+					}
+					downBy, mReason := evaluateTaintedGuardrailsUnlocked(&existing, &promCandidate, opts, now, nowStr)
+					// Re-resolve prev pointer in case upsertGuardrailCardUnlocked appended to existing.
+					prev = &existing[i]
+					if downBy != "" {
+						prev.Tier = TierBriefRollup
+						prev.DowngradedBy = downBy
+						guardrailMetrics = append(guardrailMetrics, guardrailMetric{name: "proactive.funnel.budget_capped", reason: mReason})
+						rolledUpIngestCount++
+					} else {
+						prev.Tier = TierInterrupt
+						prev.DowngradedBy = ""
+						prev.EditorialVerdict = ""
+						prev.PromotedToDecideAt = nowStr
+						prev.PromotedByConvID = strings.TrimSpace(promCandidate.SourceConvID)
+						prev.GuardrailActorKey = promCandidate.GuardrailActorKey
+						prev.GuardrailDomain = promCandidate.GuardrailDomain
+						prev.GuardrailDomainNew = promCandidate.GuardrailDomainNew
+						if prev.Status == StatusDelivered {
+							prev.Status = StatusPending
+						}
+					}
+				}
+
 				if opts.ReArmOnUpdate && !prev.Tainted && !item.Tainted {
 					if prev.Status == StatusDelivered || prev.DowngradedBy != "" ||
 						(prev.Status == StatusSnoozed && (prev.DeliveredAt != "" || prev.MobileQueuedAt != "")) ||
@@ -1392,6 +2014,7 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 						existing[i].ProposalIDs = store.AppendUniqueTrimmed(existing[i].ProposalIDs, pid)
 					}
 					existing[i].ConnectorAnchors = unionConnectorAnchors(existing[i].ConnectorAnchors, item.ConnectorAnchors)
+					existing[i].ProcessedItemIDs = unionBoundedStrings(existing[i].ProcessedItemIDs, item.ProcessedItemIDs, 256, MaxProcessedItemIDs)
 					if strings.TrimSpace(item.SourceEventAt) != "" {
 						existing[i].SourceEventAt = maxRFC3339(existing[i].SourceEventAt, item.SourceEventAt)
 					}
@@ -1410,6 +2033,18 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 				}
 			}
 		}
+		// Enforce all 6 Ring-0 flood/actor/wave guardrails on new tainted TierInterrupt inserts (B5.1).
+		if !cooled && evaluated.Tainted && evaluated.Tier == TierInterrupt {
+			downBy, mReason := evaluateTaintedGuardrailsUnlocked(&existing, &evaluated, opts, now, nowStr)
+			if downBy != "" {
+				evaluated.Tier = TierBriefRollup
+				evaluated.DowngradedBy = downBy
+				guardrailMetrics = append(guardrailMetrics, guardrailMetric{name: "proactive.funnel.budget_capped", reason: mReason})
+			}
+		}
+		if !cooled && evaluated.Tier == TierBriefRollup {
+			rolledUpIngestCount++
+		}
 		if bodyMD != "" {
 			if rel, wErr := WriteBriefFiles(vaultDir, evaluated.ID, bodyMD); wErr == nil {
 				evaluated.BriefRelPath = rel
@@ -1426,7 +2061,119 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 	if err != nil {
 		return OutboxItem{}, false, err
 	}
+	// Emit collected Ring-0 guardrail & rollup metrics strictly AFTER RankOutbox releases (B5.1).
+	for _, gm := range guardrailMetrics {
+		metrics.Count(vaultDir, gm.name, 1, metrics.Attr("reason", gm.reason))
+	}
+	if rolledUpIngestCount > 0 {
+		metrics.Count(vaultDir, "proactive.funnel.rolled_up_later", float64(rolledUpIngestCount), metrics.Attr("source", "ingest"))
+	}
 	return evaluated, cooled, nil
+}
+
+// SettleCard resolves or flags an open tainted card after Ring-0 corroboration checks (RFC-0041 §3.5).
+// Strictly checks HasLivePendingProposal outside RankOutbox before mutating under RankOutbox.
+// When corroborated is true, transitions to StatusActedHandled (undoable via PrevStatus) and emits
+// proactive.funnel.settled_handled after releasing RankOutbox.
+// When corroborated is false, sets non-destructive LikelyHandledHint = true + LikelyHandledReason (<= 140 runes).
+func SettleCard(vaultDir, cardID, reason, evidence string, corroborated bool, now time.Time) (OutboxItem, bool, error) {
+	cardID = strings.TrimSpace(cardID)
+	if strings.TrimSpace(vaultDir) == "" || cardID == "" {
+		return OutboxItem{}, false, fmt.Errorf("outbox: vaultDir and cardID are required")
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	// Step 1: Load and verify live pending proposals strictly OUTSIDE RankOutbox.
+	target, err := GetByID(vaultDir, cardID)
+	if err != nil {
+		return OutboxItem{}, false, err
+	}
+	if !target.Tainted {
+		return OutboxItem{}, false, fmt.Errorf("outbox: settle is only permitted on tainted cards (card %q is untainted)", cardID)
+	}
+	if isClosedOutboxStatus(target.Status) {
+		return OutboxItem{}, false, fmt.Errorf("outbox: card %q is already closed (%s)", cardID, target.Status)
+	}
+	hasLive, pErr := HasLivePendingProposal(vaultDir, target, now)
+	if pErr != nil {
+		return OutboxItem{}, false, fmt.Errorf("outbox: failed to verify pending proposals for %q: %w", cardID, pErr)
+	}
+	if hasLive {
+		return OutboxItem{}, false, fmt.Errorf("outbox: cannot settle card %q while a pending proposal is live", cardID)
+	}
+	checkedRefsSig := strings.Join(RawProposalRefs(target), ",")
+
+	// Step 2: Mutate atomically under RankOutbox.
+	nowStr := now.UTC().Format(time.RFC3339)
+	var updated OutboxItem
+	settledClosed := false
+	err = WithOutboxLock(vaultDir, func() error {
+		existing, lErr := LoadAllUnlocked(vaultDir)
+		if lErr != nil {
+			return lErr
+		}
+		for i := range existing {
+			if existing[i].ID != cardID {
+				continue
+			}
+			cur := &existing[i]
+			if !cur.Tainted {
+				return fmt.Errorf("outbox: settle is only permitted on tainted cards (card %q is untainted)", cardID)
+			}
+			if isClosedOutboxStatus(cur.Status) {
+				return fmt.Errorf("outbox: card %q is already closed (%s)", cardID, cur.Status)
+			}
+			if strings.Join(RawProposalRefs(*cur), ",") != checkedRefsSig {
+				return fmt.Errorf("outbox: card %q proposal refs changed concurrently; retry settle", cardID)
+			}
+			if corroborated {
+				cur.PrevStatus = cur.Status
+				cur.Status = StatusActedHandled
+				cur.DismissReason = "auto_resolved_by_followup"
+				cur.AutoClosedAt = nowStr
+				cur.AutoClosedReason = SanitizeAntiCue(reason, 160)
+				if cur.AutoClosedReason == "" {
+					cur.AutoClosedReason = "auto_resolved_by_followup"
+				}
+				cur.ActionResult = SanitizeAntiCue(evidence, 240)
+				cur.ActedAt = nowStr
+				cur.SnoozeUntil = ""
+				cur.WakePredicate = nil
+				cur.UpdatedAt = nowStr
+				settledClosed = true
+			} else {
+				hint := strings.TrimSpace(reason)
+				if ev := strings.TrimSpace(evidence); ev != "" {
+					if hint != "" {
+						hint = hint + ": " + ev
+					} else {
+						hint = ev
+					}
+				}
+				if hint == "" {
+					hint = "Likely handled based on follow-up activity"
+				}
+				cur.LikelyHandledHint = true
+				cur.LikelyHandledReason = SanitizeAntiCue(hint, 140)
+				cur.UpdatedAt = nowStr
+				settledClosed = false
+			}
+			updated = *cur
+			return SaveCanonicalUnlocked(vaultDir, existing)
+		}
+		return fmt.Errorf("outbox item %q not found", cardID)
+	})
+	if err != nil {
+		return OutboxItem{}, false, err
+	}
+
+	// Step 3: Emit funnel metric strictly AFTER releasing RankOutbox.
+	if settledClosed {
+		metrics.Count(vaultDir, "proactive.funnel.settled_handled", 1)
+	}
+	return updated, settledClosed, nil
 }
 
 // CloseIfRevision atomically marks itemID `acted_handled` under `RankOutbox = 60` only when its

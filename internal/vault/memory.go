@@ -20,18 +20,19 @@ import (
 
 const (
 	// RFC-0024 Dual Line + Byte Budgets
-	MaxMemoryIndexLines     = 40
-	MaxMemoryIndexBytes     = 2200
-	MaxMemoryLineBytes      = 180
-	MaxUserAdvisoryBytes    = 2000
-	MaxFactStatementRunes   = 240
-	MaxPlaybookLines        = 25
-	MaxPlaybookBytes        = 1200
-	MaxSessionFullBytes     = 12000
-	MaxSessionLeanBytes     = 4800
-	MaxSessionDelegateBytes = 2048
-	MaxSessionTaintBytes    = 800
-	ImminentExpiryWindow    = 72 * time.Hour
+	MaxMemoryIndexLines               = 40
+	MaxMemoryIndexBytes               = 2200
+	MaxMemoryLineBytes                = 180
+	MaxUserAdvisoryBytes              = 2000
+	MaxFactStatementRunes             = 240
+	MaxPlaybookLines                  = 25
+	MaxPlaybookBytes                  = 1200
+	MaxSessionFullBytes               = 12000
+	MaxSessionLeanBytes               = 4800
+	MaxSessionDelegateBytes           = 2048
+	MaxSessionTaintBytes              = 800
+	MaxSessionBackgroundReadOnlyBytes = 10240
+	ImminentExpiryWindow              = 72 * time.Hour
 )
 
 // TopicPage represents a single Knowledge Wiki page discovered in local/memory/topics/<slug>.md.

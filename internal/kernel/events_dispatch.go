@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,6 +22,8 @@ import (
 	"github.com/zjshen14/agy-hq/internal/authz"
 	"github.com/zjshen14/agy-hq/internal/channels"
 	"github.com/zjshen14/agy-hq/internal/events"
+	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/proactive"
 	"github.com/zjshen14/agy-hq/internal/routing"
@@ -252,6 +255,114 @@ func watcherConnAcctFromEvent(ev events.Event) (string, string) {
 	return connID, acct
 }
 
+func isWatcherOrTriageEvent(ev events.Event) bool {
+	if strings.HasPrefix(ev.Source, "connector:") || strings.HasPrefix(ev.ScopeKey, "watch:") {
+		return true
+	}
+	if ev.Metadata != nil {
+		if ev.Metadata["requires_ack"] == "1" {
+			return true
+		}
+		if strings.EqualFold(strings.TrimSpace(ev.Metadata["authz_profile"]), "background_read_only") {
+			return true
+		}
+	}
+	return false
+}
+
+func isSleepConsolidateScopeKey(scopeKey string) bool {
+	s := strings.ToLower(strings.TrimSpace(scopeKey))
+	return s == "gatekeeper:sleep-consolidate" || s == "gatekeeper:core/sleep-consolidate"
+}
+
+func isSleepConsolidateEvent(ev events.Event) bool {
+	if isSleepConsolidateScopeKey(ev.ScopeKey) {
+		return true
+	}
+	if strings.EqualFold(extension.BareCoreScheduleID(headMetaVal(ev, "schedule_id")), "sleep-consolidate") {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(ev.Skill), "sleep-consolidate")
+}
+
+func isUnifiedBatchTriage(batch events.LeasedBatch) bool {
+	scope := strings.ToLower(strings.TrimSpace(batch.ScopeKey))
+	if strings.HasPrefix(scope, "research:") {
+		return false
+	}
+	if scope == "watch:triage" {
+		return true
+	}
+	for _, ev := range batch.Events {
+		if strings.EqualFold(headMetaVal(ev, "authz_profile"), "background_read_only") {
+			return true
+		}
+	}
+	return false
+}
+
+type watcherAcctGroup struct {
+	conn        string
+	acct        string
+	threadCount int
+	errCode     string
+}
+
+func groupWatcherBatchAccounts(evs []events.Event, missingErrCodes map[string]string, fallbackCode string) []watcherAcctGroup {
+	type acctAccum struct {
+		conn    string
+		acct    string
+		threads map[string]bool
+		errCode string
+	}
+	byKey := make(map[string]*acctAccum)
+	var keys []string
+	for _, ev := range evs {
+		c, a := watcherConnAcctFromEvent(ev)
+		if c == "" {
+			continue
+		}
+		k := strings.ToLower(c) + ":" + strings.ToLower(a)
+		acc := byKey[k]
+		if acc == nil {
+			acc = &acctAccum{conn: c, acct: a, threads: make(map[string]bool)}
+			byKey[k] = acc
+			keys = append(keys, k)
+		}
+		tk := headMetaVal(ev, "thread_key")
+		refKey := ""
+		if tk != "" {
+			refKey = events.FormatThreadRef(c, a, tk)
+			acc.threads[refKey] = true
+		} else {
+			acc.threads[ev.ID] = true
+		}
+		if acc.errCode == "" && len(missingErrCodes) > 0 {
+			if refKey != "" && missingErrCodes[refKey] != "" {
+				acc.errCode = missingErrCodes[refKey]
+			} else if tk != "" && missingErrCodes[tk] != "" {
+				acc.errCode = missingErrCodes[tk]
+			}
+		}
+	}
+	sort.Strings(keys)
+	out := make([]watcherAcctGroup, 0, len(keys))
+	for _, k := range keys {
+		acc := byKey[k]
+		code := acc.errCode
+		if code == "" {
+			code = fallbackCode
+		}
+		out = append(out, watcherAcctGroup{
+			conn:        acc.conn,
+			acct:        acc.acct,
+			threadCount: len(acc.threads),
+			errCode:     code,
+		})
+	}
+	return out
+}
+
 func resolveWatcherEffectiveModel(vaultDir string, batch events.LeasedBatch) string {
 	effTier := "quick"
 	if len(batch.Events) >= 4 {
@@ -374,8 +485,27 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 	// RFC-0033 NI-6: fence every reaped background [Auto] conversation strictly BEFORE spawning replacements.
 	// RFC-0036: reap completed-acked watcher leases' unreferenced staged threads without fencing completed workers.
 	if !dryRun {
-		var completedAckedRefs []watcher.ThreadRef
+		leaseKeyForReap := func(r events.ReapedLease) string {
+			if k := strings.TrimSpace(r.LeaseID); k != "" {
+				return k
+			}
+			if k := strings.TrimSpace(r.ConvID); k != "" {
+				return k
+			}
+			return r.EventID
+		}
+		// Pre-scan so a partial-ack failed/timed-out batch never emits BOTH worker_ok=1 and worker_error=1.
+		leaseHadFailure := make(map[string]bool)
 		for _, r := range reaped {
+			if !r.CompletedAcked {
+				leaseHadFailure[leaseKeyForReap(r)] = true
+			}
+		}
+
+		var completedAckedRefs []watcher.ThreadRef
+		seenReapOutcome := make(map[string]bool)
+		for _, r := range reaped {
+			leaseKey := leaseKeyForReap(r)
 			if r.CompletedAcked {
 				if r.Connector != "" && r.ThreadKey != "" {
 					completedAckedRefs = append(completedAckedRefs, watcher.ThreadRef{
@@ -384,10 +514,28 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 						ThreadKey: r.ThreadKey,
 					})
 				}
+				if !leaseHadFailure[leaseKey] && (strings.HasPrefix(r.ScopeKey, "watch:") || r.Connector != "") {
+					if !seenReapOutcome["acked:"+leaseKey] {
+						seenReapOutcome["acked:"+leaseKey] = true
+						metrics.Count(vaultDir, "proactive.funnel.worker_ok", 1, metrics.Attr("source", "reap_acked"))
+					}
+				}
 				continue
 			}
 			if strings.TrimSpace(r.ConvID) != "" {
 				_ = FenceAutoAttempt(vaultDir, r.ConvID, r.Reason, now)
+			}
+			if !seenReapOutcome["reap:"+leaseKey] {
+				seenReapOutcome["reap:"+leaseKey] = true
+				if strings.HasPrefix(r.ScopeKey, "watch:") || r.Connector != "" {
+					reasonAttr := strings.TrimSpace(r.Reason)
+					if reasonAttr == "" {
+						reasonAttr = "lease_expired"
+					}
+					metrics.Count(vaultDir, "proactive.funnel.worker_error", 1, metrics.Attr("source", "reap"), metrics.Attr("reason", reasonAttr))
+				} else if isSleepConsolidateScopeKey(r.ScopeKey) {
+					RecordGatekeeperWorkerOutcome(vaultDir, "sleep-consolidate", false, "worker "+strings.TrimSpace(r.Reason), now)
+				}
 			}
 		}
 		if len(completedAckedRefs) > 0 {
@@ -580,7 +728,6 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 				}
 				_ = events.RecordEventMetadata(vaultDir, ids, stageMeta, now)
 
-				connID, acct := watcherConnAcctFromEvent(head)
 				bridgeActive := watcher.ShouldBoundTaintedLiveFallback(vaultDir)
 
 				switch rep.Status {
@@ -589,16 +736,33 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 
 				case watcher.PrestageStatusPartial:
 					missingSet := make(map[string]bool, len(rep.MissingThreads))
-					for _, tk := range rep.MissingThreads {
-						missingSet[tk] = true
+					for _, m := range rep.MissingThreads {
+						missingSet[m] = true
 					}
 					releaseRules := make(map[string]events.SplitReleaseRule)
 					for _, ev := range batch.Events {
 						tk := headMetaVal(ev, "thread_key")
-						if !missingSet[tk] {
+						evConn, evAcct := watcherConnAcctFromEvent(ev)
+						refKey := ""
+						if evConn != "" && tk != "" {
+							refKey = events.FormatThreadRef(evConn, evAcct, tk)
+						}
+						matchedKey := ""
+						if refKey != "" && missingSet[refKey] {
+							matchedKey = refKey
+						} else if tk != "" && missingSet[tk] {
+							matchedKey = tk
+						}
+						if matchedKey == "" {
 							continue
 						}
-						code := rep.MissingErrorCodes[tk]
+						code := rep.MissingErrorCodes[matchedKey]
+						if code == "" && refKey != "" {
+							code = rep.MissingErrorCodes[refKey]
+						}
+						if code == "" && tk != "" {
+							code = rep.MissingErrorCodes[tk]
+						}
 						if code == "" {
 							code = rep.ErrorCode
 						}
@@ -653,14 +817,16 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 					newlyDropped, _ := events.DeferBatchWithDelay(vaultDir, ids, reason, watcher.DesktopDeferDelay, false, watcher.DesktopDeferredMaxAge, now)
 					emitDroppedEventAlerts(vaultDir, newlyDropped, now)
 					if watcher.IsDesktopLSReachable(vaultDir) {
-						_, _, _ = outbox.Add(vaultDir, outbox.OutboxItem{
-							Tier:        outbox.TierBriefRollup,
-							SourceSkill: "inbox-triage",
-							Scope:       fmt.Sprintf("watch:%s:%s", connID, acct),
-							IncidentKey: fmt.Sprintf("watch:%s:%s:desktop_deferred", connID, acct),
-							Title:       fmt.Sprintf("Watcher pre-stage waiting for Desktop scope (%s:%s)", connID, acct),
-							Summary:     fmt.Sprintf("Deferred %d thread(s) on %s:%s because desktop credential scope is unavailable while Desktop LS is reachable. Items will retry automatically without poisoning (7d cap).", rep.TotalThreads, connID, acct),
-						}, now)
+						for _, grp := range groupWatcherBatchAccounts(batch.Events, rep.MissingErrorCodes, "desktop_deferred") {
+							_, _, _ = outbox.Add(vaultDir, outbox.OutboxItem{
+								Tier:        outbox.TierBriefRollup,
+								SourceSkill: "inbox-triage",
+								Scope:       fmt.Sprintf("watch:%s:%s", grp.conn, grp.acct),
+								IncidentKey: fmt.Sprintf("watch:%s:%s:desktop_deferred", grp.conn, grp.acct),
+								Title:       fmt.Sprintf("Watcher pre-stage waiting for Desktop scope (%s:%s)", grp.conn, grp.acct),
+								Summary:     fmt.Sprintf("Deferred %d thread(s) on %s:%s because desktop credential scope is unavailable while Desktop LS is reachable. Items will retry automatically without poisoning (7d cap).", grp.threadCount, grp.conn, grp.acct),
+							}, now)
+						}
 					}
 					actions = append(actions, fmt.Sprintf("%s (deferred: desktop_deferred)", label))
 					continue
@@ -678,14 +844,16 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 						} else {
 							newlyDropped, _ := events.DeferBatchWithDelay(vaultDir, ids, reason, watcher.OutageDeferDelay, false, 0, now)
 							emitDroppedEventAlerts(vaultDir, newlyDropped, now)
-							_, _, _ = outbox.Add(vaultDir, outbox.OutboxItem{
-								Tier:        outbox.TierBriefRollup,
-								SourceSkill: "inbox-triage",
-								Scope:       fmt.Sprintf("watch:%s:%s", connID, acct),
-								IncidentKey: fmt.Sprintf("watch:%s:%s:prestage_%s", connID, acct, code),
-								Title:       fmt.Sprintf("Watcher pre-stage deferred (%s:%s · %s)", connID, acct, code),
-								Summary:     fmt.Sprintf("Deferred %d thread(s) on %s:%s without spawning or poisoning (%s).", rep.TotalThreads, connID, acct, rep.ErrorSummary),
-							}, now)
+							for _, grp := range groupWatcherBatchAccounts(batch.Events, rep.MissingErrorCodes, code) {
+								_, _, _ = outbox.Add(vaultDir, outbox.OutboxItem{
+									Tier:        outbox.TierBriefRollup,
+									SourceSkill: "inbox-triage",
+									Scope:       fmt.Sprintf("watch:%s:%s", grp.conn, grp.acct),
+									IncidentKey: fmt.Sprintf("watch:%s:%s:prestage_%s", grp.conn, grp.acct, grp.errCode),
+									Title:       fmt.Sprintf("Watcher pre-stage deferred (%s:%s · %s)", grp.conn, grp.acct, grp.errCode),
+									Summary:     fmt.Sprintf("Deferred %d thread(s) on %s:%s without spawning or poisoning (%s).", grp.threadCount, grp.conn, grp.acct, rep.ErrorSummary),
+								}, now)
+							}
 						}
 						actions = append(actions, fmt.Sprintf("%s (deferred: watch pre-stage unavailable: %s)", label, code))
 						continue
@@ -693,6 +861,32 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 					watchStagePromptNote = fmt.Sprintf("\n\nWatch Stage: unavailable (%s); falling back to live hq watch read; never request BypassSandbox.", code)
 				}
 			}
+		}
+
+		// RFC-0041 B4: Build Zone B/C strictly AFTER PrestageStatusPartial finalizes batch
+		// and strictly BEFORE SpawnTaskWithOptions; stamp open_card_ids on BOTH disk and in-memory
+		// batch.Events so OnCascadeCreated and SessionStart observe identical OpenCardIDs.
+		var spawnPrompt string
+		if isUnifiedBatchTriage(batch) {
+			zoneB, zoneC, openCardIDs := BuildBatchTriagePrompt(vaultDir, batch, now)
+			if len(openCardIDs) > 0 || RegisteredNeedsMeIndexProvider != nil {
+				joinedCards := strings.Join(openCardIDs, ",")
+				if !dryRun {
+					_ = events.RecordEventMetadata(vaultDir, ids, map[string]string{
+						"open_card_ids": joinedCards,
+					}, now)
+				}
+				for i := range batch.Events {
+					if batch.Events[i].Metadata == nil {
+						batch.Events[i].Metadata = make(map[string]string)
+					}
+					batch.Events[i].Metadata["open_card_ids"] = joinedCards
+				}
+				head = batchHeadEvent(batch)
+			}
+			spawnPrompt = zoneB + "\n\n" + zoneC + watchStagePromptNote
+		} else {
+			spawnPrompt = batch.Prompt + watchStagePromptNote
 		}
 
 		if !dryRun && head.Source != "channel_inbound" && !hadPrev {
@@ -710,7 +904,6 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 			})
 		}
 
-		spawnPrompt := batch.Prompt + watchStagePromptNote
 		if head.Source == "gatekeeper" {
 			preStatus, preDir, preErr := runInProcessDreamPrestage(vaultDir, batch, now, dryRun)
 			switch preStatus {
@@ -748,7 +941,7 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 				LastUpdatedAt:  time.Now().UTC().Format(time.RFC3339),
 				Status:         "active",
 			})
-			_ = events.BindBatchConversation(vaultDir, ids, cid, now, events.DefaultLeaseTTL)
+			_ = events.BindBatchConversation(vaultDir, ids, cid, now, 0)
 			_, _, _ = authz.BindSessionFromEvents(context.Background(), vaultDir, cid, batch.Events)
 			if apprPol, _, _ := approvals.LoadPolicy(vaultDir); apprPol.HostPresetBridge || apprPol.InteractiveGateMode == approvals.InteractiveGateNativeForceAsk {
 				sp := authz.Resolve(vaultDir, cid, authz.ResolveHints{IsAutoWorker: true})
@@ -757,7 +950,18 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 		}
 
 		var linkedConvID string
-		spawnOpts := SpawnTaskOptions{}
+		requireLS := headMetaVal(head, "require_ls") == "1"
+		if !requireLS {
+			for _, bev := range batch.Events {
+				if headMetaVal(bev, "require_ls") == "1" {
+					requireLS = true
+					break
+				}
+			}
+		}
+		spawnOpts := SpawnTaskOptions{
+			RequireLS: requireLS,
+		}
 		if !dryRun && head.Source != "channel_inbound" {
 			spawnOpts.OnCascadeCreated = func(cascadeID string) {
 				cid := strings.TrimSpace(cascadeID)
@@ -853,6 +1057,14 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 // CompleteConversationEvents marks all leased events bound to convID as completed in local/memory/events_archive.jsonl
 // (requeuing unacknowledged watcher events), and moves any completed `inbox_drop` files from `local/inbox/queued/` to `local/inbox/processed/`.
 func CompleteConversationEvents(vaultDir, convID string, now time.Time) (int, error) {
+	return CompleteConversationEventsWithError(vaultDir, convID, "", now)
+}
+
+// CompleteConversationEventsWithError finalizes all leased events bound to convID, emits OBS-2
+// per-run worker_ok/worker_error counters for watcher/triage runs, and records sleep-consolidate
+// worker errors without prematurely resetting ConsecutiveErrors on Stop (B7.6: success is strictly
+// recorded on CommitDreamRunCAS).
+func CompleteConversationEventsWithError(vaultDir, convID, errMsg string, now time.Time) (int, error) {
 	convID = strings.TrimSpace(convID)
 	if convID == "" {
 		return 0, nil
@@ -860,7 +1072,7 @@ func CompleteConversationEvents(vaultDir, convID string, now time.Time) (int, er
 	if now.IsZero() {
 		now = time.Now()
 	}
-	completed, _, dropped, err := events.FinalizeByConversation(vaultDir, convID, now)
+	completed, requeued, dropped, err := events.FinalizeByConversation(vaultDir, convID, now)
 	if err != nil {
 		return 0, err
 	}
@@ -871,6 +1083,50 @@ func CompleteConversationEvents(vaultDir, convID string, now time.Time) (int, er
 		combined = append(combined, completed...)
 		combined = append(combined, dropped...)
 		watcher.CleanupUnreferencedStagedThreads(vaultDir, watcher.ThreadRefsFromEvents(combined))
+	}
+
+	hasWatcher := false
+	watcherFailed := false
+	hasSleepConsolidate := false
+	for _, ev := range completed {
+		if isWatcherOrTriageEvent(ev) {
+			hasWatcher = true
+		}
+		if isSleepConsolidateEvent(ev) {
+			hasSleepConsolidate = true
+		}
+	}
+	for _, ev := range requeued {
+		if isWatcherOrTriageEvent(ev) {
+			hasWatcher = true
+			watcherFailed = true
+		}
+		if isSleepConsolidateEvent(ev) {
+			hasSleepConsolidate = true
+		}
+	}
+	for _, ev := range dropped {
+		if isWatcherOrTriageEvent(ev) {
+			hasWatcher = true
+			watcherFailed = true
+		}
+		if isSleepConsolidateEvent(ev) {
+			hasSleepConsolidate = true
+		}
+	}
+
+	trimmedErr := strings.TrimSpace(errMsg)
+	if hasWatcher {
+		if trimmedErr != "" || watcherFailed {
+			metrics.Count(vaultDir, "proactive.funnel.worker_error", 1, metrics.Attr("source", "stop"))
+		} else {
+			metrics.Count(vaultDir, "proactive.funnel.worker_ok", 1, metrics.Attr("source", "stop"))
+		}
+	}
+	// B7.6: Never call RecordGatekeeperWorkerOutcome(..., true, ...) on Stop for sleep-consolidate;
+	// clean exit without CommitDreamRunCAS must not clear ConsecutiveErrors.
+	if hasSleepConsolidate && trimmedErr != "" {
+		RecordGatekeeperWorkerOutcome(vaultDir, "sleep-consolidate", false, trimmedErr, now)
 	}
 	return len(completed), nil
 }

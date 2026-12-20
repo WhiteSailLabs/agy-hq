@@ -37,6 +37,20 @@ func resolveEventMaxRuntime(ev Event) time.Duration {
 	return DefaultAutoMaxRuntime
 }
 
+func resolveEventLeaseTTL(ev Event, fallback time.Duration) time.Duration {
+	if fallback <= 0 {
+		fallback = DefaultLeaseTTL
+	}
+	if ev.Metadata != nil {
+		if raw := strings.TrimSpace(ev.Metadata["lease_ttl"]); raw != "" {
+			if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+				return d
+			}
+		}
+	}
+	return fallback
+}
+
 // shouldReapLeasedEvent checks whether a StatusLeased event should be reaped for lease expiry
 // or (for background [Auto] events where SessionID == "") exceeding max_runtime.
 func shouldReapLeasedEvent(ev Event, now time.Time) (reason string, reap bool) {

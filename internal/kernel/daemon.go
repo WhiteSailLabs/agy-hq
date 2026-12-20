@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -45,8 +46,9 @@ type ScheduleTrigger struct {
 	IgnoreIdle             bool     `json:"ignoreIdle,omitempty"`      // RFC-0038: keep running during idle sleep / OOO
 	DeclaredEnabled        *bool    `json:"declaredEnabled,omitempty"` // Original triggers.yaml state before extensions.json overrides (RFC-0033 §6)
 	HasScheduleOverride    bool     `json:"hasScheduleOverride,omitempty"`
-	CatchUp                string   `json:"catchUp,omitempty"` // none (default) | last
-	Source                 string   `json:"source,omitempty"`  // "core" | "pack:<name>"
+	ResumedAt              string   `json:"resumedAt,omitempty"` // RFC-0041: post-resume grace anchor copied from ScheduleOverride
+	CatchUp                string   `json:"catchUp,omitempty"`   // none (default) | last
+	Source                 string   `json:"source,omitempty"`    // "core" | "pack:<name>"
 }
 
 // FQID returns the canonical fully qualified schedule ID ("core/<id>" or "<pack>/<id>").
@@ -144,12 +146,28 @@ type TriggersConfig struct {
 	InboxRules []InboxRuleTrigger `json:"inboxRules"`
 }
 
-type daemonState struct {
-	PID           int    `json:"pid"`
-	Addr          string `json:"addr"`
-	ConsoleSocket string `json:"consoleSocket,omitempty"`
-	StartedAt     string `json:"startedAt"`
+// DaemonRuntimeState is the persisted runtime metadata stored in local/memory/daemon.json.
+type DaemonRuntimeState struct {
+	PID               int    `json:"pid"`
+	Addr              string `json:"addr"`
+	ConsoleSocket     string `json:"consoleSocket,omitempty"`
+	StartedAt         string `json:"startedAt"`
+	LastCronTickAt    string `json:"lastCronTickAt,omitempty"`
+	LastWakeOrStartAt string `json:"lastWakeOrStartAt,omitempty"`
+	SupervisorWarning string `json:"supervisorWarning,omitempty"`
 }
+
+type daemonState = DaemonRuntimeState
+
+type daemonCronTickMemo struct {
+	lastCronTickWall time.Time
+	lastPersistedAt  time.Time
+}
+
+var (
+	daemonCronTickMu    sync.Mutex
+	daemonCronTickMemos = make(map[string]*daemonCronTickMemo)
+)
 
 // DaemonInfo holds the running state, PID, uptime, and declared triggers of the background daemon.
 type DaemonInfo struct {
@@ -502,6 +520,9 @@ func LoadEffectiveTriggers(vaultDir string) (*TriggersConfig, error) {
 			if strings.TrimSpace(ov.CatchUp) != "" {
 				schedules[i].CatchUp = strings.TrimSpace(ov.CatchUp)
 			}
+			if strings.TrimSpace(ov.ResumedAt) != "" {
+				schedules[i].ResumedAt = strings.TrimSpace(ov.ResumedAt)
+			}
 		}
 	}
 
@@ -661,17 +682,98 @@ func RecordDaemonStartWithSocket(vaultDir, addr, consoleSocket string) error {
 	if err := os.MkdirAll(filepath.Join(vaultDir, "memory"), 0o755); err != nil {
 		return err
 	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
 	st := daemonState{
-		PID:           os.Getpid(),
-		Addr:          addr,
-		ConsoleSocket: strings.TrimSpace(consoleSocket),
-		StartedAt:     time.Now().Format(time.RFC3339),
+		PID:               os.Getpid(),
+		Addr:              addr,
+		ConsoleSocket:     strings.TrimSpace(consoleSocket),
+		StartedAt:         nowStr,
+		LastCronTickAt:    nowStr,
+		LastWakeOrStartAt: nowStr,
 	}
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
-	return store.WriteAtomic(p, b, 0o644)
+	if err := store.WriteAtomic(p, b, 0o644); err != nil {
+		return err
+	}
+	daemonCronTickMu.Lock()
+	delete(daemonCronTickMemos, filepath.Clean(vaultDir))
+	daemonCronTickMu.Unlock()
+	return nil
+}
+
+// ReadDaemonState reads and parses local/memory/daemon.json.
+func ReadDaemonState(vaultDir string) (DaemonRuntimeState, bool) {
+	if strings.TrimSpace(vaultDir) == "" {
+		return DaemonRuntimeState{}, false
+	}
+	data, err := os.ReadFile(daemonStatePath(vaultDir))
+	if err != nil {
+		return DaemonRuntimeState{}, false
+	}
+	var st DaemonRuntimeState
+	if json.Unmarshal(data, &st) != nil {
+		return DaemonRuntimeState{}, false
+	}
+	return st, true
+}
+
+// RecordDaemonCronTick records a daemon cron ticker heartbeat in memory and persists
+// LastCronTickAt (and LastWakeOrStartAt upon detected host sleep) to local/memory/daemon.json.
+// Host sleep is detected when consecutive ticks jump forward by > 3 minutes, triggering an
+// immediate persistence; routine ticks are throttled to at most one disk write every 2 minutes.
+func RecordDaemonCronTick(vaultDir string, now time.Time) (sleepDetected bool) {
+	if strings.TrimSpace(vaultDir) == "" {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowUTC := now.UTC()
+	nowStr := nowUTC.Format(time.RFC3339)
+	key := filepath.Clean(vaultDir)
+
+	daemonCronTickMu.Lock()
+	defer daemonCronTickMu.Unlock()
+
+	memo, ok := daemonCronTickMemos[key]
+	if !ok {
+		// Bound in-memory vault memo map so long-lived processes never retain unbounded entries.
+		if len(daemonCronTickMemos) >= 128 {
+			for k := range daemonCronTickMemos {
+				delete(daemonCronTickMemos, k)
+				break
+			}
+		}
+		memo = &daemonCronTickMemo{}
+		daemonCronTickMemos[key] = memo
+	}
+
+	if !memo.lastCronTickWall.IsZero() && nowUTC.Sub(memo.lastCronTickWall) > 3*time.Minute {
+		sleepDetected = true
+	}
+	memo.lastCronTickWall = nowUTC
+
+	shouldPersist := sleepDetected || memo.lastPersistedAt.IsZero() || nowUTC.Sub(memo.lastPersistedAt) >= 2*time.Minute || nowUTC.Before(memo.lastPersistedAt)
+	if !shouldPersist {
+		return sleepDetected
+	}
+
+	st, _ := ReadDaemonState(vaultDir)
+	st.LastCronTickAt = nowStr
+	if sleepDetected || strings.TrimSpace(st.LastWakeOrStartAt) == "" {
+		st.LastWakeOrStartAt = nowStr
+	}
+	if err := os.MkdirAll(filepath.Join(vaultDir, "memory"), 0o755); err == nil {
+		if b, mErr := json.MarshalIndent(st, "", "  "); mErr == nil {
+			if store.WriteAtomic(daemonStatePath(vaultDir), b, 0o644) == nil {
+				memo.lastPersistedAt = nowUTC
+			}
+		}
+	}
+	return sleepDetected
 }
 
 // ReadDaemonConsoleSocket returns the persisted consoleSocket from local/memory/daemon.json, if any.
@@ -689,6 +791,10 @@ func ReadDaemonConsoleSocket(vaultDir string) string {
 
 // RecordDaemonStop cleans up local/memory/daemon.json upon daemon shutdown.
 func RecordDaemonStop(vaultDir string) error {
+	daemonCronTickMu.Lock()
+	delete(daemonCronTickMemos, filepath.Clean(vaultDir))
+	daemonCronTickMu.Unlock()
+
 	p := daemonStatePath(vaultDir)
 	data, err := os.ReadFile(p)
 	if err != nil {

@@ -1049,14 +1049,37 @@ func resolveTokenPath(vaultDir string, ref *string) string {
 	return filepath.Join(vaultDir, p)
 }
 
-func loadGmailRawMessages(ctx context.Context, vaultDir string, rc ResolvedConnector, alias string, accCfg AccountInstance, op, query, threadKey, pageToken string, maxItems int, allowDesktopScope bool) ([]RawMailMessage, string, bool, error) {
+type gmailLoadResult struct {
+	messages       []RawMailMessage
+	nextPageToken  string
+	isMock         bool
+	partialFailure bool
+	partialWarn    string
+}
+
+func gmailRESTStatusError(op string, statusCode int) *ProtocolError {
+	switch {
+	case statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden:
+		return &ProtocolError{Code: "auth_expired", Message: fmt.Sprintf("Gmail %s REST HTTP %d", op, statusCode)}
+	case statusCode == http.StatusTooManyRequests:
+		return &ProtocolError{Code: "rate_limited", Message: fmt.Sprintf("Gmail %s REST HTTP %d", op, statusCode)}
+	case statusCode >= 500:
+		return &ProtocolError{Code: "transient", Message: fmt.Sprintf("Gmail %s REST HTTP %d", op, statusCode)}
+	case statusCode >= 400:
+		return &ProtocolError{Code: "transient", Message: fmt.Sprintf("Gmail %s REST HTTP %d", op, statusCode)}
+	default:
+		return nil
+	}
+}
+
+func loadGmailRawMessages(ctx context.Context, vaultDir string, rc ResolvedConnector, alias string, accCfg AccountInstance, op, query, threadKey, pageToken string, maxItems int, allowDesktopScope bool) (gmailLoadResult, error) {
 	// 1. Mock directory
 	mockDir := MockDir(vaultDir, "HQ_GMAIL_MOCK_DIR", "gmail")
 	if mockDir != "" {
 		if op == "thread" {
 			cleanThreadKey, tErr := ValidateSafeID("gmail thread ID", threadKey)
 			if tErr != nil {
-				return nil, "", true, tErr
+				return gmailLoadResult{isMock: true}, tErr
 			}
 			for _, tp := range []string{
 				filepath.Join(mockDir, "thread-"+cleanThreadKey+".json"),
@@ -1067,7 +1090,7 @@ func loadGmailRawMessages(ctx context.Context, vaultDir string, rc ResolvedConne
 						Messages []RawMailMessage `json:"messages"`
 					}
 					if json.Unmarshal(b, &wrap) == nil && len(wrap.Messages) > 0 {
-						return wrap.Messages, "", true, nil
+						return gmailLoadResult{messages: wrap.Messages, isMock: true}, nil
 					}
 				}
 			}
@@ -1089,11 +1112,11 @@ func loadGmailRawMessages(ctx context.Context, vaultDir string, rc ResolvedConne
 						filtered = append(filtered, m)
 					}
 				}
-				return filtered, "", true, nil
+				return gmailLoadResult{messages: filtered, isMock: true}, nil
 			}
-			return list, "", true, nil
+			return gmailLoadResult{messages: list, isMock: true}, nil
 		}
-		return nil, "", true, nil
+		return gmailLoadResult{isMock: true}, nil
 	}
 
 	// 2. Direct OAuth REST when a usable read token file exists and transport != "cli"
@@ -1101,7 +1124,7 @@ func loadGmailRawMessages(ctx context.Context, vaultDir string, rc ResolvedConne
 		readTokPath := resolveTokenPath(vaultDir, accCfg.TokenRefs.Read)
 		tok, err := RefreshableOAuthToken(readTokPath)
 		if err != nil {
-			return nil, "", false, err
+			return gmailLoadResult{}, err
 		}
 		apiBase := strings.TrimRight(strings.TrimSpace(os.Getenv("HQ_GMAIL_API_BASE")), "/")
 		if apiBase == "" {
@@ -1114,22 +1137,22 @@ func loadGmailRawMessages(ctx context.Context, vaultDir string, rc ResolvedConne
 			req.Header.Set("Authorization", "Bearer "+tok)
 			resp, rErr := client.Do(req)
 			if rErr != nil {
-				return nil, "", false, rErr
+				return gmailLoadResult{}, rErr
 			}
 			defer resp.Body.Close()
-			if resp.StatusCode == 401 || resp.StatusCode == 403 {
-				return nil, "", false, &ProtocolError{Code: "auth_expired", Message: fmt.Sprintf("Gmail REST HTTP %d", resp.StatusCode)}
+			if pErr := gmailRESTStatusError("thread", resp.StatusCode); pErr != nil {
+				return gmailLoadResult{}, pErr
 			}
 			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-				return nil, "", false, fmt.Errorf("Gmail thread REST HTTP %d", resp.StatusCode)
+				return gmailLoadResult{}, &ProtocolError{Code: "transient", Message: fmt.Sprintf("Gmail thread REST HTTP %d", resp.StatusCode)}
 			}
 			var th struct {
 				Messages []RawMailMessage `json:"messages"`
 			}
 			if err := json.NewDecoder(resp.Body).Decode(&th); err != nil {
-				return nil, "", false, err
+				return gmailLoadResult{}, err
 			}
-			return th.Messages, "", false, nil
+			return gmailLoadResult{messages: th.Messages}, nil
 		}
 
 		q := url.Values{}
@@ -1147,11 +1170,14 @@ func loadGmailRawMessages(ctx context.Context, vaultDir string, rc ResolvedConne
 		req.Header.Set("Authorization", "Bearer "+tok)
 		resp, rErr := client.Do(req)
 		if rErr != nil {
-			return nil, "", false, rErr
+			return gmailLoadResult{}, rErr
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			return nil, "", false, &ProtocolError{Code: "auth_expired", Message: fmt.Sprintf("Gmail list REST HTTP %d", resp.StatusCode)}
+		if pErr := gmailRESTStatusError("list", resp.StatusCode); pErr != nil {
+			return gmailLoadResult{}, pErr
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return gmailLoadResult{}, &ProtocolError{Code: "transient", Message: fmt.Sprintf("Gmail list REST HTTP %d", resp.StatusCode)}
 		}
 		var listResp struct {
 			Messages []struct {
@@ -1160,25 +1186,66 @@ func loadGmailRawMessages(ctx context.Context, vaultDir string, rc ResolvedConne
 			NextPageToken string `json:"nextPageToken"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&listResp); err != nil {
-			return nil, "", false, err
+			return gmailLoadResult{}, err
 		}
 		var msgs []RawMailMessage
+		var failedCount int
+		var lastFetchErr error
 		for _, stub := range listResp.Messages {
 			mu := fmt.Sprintf("%s/gmail/v1/users/me/messages/%s?format=full", apiBase, url.PathEscape(stub.ID))
 			mReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, mu, nil)
 			mReq.Header.Set("Authorization", "Bearer "+tok)
 			mResp, mErr := client.Do(mReq)
 			if mErr != nil {
+				failedCount++
+				lastFetchErr = mErr
+				continue
+			}
+			if mResp.StatusCode == http.StatusUnauthorized || mResp.StatusCode == http.StatusForbidden {
+				_ = mResp.Body.Close()
+				return gmailLoadResult{}, &ProtocolError{Code: "auth_expired", Message: fmt.Sprintf("Gmail message %s REST HTTP %d", stub.ID, mResp.StatusCode)}
+			}
+			if mResp.StatusCode == http.StatusTooManyRequests {
+				_ = mResp.Body.Close()
+				return gmailLoadResult{}, &ProtocolError{Code: "rate_limited", Message: fmt.Sprintf("Gmail message %s REST HTTP %d", stub.ID, mResp.StatusCode)}
+			}
+			if mResp.StatusCode < 200 || mResp.StatusCode >= 300 {
+				_ = mResp.Body.Close()
+				failedCount++
+				if pErr := gmailRESTStatusError("message "+stub.ID, mResp.StatusCode); pErr != nil {
+					lastFetchErr = pErr
+				} else {
+					lastFetchErr = &ProtocolError{Code: "transient", Message: fmt.Sprintf("Gmail message %s REST HTTP %d", stub.ID, mResp.StatusCode)}
+				}
 				continue
 			}
 			var full RawMailMessage
-			_ = json.NewDecoder(mResp.Body).Decode(&full)
+			dErr := json.NewDecoder(mResp.Body).Decode(&full)
 			_ = mResp.Body.Close()
+			if dErr != nil {
+				failedCount++
+				lastFetchErr = fmt.Errorf("decode Gmail message %s: %w", stub.ID, dErr)
+				continue
+			}
 			if full.ID != "" {
 				msgs = append(msgs, full)
 			}
 		}
-		return msgs, listResp.NextPageToken, false, nil
+		if failedCount > 0 {
+			if len(msgs) == 0 {
+				return gmailLoadResult{}, &ProtocolError{
+					Code:    "transient",
+					Message: fmt.Sprintf("Gmail message fetch failed for all %d message(s): %v", failedCount, lastFetchErr),
+				}
+			}
+			return gmailLoadResult{
+				messages:       msgs,
+				nextPageToken:  listResp.NextPageToken,
+				partialFailure: true,
+				partialWarn:    fmt.Sprintf("Gmail message fetch failed for %d/%d message(s): %v", failedCount, len(listResp.Messages), lastFetchErr),
+			}, nil
+		}
+		return gmailLoadResult{messages: msgs, nextPageToken: listResp.NextPageToken}, nil
 	}
 
 	// 3. Unified CLI transport (`transport.cli`)
@@ -1201,20 +1268,20 @@ func loadGmailRawMessages(ctx context.Context, vaultDir string, rc ResolvedConne
 	}
 	stdout, err := execResolvedCLIVerb(ctx, vaultDir, rc, alias, verb, params, nil, nil, allowDesktopScope)
 	if err != nil {
-		return nil, "", false, err
+		return gmailLoadResult{}, err
 	}
 	var arr []RawMailMessage
 	if json.Unmarshal(stdout, &arr) == nil {
-		return arr, "", false, nil
+		return gmailLoadResult{messages: arr}, nil
 	}
 	var wrap struct {
 		Messages      []RawMailMessage `json:"messages"`
 		NextPageToken string           `json:"nextPageToken"`
 	}
 	if err := json.Unmarshal(stdout, &wrap); err != nil {
-		return nil, "", false, fmt.Errorf("decode Gmail CLI JSON: %w", err)
+		return gmailLoadResult{}, fmt.Errorf("decode Gmail CLI JSON: %w", err)
 	}
-	return wrap.Messages, wrap.NextPageToken, false, nil
+	return gmailLoadResult{messages: wrap.Messages, nextPageToken: wrap.NextPageToken}, nil
 }
 
 func classifyGmailAutomationAndUrgency(rm RawMailMessage, lowerSender, lowerSubj, body string) (isBulkAutomated, hasSecurity, hasSchedule bool) {
@@ -1337,13 +1404,13 @@ func evalBuiltinGmail(ctx context.Context, vaultDir string, rc ResolvedConnector
 		if maxItems <= 0 {
 			maxItems = 50
 		}
-		rawMsgs, nextPage, isMock, err := loadGmailRawMessages(ctx, vaultDir, rc, alias, accCfg, "list", q, "", req.PageToken, maxItems, allowDesktopScope)
+		loaded, err := loadGmailRawMessages(ctx, vaultDir, rc, alias, accCfg, "list", q, "", req.PageToken, maxItems, allowDesktopScope)
 		if err != nil {
 			return ProtocolResponse{}, err
 		}
 		var items []NormalizedItem
 		nextCur := req.Cursor
-		for _, rm := range rawMsgs {
+		for _, rm := range loaded.messages {
 			id, thID, from, to, _, subj, ts, body, authRes := normalizeRawMail(rm)
 			if id == "" {
 				continue
@@ -1353,7 +1420,7 @@ func evalBuiltinGmail(ctx context.Context, vaultDir string, rc ResolvedConnector
 				senderAddr = parsed[0]
 			}
 			var authParts []string
-			if IsDKIMOrSPFAligned(senderAddr, authRes, isMock) {
+			if IsDKIMOrSPFAligned(senderAddr, authRes, loaded.isMock) {
 				authParts = append(authParts, senderAddr)
 			}
 			if ownerEmail != "" {
@@ -1378,12 +1445,17 @@ func evalBuiltinGmail(ctx context.Context, vaultDir string, rc ResolvedConnector
 			})
 			nextCur = id
 		}
+		if loaded.partialFailure {
+			nextCur = req.Cursor
+		}
 		return ProtocolResponse{
 			ProtocolVersion: ProtocolVersionV1,
 			OK:              true,
 			NextCursor:      nextCur,
-			NextPageToken:   nextPage,
+			NextPageToken:   loaded.nextPageToken,
 			Items:           items,
+			PartialFailure:  loaded.partialFailure,
+			StderrWarning:   loaded.partialWarn,
 		}, nil
 
 	case "inspect_thread", "read_quarantined":
@@ -1396,10 +1468,12 @@ func evalBuiltinGmail(ctx context.Context, vaultDir string, rc ResolvedConnector
 		if tKey == "" {
 			return ProtocolResponse{}, &ProtocolError{Code: "permanent", Message: "thread_key is required"}
 		}
-		rawMsgs, _, isMock, err := loadGmailRawMessages(ctx, vaultDir, rc, alias, accCfg, "thread", "", tKey, "", 50, allowDesktopScope)
+		loaded, err := loadGmailRawMessages(ctx, vaultDir, rc, alias, accCfg, "thread", "", tKey, "", 50, allowDesktopScope)
 		if err != nil {
 			return ProtocolResponse{}, err
 		}
+		rawMsgs := loaded.messages
+		isMock := loaded.isMock
 		authParts := computeAuthenticatedEmailParticipants(ownerEmail, rawMsgs, isMock)
 		qt := &QuarantinedThread{
 			Connector:                 rc.ID,
@@ -1574,11 +1648,21 @@ func evalBuiltinGChat(ctx context.Context, vaultDir string, rc ResolvedConnector
 	// CLI transport path (`transport.kind == "cli"` or configured `cli.path`)
 	if accCfg.TransportKind == "cli" || (rc.Manifest.Transport.CLI != nil && strings.TrimSpace(rc.Manifest.Transport.CLI.Path) != "") {
 		if req.Op == "poll" || req.Op == "brief" {
-			spaces := accCfg.WatchSpaces
-			if len(spaces) == 0 && req.Params != nil && req.Params["space"] != "" {
-				spaces = []string{req.Params["space"]}
+			var spaces []string
+			for _, sp := range accCfg.WatchSpaces {
+				if trimmed := strings.TrimSpace(sp); trimmed != "" {
+					spaces = append(spaces, trimmed)
+				}
+			}
+			if len(spaces) == 0 && req.Params != nil {
+				if sp := strings.TrimSpace(req.Params["space"]); sp != "" {
+					spaces = []string{sp}
+				}
 			}
 			if len(spaces) == 0 {
+				if req.Op == "poll" {
+					return ProtocolResponse{}, &ProtocolError{Code: "permanent", Message: "gchat CLI poll has no configured watch_spaces"}
+				}
 				return ProtocolResponse{ProtocolVersion: ProtocolVersionV1, OK: true}, nil
 			}
 			var allItems []NormalizedItem
@@ -1663,6 +1747,9 @@ func evalBuiltinGChat(ctx context.Context, vaultDir string, rc ResolvedConnector
 		return resp, nil
 	}
 
+	if req.Op == "poll" {
+		return ProtocolResponse{}, &ProtocolError{Code: "permanent", Message: "gchat account has no configured poll transport"}
+	}
 	return ProtocolResponse{ProtocolVersion: ProtocolVersionV1, OK: true}, nil
 }
 

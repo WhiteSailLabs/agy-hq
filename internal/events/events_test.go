@@ -1,6 +1,7 @@
 package events
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -137,11 +138,11 @@ func TestLeaseNextBatchesThreadCoalescingAndQuarantinePrompt(t *testing.T) {
 	vaultDir := t.TempDir()
 	now := time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
 
-	// Enqueue 12 watcher events across 9 unique threads:
-	// - thread-1 has 4 sibling events (including one placed after thread-9!)
-	// - threads 2..9 have 1 event each.
-	// LeaseNextBatches must cap at MaxBatchEvents (8) unique threads while coalescing ALL 4 events on thread-1
-	// into batch 1 (total 11 events in batch 1, leaving thread-9 for batch 2).
+	// Enqueue 29 watcher events across 26 unique threads:
+	// - thread-1 has 4 sibling events (including two placed after thread-26!)
+	// - threads 2..26 have 1 event each.
+	// LeaseNextBatches must cap at MaxBatchEvents (25) unique threads while coalescing ALL 4 events on thread-1
+	// into batch 1 (total 28 events in batch 1, leaving thread-26 for batch 2).
 	var batchInput []Event
 	makeWatchEv := func(itemID, threadKey string) Event {
 		return Event{
@@ -165,14 +166,11 @@ func TestLeaseNextBatchesThreadCoalescingAndQuarantinePrompt(t *testing.T) {
 	batchInput = append(batchInput,
 		makeWatchEv("item-1a", "thread-1"),
 		makeWatchEv("item-1b", "thread-1"),
-		makeWatchEv("item-2", "thread-2"),
-		makeWatchEv("item-3", "thread-3"),
-		makeWatchEv("item-4", "thread-4"),
-		makeWatchEv("item-5", "thread-5"),
-		makeWatchEv("item-6", "thread-6"),
-		makeWatchEv("item-7", "thread-7"),
-		makeWatchEv("item-8", "thread-8"),
-		makeWatchEv("item-9", "thread-9"),
+	)
+	for i := 2; i <= 26; i++ {
+		batchInput = append(batchInput, makeWatchEv(fmt.Sprintf("item-%d", i), fmt.Sprintf("thread-%d", i)))
+	}
+	batchInput = append(batchInput,
 		makeWatchEv("item-1c", "thread-1"),
 		makeWatchEv("item-1d", "thread-1"),
 	)
@@ -184,18 +182,18 @@ func TestLeaseNextBatchesThreadCoalescingAndQuarantinePrompt(t *testing.T) {
 	if err != nil || len(batches) != 1 {
 		t.Fatalf("expected 1 leased batch, got %d (%v)", len(batches), err)
 	}
-	if len(batches[0].Events) != 11 {
-		t.Fatalf("expected 11 coalesced events across 8 unique threads in batch 1, got %d", len(batches[0].Events))
+	if len(batches[0].Events) != 28 {
+		t.Fatalf("expected 28 coalesced events across 25 unique threads in batch 1, got %d", len(batches[0].Events))
 	}
 	prompt := batches[0].Prompt
-	if !strings.Contains(prompt, "hq watch read --connector=gmail --account=work --thread=thread-1,thread-2,thread-3,thread-4,thread-5,thread-6,thread-7,thread-8") {
-		t.Fatalf("expected single multi-thread hq watch read command in batch prompt, got:\n%s", prompt)
+	if !strings.Contains(prompt, "hq watch read --connector=gmail --account=work --thread=thread-1,thread-2,") || !strings.Contains(prompt, ",thread-25") {
+		t.Fatalf("expected single multi-thread hq watch read command for 25 threads in batch prompt, got:\n%s", prompt)
 	}
-	if !strings.Contains(prompt, "### Thread 1/8 (`thread=thread-1` · items: `item-1a,item-1b,item-1c,item-1d`") {
-		t.Fatalf("expected coalesced Thread 1/8 section listing all 4 item IDs, got:\n%s", prompt)
+	if !strings.Contains(prompt, "### Thread 1/25 (`thread=thread-1` · items: `item-1a,item-1b,item-1c,item-1d`") {
+		t.Fatalf("expected coalesced Thread 1/25 section listing all 4 item IDs, got:\n%s", prompt)
 	}
-	if strings.Contains(prompt, "thread-9") {
-		t.Fatalf("thread-9 (9th unique thread) must remain pending for next batch, got:\n%s", prompt)
+	if strings.Contains(prompt, "thread-26") {
+		t.Fatalf("thread-26 (26th unique thread) must remain pending for next batch, got:\n%s", prompt)
 	}
 }
 

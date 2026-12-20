@@ -758,6 +758,28 @@ func BuildTrustBundle(vaultDir, targetSpec, explicitPath string) (TrustBundle, e
 			return TrustBundle{}, err
 		}
 	}
+	for _, rv := range manifest.Components.ReadOnlyCLIVerbs {
+		if err := ValidateReadOnlyCLIVerbSpec(rv); err != nil {
+			return TrustBundle{}, fmt.Errorf("read_only_cli_verb %q: %w", rv.ID, err)
+		}
+		rawBin := strings.TrimSpace(rv.Binary)
+		pb, bErr := pinPackOrSystemBinaryRef(canonPack, rawBin)
+		if bErr != nil {
+			return TrustBundle{}, fmt.Errorf("read_only_cli_verb %q: %w", rv.ID, bErr)
+		}
+		tt.Binaries[rawBin] = pb
+		shaShort := pb.SHA256
+		if len(shaShort) > 12 {
+			shaShort = shaShort[:12]
+		}
+		lines = append(lines, fmt.Sprintf("read_only_cli_verb %s/%s -> %s (sha256:%s)", manifest.ID, rv.ID, pb.ResolvedPath, shaShort))
+	}
+	for _, mt := range manifest.Components.ReadOnlyMCPTools {
+		if err := ValidateReadOnlyMCPToolSpec(mt); err != nil {
+			return TrustBundle{}, fmt.Errorf("read_only_mcp_tool %s/%s: %w", mt.Server, mt.Tool, err)
+		}
+		lines = append(lines, fmt.Sprintf("read_only_mcp_tool %s -> %s.%s", manifest.ID, mt.Server, mt.Tool))
+	}
 	// RFC-0026 D3: SHA-256-pin all pack-declared skills/<name>/SKILL.md files so
 	// tainted sessions may read only verified skill instructions from trusted packs.
 	if skillEntries, sErr := os.ReadDir(filepath.Join(canonPack, "skills")); sErr == nil {

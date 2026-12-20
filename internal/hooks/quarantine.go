@@ -181,6 +181,7 @@ func bindSpawnTokenFromTranscript(vaultDir, convID, lastUserInput, transcriptPat
 
 	boundAny := false
 	for _, rawTok := range candidateTokens {
+		// BindBatchByToken honors per-event Metadata["lease_ttl"] (e.g. "5m"), using DefaultLeaseTTL only as fallback.
 		bound, ok, bErr := events.BindBatchByToken(vaultDir, rawTok, convID, time.Now(), events.DefaultLeaseTTL)
 		if bErr != nil || !ok || len(bound) == 0 {
 			continue
@@ -273,7 +274,19 @@ func strictArgv(cmdLine string) ([]string, error) {
 		case '"':
 			inDouble = true
 			inToken = true
-		case '\n', '\r', 0, ';', '|', '&', '`', '$', '<', '>', '(', ')', '*', '?', '[', ']', '{', '}', '~', '\\':
+		case '~':
+			// Reject tilde at word start or immediately after '=' / ':' where POSIX shells perform
+			// tilde expansion; allow mid-token literal '~' (e.g., git `HEAD~1..HEAD`) since all
+			// approved strictArgv tokens are rewritten with POSIX single quotes.
+			if !inToken || cur.Len() == 0 {
+				return nil, fmt.Errorf("forbidden shell metacharacter %q in strict argv", ch)
+			}
+			prev := cur.String()[cur.Len()-1]
+			if prev == '=' || prev == ':' {
+				return nil, fmt.Errorf("forbidden shell metacharacter %q in strict argv", ch)
+			}
+			cur.WriteByte(ch)
+		case '\n', '\r', 0, ';', '|', '&', '`', '$', '<', '>', '(', ')', '*', '?', '[', ']', '{', '}', '\\':
 			return nil, fmt.Errorf("forbidden shell metacharacter %q in strict argv", ch)
 		default:
 			cur.WriteByte(ch)

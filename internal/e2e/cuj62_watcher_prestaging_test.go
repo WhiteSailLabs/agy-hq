@@ -248,6 +248,9 @@ esac`, offlineFlag, staleHeadFlag, bigBodyFile, secretBody)
 	if _, isTainted := taint.Check(env.vaultDir, workerConv); !isTainted {
 		t.Fatalf("WS-2 violation: worker not tainted after offline watch read")
 	}
+	if gotProf := authz.Resolve(env.vaultDir, workerConv, authz.ResolveHints{}).Profile; gotProf != authz.ProfileQuarantinedReader {
+		t.Fatalf("expected ProfileQuarantinedReader for legacy quarantined worker, got %s", gotProf)
+	}
 	if !strings.Contains(out1, "NEWEST_MARKER_OK") || !strings.Contains(out1, "Truncated: true") {
 		t.Fatalf("expected trimmed th-big newest body + Truncated header line, got:\n%s", out1)
 	}
@@ -265,8 +268,49 @@ esac`, offlineFlag, staleHeadFlag, bigBodyFile, secretBody)
 		t.Fatalf("WS-3 violation: nonces were not freshly generated (%v vs %v)", n1, n2)
 	}
 
-	// 4. Offline `hq offer stage` succeeds using item_id -> thread_key mapping (P1-2), enforces participant_lock, sets inspectionSource=staged.
+	// 4a. Locked D1=1A: multi-thread batch (th-big + th-html) MUST refuse offer.StageOffer.
 	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", workerConv)
+	if _, err := offer.StageOffer(context.Background(), env.vaultDir, offer.StageRequest{
+		Connector: "cujmail", Account: "work", Action: "reply", ThreadKey: "m-html-2",
+		Params: map[string]string{"to": "alice@example.com"}, Body: "blocked on multi-thread batch",
+	}); err == nil || !strings.Contains(err.Error(), "multi-thread batch (D1=1A)") {
+		t.Fatalf("expected D1=1A multi-thread offer rejection, got %v", err)
+	}
+
+	// 4b. Isolated 1-thread drafter: offline `hq offer stage` succeeds using item_id -> thread_key mapping (P1-2),
+	// enforces participant_lock, sets inspectionSource=staged, and enforces WS-6 live stale-head check at approve time.
+	_, _, err = events.EnqueueBatch(env.vaultDir, []events.Event{
+		{
+			Source: "connector:cujmail", ScopeKey: "watch:quarantined:cujmail:work", Skill: "inbox-triage",
+			Title: "Single-thread drafter on th-html", Prompt: "Read th-html", TaintOnSpawn: true,
+			Metadata: map[string]string{
+				"connector":     "cujmail",
+				"account":       "work",
+				"thread_key":    "th-html",
+				"item_id":       "m-html-2",
+				"authz_profile": "quarantined_reader",
+			},
+		},
+	}, now.Add(-30*time.Second))
+	if err != nil {
+		t.Fatalf("EnqueueBatch single-thread drafter: %v", err)
+	}
+	singleBatches, _, _, err := events.LeaseNextBatchesWithReaped(env.vaultDir, now.Add(time.Second), events.DefaultLeaseTTL)
+	if err != nil || len(singleBatches) != 1 || len(singleBatches[0].Events) != 1 {
+		t.Fatalf("LeaseNextBatchesWithReaped single-thread: len=%d err=%v", len(singleBatches), err)
+	}
+	singleConv := "00000000-0000-4000-8000-0000000062b2"
+	if err := events.BindBatchConversation(env.vaultDir, singleBatches[0].EventIDs(), singleConv, now.Add(time.Second), events.DefaultLeaseTTL); err != nil {
+		t.Fatalf("BindBatchConversation singleConv: %v", err)
+	}
+	singleEnv := []string{"ANTIGRAVITY_CONVERSATION_ID=" + singleConv}
+	if sReadOut, sErr := env.runWithEnv("", singleEnv, "watch", "read", "--connector=cujmail", "--account=work", "--thread=th-html"); sErr != nil {
+		t.Fatalf("offline single-thread watch read failed: %v\n%s", sErr, sReadOut)
+	}
+	if gotProf := authz.Resolve(env.vaultDir, singleConv, authz.ResolveHints{}).Profile; gotProf != authz.ProfileQuarantinedReader {
+		t.Fatalf("expected ProfileQuarantinedReader for singleConv, got %s", gotProf)
+	}
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", singleConv)
 	if _, err := offer.StageOffer(context.Background(), env.vaultDir, offer.StageRequest{
 		Connector: "cujmail", Account: "work", Action: "reply", ThreadKey: "m-html-2",
 		Params: map[string]string{"to": "attacker@example.com"}, Body: "blocked",
@@ -292,6 +336,15 @@ esac`, offlineFlag, staleHeadFlag, bigBodyFile, secretBody)
 	}
 	_ = os.WriteFile(offlineFlag, []byte("1"), 0o600)
 
+	// Finalize singleConv cleanly (th-html stays staged because workerConv still holds a live lease referencing it).
+	if out, err := env.runWithEnv("", singleEnv, "watch", "ack", "--item=cujmail:work:m-html-2", "--disposition=already_handled", "--reason=Offer staged"); err != nil {
+		t.Fatalf("singleConv watch ack failed: %v\n%s", err, out)
+	}
+	if _, err := kernel.CompleteConversationEvents(env.vaultDir, singleConv, now.Add(2*time.Second)); err != nil {
+		t.Fatalf("CompleteConversationEvents(singleConv): %v", err)
+	}
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", workerConv)
+
 	// 5. Missing staged payload in offline sandbox -> CLI exit 3 (WATCH_STAGE_UNAVAILABLE).
 	_ = os.Remove(watcher.StagedThreadPath(env.vaultDir, "cujmail", "work", "th-html"))
 	missOut, missErr := env.runWithEnv("", workerEnv, "watch", "read", "--connector=cujmail", "--account=work", "--thread=th-html")
@@ -299,13 +352,16 @@ esac`, offlineFlag, staleHeadFlag, bigBodyFile, secretBody)
 		t.Fatalf("expected exit 3 WATCH_STAGE_UNAVAILABLE, got code=%d err=%v out=%q", exitCodeOf(missErr), missErr, missOut)
 	}
 
-	// Re-stage th-html to verify zero-rewrite ack + Stop atomic cleanup keeping sibling-referenced th-big.
+	// Re-stage th-html to verify multi-item `--all` guard, explicit zero-rewrite ack + Stop atomic cleanup keeping sibling-referenced th-big.
 	_ = os.Remove(offlineFlag)
 	_, _ = watcher.StageThreadsManual(context.Background(), env.vaultDir, "cujmail", "work", []string{"th-html"}, false, now)
 	pHTML := watcher.StagedThreadPath(env.vaultDir, "cujmail", "work", "th-html")
 	beforeAckInfo, _ := os.Stat(pHTML)
-	if out, err := env.runWithEnv("", workerEnv, "watch", "ack", "--all"); err != nil {
-		t.Fatalf("watch ack --all failed: %v\n%s", err, out)
+	if badAckOut, badAckErr := env.runWithEnv("", workerEnv, "watch", "ack", "--all", "--disposition=fyi", "--reason=batch"); badAckErr == nil {
+		t.Fatalf("expected watch ack --all refused on 2-thread batch, got:\n%s", badAckOut)
+	}
+	if out, err := env.runWithEnv("", workerEnv, "watch", "ack", "--item=cujmail:work:m-big-2", "--item=cujmail:work:m-html-2", "--disposition=fyi", "--reason=Offline triage complete"); err != nil {
+		t.Fatalf("explicit watch ack failed: %v\n%s", err, out)
 	}
 	afterAckInfo, err := os.Stat(pHTML)
 	if err != nil || !afterAckInfo.ModTime().Equal(beforeAckInfo.ModTime()) {

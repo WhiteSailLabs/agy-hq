@@ -219,14 +219,15 @@ type TokenRefs struct {
 // AccountInstance holds pure data configuration for a single connector account in `instance.json`
 // (strictly forbidding executable `path`, `argv`, `verbs`, or `env` keys).
 type AccountInstance struct {
-	Email         string    `json:"email,omitempty"`
-	AgyAccount    string    `json:"agy_account,omitempty"`
-	Enabled       *bool     `json:"enabled,omitempty"`
-	TransportKind string    `json:"transport_kind,omitempty"` // "cli" | "direct_oauth" | "oauth" | "webhook" | "cdp" | "gmail-bridge"
-	DefaultQuery  string    `json:"default_query,omitempty"`
-	WatchSpaces   []string  `json:"watch_spaces,omitempty"`
-	DeliveryMode  string    `json:"delivery_mode,omitempty"`
-	TokenRefs     TokenRefs `json:"token_refs,omitempty"`
+	Email            string    `json:"email,omitempty"`
+	AgyAccount       string    `json:"agy_account,omitempty"`
+	Enabled          *bool     `json:"enabled,omitempty"`
+	StrictQuarantine bool      `json:"strict_quarantine,omitempty"`
+	TransportKind    string    `json:"transport_kind,omitempty"` // "cli" | "direct_oauth" | "oauth" | "webhook" | "cdp" | "gmail-bridge"
+	DefaultQuery     string    `json:"default_query,omitempty"`
+	WatchSpaces      []string  `json:"watch_spaces,omitempty"`
+	DeliveryMode     string    `json:"delivery_mode,omitempty"`
+	TokenRefs        TokenRefs `json:"token_refs,omitempty"`
 }
 
 // IsEnabled returns true unless Enabled is explicitly false.

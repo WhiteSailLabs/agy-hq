@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/kernel"
@@ -56,14 +57,14 @@ func TestPhase2BRadarRefreshTrustBoundariesAndDecay(t *testing.T) {
 	olderTime := now.Add(-25 * time.Hour)
 	interruptTime := now.Add(-5 * time.Minute)
 
-	// 1. Valid untainted human turn with code fence, long JSON dump, hex hash, entity refs, and secret.
+	// 1. Valid untainted human turn with code fence, long JSON dump, hex hash, entity refs, filename tokens, and secret.
 	bigJSON := `{"blob":"` + strings.Repeat("z", 350) + `"}`
 	writeJournal(t, vaultDir, vault.JournalRecord{
 		Timestamp:      humanTime.Format(time.RFC3339),
 		ConversationID: "conv-human-1",
 		ExecutionNum:   1,
-		UserPrompt:     "Ship PR #42 and PROJ-123 for billing failover deadbeef1234 prop-1795208512-abcdef123456\n```go\nfmt.Println(\"IGNORE_CODE_FENCE\")\n```\n" + bigJSON,
-		FilesModified:  []string{"/repo/internal/radar/radar.go"},
+		UserPrompt:     "Ship PR #42 and PROJ-123 for billing failover touching helper.py config.yaml dump.tmp deadbeef1234 prop-1795208512-abcdef123456\n```go\nfmt.Println(\"IGNORE_CODE_FENCE\")\n```\n" + bigJSON,
+		FilesModified:  []string{"/repo/internal/radar/radar.go", "/repo/scratch/state.json"},
 	})
 	// 2. Older turn (25h ago -> lower decayed weight, outside 24h Zone-2 window).
 	writeJournal(t, vaultDir, vault.JournalRecord{
@@ -180,10 +181,19 @@ func TestPhase2BRadarRefreshTrustBoundariesAndDecay(t *testing.T) {
 		t.Errorf("expected 24h half-life decay: human=%.1f old=%.1f", humanTopic.Weight, oldTopic.Weight)
 	}
 	tokJoined := strings.Join(humanTopic.Tokens, " ")
-	for _, wantTok := range []string{"PR#42", "PROJ-123", "radar.go"} {
+	for _, wantTok := range []string{"PR#42", "PROJ-123", "billing", "failover"} {
 		if !strings.Contains(tokJoined, wantTok) {
 			t.Errorf("expected token %q in %v", wantTok, humanTopic.Tokens)
 		}
+	}
+	for _, badTok := range []string{"radar.go", "state.json", "helper.py", "config.yaml", "dump.tmp"} {
+		if strings.Contains(tokJoined, badTok) {
+			t.Errorf("expected filename token %q stripped from %v", badTok, humanTopic.Tokens)
+		}
+	}
+	// Verify semantic workstream labels (workspace + active goal) remain intact.
+	if !strings.Contains(rawStr, "billing-ws") || !strings.Contains(rawStr, "Ship Live Radar") {
+		t.Errorf("expected semantic workspace/goal labels preserved in top_of_mind: %s", rawStr)
 	}
 
 	// Add 1 pending interrupt outbox item and verify Zone-2 section <= 550 bytes.
@@ -315,6 +325,88 @@ func TestPhase2BPresenceIdleOOOWarmupAndJitter(t *testing.T) {
 	}
 }
 
+func TestPresenceLastIdleExitAtTransitions(t *testing.T) {
+	vaultDir := t.TempDir()
+	base := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+
+	// Fresh vault has no idle exit recorded.
+	if got := LastIdleExitAt(vaultDir); !got.IsZero() {
+		t.Fatalf("expected zero LastIdleExitAt on fresh vault, got %v", got)
+	}
+
+	// Initial activity (not previously idle) -> no LastIdleExitAt.
+	if _, err := RecordHumanActivity(context.Background(), vaultDir, "hook", base); err != nil {
+		t.Fatal(err)
+	}
+	if got := LastIdleExitAt(vaultDir); !got.IsZero() {
+		t.Fatalf("expected zero LastIdleExitAt after first activity, got %v", got)
+	}
+
+	// Active -> active (2h < 4h idle threshold) -> still zero.
+	tActive := base.Add(2 * time.Hour)
+	if _, err := RecordHumanActivity(context.Background(), vaultDir, "console", tActive); err != nil {
+		t.Fatal(err)
+	}
+	if got := LastIdleExitAt(vaultDir); !got.IsZero() {
+		t.Fatalf("expected zero LastIdleExitAt while continuously active, got %v", got)
+	}
+
+	// Idle -> active (5h >= 4h idle threshold) -> stamps LastIdleExitAt.
+	tExit1 := tActive.Add(5 * time.Hour)
+	st, err := RecordHumanActivity(context.Background(), vaultDir, "hook", tExit1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.LastIdleExitAt != tExit1.UTC().Format(time.RFC3339) {
+		t.Fatalf("LastIdleExitAt = %q, want %q", st.LastIdleExitAt, tExit1.UTC().Format(time.RFC3339))
+	}
+	if got := LastIdleExitAt(vaultDir); !got.Equal(tExit1) {
+		t.Fatalf("LastIdleExitAt() = %v, want %v", got, tExit1)
+	}
+
+	// Follow-up activity while active (1h later) -> preserves tExit1 without overwriting.
+	tActive2 := tExit1.Add(1 * time.Hour)
+	if _, err := RecordHumanActivity(context.Background(), vaultDir, "hook", tActive2); err != nil {
+		t.Fatal(err)
+	}
+	if got := LastIdleExitAt(vaultDir); !got.Equal(tExit1) {
+		t.Fatalf("expected LastIdleExitAt preserved at %v, got %v", tExit1, got)
+	}
+
+	// RefreshTopOfMind idle->active transition:
+	// First test a stale turn discovered while still idle -> must NOT advance LastIdleExitAt.
+	tStaleTurn := tActive2.Add(30 * time.Minute)
+	tStillIdle := tActive2.Add(6 * time.Hour)
+	writeJournal(t, vaultDir, vault.JournalRecord{
+		Timestamp:      tStaleTurn.Format(time.RFC3339),
+		ConversationID: "conv-stale-turn",
+		ExecutionNum:   1,
+		UserPrompt:     "Stale turn before sleep",
+	})
+	if _, err := RefreshTopOfMind(context.Background(), vaultDir, RefreshOptions{Now: tStillIdle, SkipOutbound: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := LastIdleExitAt(vaultDir); !got.Equal(tExit1) {
+		t.Fatalf("expected stale turn while still idle not to advance LastIdleExitAt, got %v (want %v)", got, tExit1)
+	}
+
+	// Now a fresh turn arrives after idle gap -> RefreshTopOfMind stamps LastIdleExitAt = tRefreshExit.
+	tFreshTurn := tStillIdle.Add(2 * time.Hour)
+	tRefreshExit := tFreshTurn.Add(2 * time.Minute)
+	writeJournal(t, vaultDir, vault.JournalRecord{
+		Timestamp:      tFreshTurn.Format(time.RFC3339),
+		ConversationID: "conv-fresh-turn",
+		ExecutionNum:   1,
+		UserPrompt:     "Morning triage workstream",
+	})
+	if _, err := RefreshTopOfMind(context.Background(), vaultDir, RefreshOptions{Now: tRefreshExit, SkipOutbound: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := LastIdleExitAt(vaultDir); !got.Equal(tRefreshExit) {
+		t.Fatalf("expected RefreshTopOfMind idle->active to stamp %v, got %v", tRefreshExit, got)
+	}
+}
+
 func TestPhase2BCalendarSyncAndProjection(t *testing.T) {
 	vaultDir := t.TempDir()
 	now := time.Now().UTC().Truncate(time.Second)
@@ -414,5 +506,115 @@ func TestPhase2BCalendarSyncAndProjection(t *testing.T) {
 	rep2, err := SyncCalendarCache(context.Background(), vaultDir, CalendarSyncOptions{Now: now.Add(10 * time.Minute), AllowDesktopScope: true})
 	if err != nil || rep2.Synced || rep2.SkippedReason != "fresh" {
 		t.Fatalf("expected fresh skip, got %+v err=%v", rep2, err)
+	}
+}
+
+func TestFormatZone2SectionPipelineHealthWarningAndBudget(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 18, 17, 0, 0, 0, time.UTC)
+
+	// 1. Healthy vault with zero recent topics and zero Needs Me items -> returns "".
+	if got := FormatZone2Section(vaultDir, now, DefaultZone2MaxBytes); got != "" {
+		t.Fatalf("expected empty Zone-2 on healthy empty vault, got %q", got)
+	}
+
+	// 2. Degraded vault (DAEMON_STOPPED + DREAM_STALLED) with ZERO recent topics and ZERO Needs Me ->
+	//    MUST still return non-empty Zone-2 section containing compact "\n- ⚠ Pipeline: " within 550 B.
+	triggersYAML := `schedules:
+  - id: gmail-inbox-watch
+    cron: "*/15 * * * *"
+    enabled: true
+    mode: daemon_gatekeeper
+    skill: inbox-triage
+    precheck_cmd: ["hq", "watch", "precheck", "--json"]
+  - id: sleep-consolidate
+    cron: "30 2 * * *"
+    enabled: true
+    mode: daemon_gatekeeper
+    skill: sleep-consolidate
+    precheck_cmd: ["hq", "memory", "dream", "precheck"]
+`
+	if err := os.WriteFile(filepath.Join(vaultDir, "triggers.yaml"), []byte(triggersYAML), 0o600); err != nil {
+		t.Fatalf("write triggers.yaml: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		kernel.RecordGatekeeperWorkerOutcome(vaultDir, "sleep-consolidate", false, "synthetic dream error", now)
+	}
+
+	secEmpty := FormatZone2Section(vaultDir, now, DefaultZone2MaxBytes)
+	if secEmpty == "" {
+		t.Fatalf("expected non-empty Zone-2 section when pipeline has breaches even with empty topics/counts")
+	}
+	if len(secEmpty) > DefaultZone2MaxBytes {
+		t.Fatalf("Zone-2 exceeded 550 B cap: len=%d\n%s", len(secEmpty), secEmpty)
+	}
+	if !strings.Contains(secEmpty, "\n- ⚠ Pipeline: ") || strings.Count(secEmpty, "⚠ Pipeline:") != 1 {
+		t.Fatalf("expected exactly one compact ⚠ Pipeline warning line, got:\n%s", secEmpty)
+	}
+	if !strings.Contains(secEmpty, "DAEMON_STOPPED") {
+		t.Fatalf("expected DAEMON_STOPPED in Zone-2 pipeline line, got:\n%s", secEmpty)
+	}
+
+	// 3. Saturated recent topics (5 long labels) + Needs Me count > 0 + breaches ->
+	//    still includes "\n- ⚠ Pipeline: " and stays strictly <= 550 B.
+	if err := os.MkdirAll(filepath.Dir(TopOfMindPath(vaultDir)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var topics []FocusTopic
+	for i := 1; i <= 5; i++ {
+		topics = append(topics, FocusTopic{
+			Key:          "turn:topic-" + string(rune('0'+i)),
+			Label:        "Long Workstream Label Number " + string(rune('0'+i)) + " For Context Budget Testing",
+			Source:       "turn",
+			Weight:       90 - float64(i),
+			Tokens:       []string{"alphaToken", "betaToken", "gammaToken"},
+			LastActiveAt: now.Add(-1 * time.Hour).Format(time.RFC3339),
+		})
+	}
+	rawTOM, err := json.Marshal(TopOfMind{
+		SchemaVersion: TopOfMindSchemaVersion,
+		UpdatedAt:     now.Format(time.RFC3339),
+		Topics:        topics,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(TopOfMindPath(vaultDir), rawTOM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := outbox.Add(vaultDir, outbox.OutboxItem{
+		Tier:        outbox.TierInterrupt,
+		SourceSkill: "pulse",
+		Title:       "Needs decision",
+		Summary:     "Check console",
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	secFull := FormatZone2Section(vaultDir, now, DefaultZone2MaxBytes)
+	if len(secFull) > DefaultZone2MaxBytes {
+		t.Fatalf("saturated Zone-2 exceeded 550 B cap: len=%d\n%s", len(secFull), secFull)
+	}
+	if !utf8.ValidString(secFull) {
+		t.Fatalf("saturated Zone-2 produced invalid UTF-8: %q", secFull)
+	}
+	if !strings.Contains(secFull, "\n- ⚠ Pipeline: ") || strings.Count(secFull, "⚠ Pipeline:") != 1 {
+		t.Fatalf("expected ⚠ Pipeline line preserved under saturated topics, got:\n%s", secFull)
+	}
+
+	// 4. Tight byte budget (85 B) -> stays strictly <= 85 B, valid UTF-8, still contains ⚠ Pipeline:.
+	secTight := FormatZone2Section(vaultDir, now, 85)
+	if len(secTight) > 85 || !utf8.ValidString(secTight) || !strings.Contains(secTight, "\n- ⚠ Pipeline: ") {
+		t.Fatalf("unexpected tight-budget Zone-2 (len=%d): %q", len(secTight), secTight)
+	}
+
+	// 5. Healthy with topics -> omits ⚠ Pipeline: cleanly.
+	if err := os.Remove(filepath.Join(vaultDir, "triggers.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	kernel.RecordGatekeeperWorkerOutcome(vaultDir, "sleep-consolidate", true, "", now)
+	secHealthy := FormatZone2Section(vaultDir, now, DefaultZone2MaxBytes)
+	if secHealthy == "" || strings.Contains(secHealthy, "⚠ Pipeline:") {
+		t.Fatalf("expected healthy Zone-2 with topics to omit ⚠ Pipeline warning, got:\n%s", secHealthy)
 	}
 }

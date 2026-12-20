@@ -370,7 +370,10 @@ func Classify(it OutboxItem, ctx ClassifyContext, now time.Time) ClassifyResult 
 	res.LiveDecisions = liveDecs
 	passesRule9 := qualifiesForAsk(it, tier, liveDecs)
 
-	// Rule 8: RelevantUntil passed (moot clock).
+	// Rule 8: RelevantUntil passed (moot clock) or persisted non-destructive LikelyHandledHint (RFC-0041 §3.5).
+	if it.LikelyHandledHint {
+		res.MootHint = true
+	}
 	if relAt, ok := store.ParseRFC3339(it.RelevantUntil); ok && now.After(relAt) {
 		if !it.Tainted {
 			res.Disposition = DispSettled

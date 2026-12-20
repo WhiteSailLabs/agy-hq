@@ -360,3 +360,86 @@ func TestCollectSurfacesOverdueGoals(t *testing.T) {
 		t.Fatalf("unexpected OverdueGoalAlert: %+v", og)
 	}
 }
+
+func TestCollectPipelineHealthAndFormatBriefMarkdown(t *testing.T) {
+	ctx := context.Background()
+	vaultDir := setupBriefTestVault(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// 1. Healthy vault: paused covering schedule so PipelineHealth is healthy -> omitted in Markdown.
+	pausedTriggers := `schedules:
+  - id: gmail-inbox-watch
+    cron: "*/15 * * * *"
+    enabled: false
+    mode: daemon_gatekeeper
+    skill: inbox-triage
+    precheck_cmd: ["hq", "watch", "precheck", "--json"]
+  - id: sleep-consolidate
+    cron: "30 2 * * *"
+    enabled: false
+    mode: daemon_gatekeeper
+    skill: sleep-consolidate
+    precheck_cmd: ["hq", "memory", "dream", "precheck"]
+`
+	if err := os.WriteFile(filepath.Join(vaultDir, "triggers.yaml"), []byte(pausedTriggers), 0o600); err != nil {
+		t.Fatalf("write paused triggers.yaml: %v", err)
+	}
+
+	healthyPkt, err := Collect(ctx, vaultDir, CollectOptions{Lease: false, Now: now})
+	if err != nil {
+		t.Fatalf("Collect(healthy): %v", err)
+	}
+	if healthyPkt.PipelineHealth == nil || !healthyPkt.PipelineHealth.Healthy || healthyPkt.PipelineHealth.HasBreaches() {
+		t.Fatalf("expected healthy PipelineHealth on paused vault, got %+v", healthyPkt.PipelineHealth)
+	}
+	rawHealthy, err := json.Marshal(healthyPkt)
+	if err != nil {
+		t.Fatalf("json.Marshal(healthyPkt): %v", err)
+	}
+	if !strings.Contains(string(rawHealthy), `"pipelineHealth"`) {
+		t.Fatalf("expected pipelineHealth JSON field in brief.Packet, got: %s", string(rawHealthy))
+	}
+	mdHealthy := FormatBriefMarkdown(healthyPkt)
+	if strings.Contains(mdHealthy, "## Pipeline Health") {
+		t.Fatalf("expected healthy brief Markdown to omit Pipeline Health section, got:\n%s", mdHealthy)
+	}
+
+	// 2. Degraded vault: enabled gatekeeper with stopped daemon + 3 sleep-consolidate failures.
+	activeTriggers := `schedules:
+  - id: gmail-inbox-watch
+    cron: "*/15 * * * *"
+    enabled: true
+    mode: daemon_gatekeeper
+    skill: inbox-triage
+    precheck_cmd: ["hq", "watch", "precheck", "--json"]
+  - id: sleep-consolidate
+    cron: "30 2 * * *"
+    enabled: true
+    mode: daemon_gatekeeper
+    skill: sleep-consolidate
+    precheck_cmd: ["hq", "memory", "dream", "precheck"]
+`
+	if err := os.WriteFile(filepath.Join(vaultDir, "triggers.yaml"), []byte(activeTriggers), 0o600); err != nil {
+		t.Fatalf("write active triggers.yaml: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		kernel.RecordGatekeeperWorkerOutcome(vaultDir, "sleep-consolidate", false, "synthetic consolidation crash", now)
+	}
+
+	degradedPkt, err := Collect(ctx, vaultDir, CollectOptions{Lease: false, Now: now})
+	if err != nil {
+		t.Fatalf("Collect(degraded): %v", err)
+	}
+	if degradedPkt.PipelineHealth == nil || degradedPkt.PipelineHealth.Healthy || !degradedPkt.PipelineHealth.HasBreaches() {
+		t.Fatalf("expected breached PipelineHealth on degraded vault, got %+v", degradedPkt.PipelineHealth)
+	}
+	mdDegraded := FormatBriefMarkdown(degradedPkt)
+	for _, want := range []string{"## Pipeline Health", "DAEMON_STOPPED", "DREAM_STALLED", "synthetic consolidation crash"} {
+		if !strings.Contains(mdDegraded, want) {
+			t.Fatalf("expected degraded brief Markdown to contain %q, got:\n%s", want, mdDegraded)
+		}
+	}
+	if idxHealth, idxNight := strings.Index(mdDegraded, "## Pipeline Health"), strings.Index(mdDegraded, "## Nightly Consolidation"); idxNight >= 0 && idxHealth > idxNight {
+		t.Fatalf("expected ## Pipeline Health rendered before ## Nightly Consolidation, got:\n%s", mdDegraded)
+	}
+}

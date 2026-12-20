@@ -19,46 +19,60 @@ import (
 )
 
 const (
-	SchemaVersion     = 2
-	ProfileFailClosed = "fail_closed"
+	SchemaVersion             = 2
+	ProfileFailClosed         = "fail_closed"
+	ProfileBackgroundReadOnly = "background_read_only"
 )
 
+// ScopedTarget binds a background_read_only session grant to a specific
+// (connector, account, normalized thread_key) target and its leased item IDs.
+type ScopedTarget struct {
+	Connector string   `json:"connector"`
+	Account   string   `json:"account"`
+	ThreadKey string   `json:"thread_key"`
+	ItemIDs   []string `json:"item_ids,omitempty"`
+}
+
 // SessionGrant persists an immutable, write-once Ring-0 capability grant attached to a tainted
-// conversation (RFC-0026 §3.4). A nil Grant on a clean SchemaVersion <= 1 record represents a
-// legacy RFC-0017b Quarantined Reader session.
+// conversation (RFC-0026 §3.4, RFC-0041 §2.1). A nil Grant on a clean SchemaVersion <= 1 record
+// represents a legacy RFC-0017b Quarantined Reader session.
 type SessionGrant struct {
-	GrantID        string   `json:"grant_id"`
-	Profile        string   `json:"profile"` // "fail_closed" | "classifier" | "scoped_delegate"
-	SourceFQID     string   `json:"source_fqid,omitempty"`
-	CallerID       string   `json:"caller_id,omitempty"`
-	OriginThread   string   `json:"origin_thread,omitempty"`
-	PolicyID       string   `json:"policy_id,omitempty"`
-	CandidateIDs   []string `json:"candidate_ids,omitempty"`
-	RequestID      string   `json:"request_id,omitempty"`
-	ExpiresAt      string   `json:"expires_at,omitempty"`
-	Tasks          []string `json:"tasks,omitempty"`
-	Workspaces     []string `json:"workspaces,omitempty"`
-	Skills         []string `json:"skills,omitempty"`
-	AllowedHQVerbs []string `json:"allowed_hq_verbs,omitempty"`
-	Commands       []string `json:"commands,omitempty"`
-	NudgeIDs       []string `json:"nudge_ids,omitempty"`
-	EgressMode     string   `json:"egress_mode,omitempty"`
+	GrantID        string         `json:"grant_id"`
+	Profile        string         `json:"profile"` // "fail_closed" | "classifier" | "scoped_delegate" | "background_read_only"
+	SourceFQID     string         `json:"source_fqid,omitempty"`
+	CallerID       string         `json:"caller_id,omitempty"`
+	OriginThread   string         `json:"origin_thread,omitempty"`
+	PolicyID       string         `json:"policy_id,omitempty"`
+	CandidateIDs   []string       `json:"candidate_ids,omitempty"`
+	RequestID      string         `json:"request_id,omitempty"`
+	ExpiresAt      string         `json:"expires_at,omitempty"`
+	Tasks          []string       `json:"tasks,omitempty"`
+	Workspaces     []string       `json:"workspaces,omitempty"`
+	Skills         []string       `json:"skills,omitempty"`
+	AllowedHQVerbs []string       `json:"allowed_hq_verbs,omitempty"`
+	Commands       []string       `json:"commands,omitempty"`
+	NudgeIDs       []string       `json:"nudge_ids,omitempty"`
+	EgressMode     string         `json:"egress_mode,omitempty"`
+	ScopedTargets  []ScopedTarget `json:"scoped_targets,omitempty"`
+	OpenCardIDs    []string       `json:"open_card_ids,omitempty"`
 }
 
 // Record persists an immutable provenance-taint marker for a conversation at
 // <vault>/private/taint/<sha256(convID)>.json and appends to <vault>/private/taint/ledger.jsonl.
 type Record struct {
-	SchemaVersion int           `json:"schema_version"`
-	ConvID        string        `json:"conv_id"`
-	TaintedAt     string        `json:"tainted_at"`
-	UpdatedAt     string        `json:"updated_at,omitempty"`
-	Source        string        `json:"source"`
-	Connector     string        `json:"connector,omitempty"`
-	Account       string        `json:"account,omitempty"`
-	BatchID       string        `json:"batch_id,omitempty"`
-	EventIDs      []string      `json:"event_ids,omitempty"`
-	ItemKeys      []string      `json:"item_keys,omitempty"`
-	Grant         *SessionGrant `json:"grant,omitempty"`
+	SchemaVersion int            `json:"schema_version"`
+	ConvID        string         `json:"conv_id"`
+	TaintedAt     string         `json:"tainted_at"`
+	UpdatedAt     string         `json:"updated_at,omitempty"`
+	Source        string         `json:"source"`
+	Connector     string         `json:"connector,omitempty"`
+	Account       string         `json:"account,omitempty"`
+	BatchID       string         `json:"batch_id,omitempty"`
+	EventIDs      []string       `json:"event_ids,omitempty"`
+	ItemKeys      []string       `json:"item_keys,omitempty"`
+	ScopedTargets []ScopedTarget `json:"scoped_targets,omitempty"`
+	OpenCardIDs   []string       `json:"open_card_ids,omitempty"`
+	Grant         *SessionGrant  `json:"grant,omitempty"`
 }
 
 func pendingGrantDir(vaultDir string) string {
@@ -352,10 +366,19 @@ func Mark(ctx context.Context, vaultDir string, rec Record) (Record, error) {
 				persisted = existing
 				shouldAppendLedger = true
 			} else if existing.Grant != nil {
-				if rec.Grant != nil && rec.Grant.GrantID != existing.Grant.GrantID {
+				if existing.Grant.Profile == ProfileBackgroundReadOnly &&
+					rec.Grant != nil &&
+					strings.TrimSpace(existing.Grant.GrantID) != "" &&
+					rec.Grant.GrantID == existing.Grant.GrantID &&
+					(rec.Grant.Profile == "" || rec.Grant.Profile == ProfileBackgroundReadOnly) {
+					// Idempotent re-bind of the same immutable background_read_only grant.
+					persisted = existing
+					return nil
+				}
+				if rec.Grant != nil && (rec.Grant.GrantID != existing.Grant.GrantID || (rec.Grant.Profile != "" && rec.Grant.Profile != existing.Grant.Profile)) {
 					return fmt.Errorf("taint: refusing to overwrite immutable session grant %q with %q", existing.Grant.GrantID, rec.Grant.GrantID)
 				}
-				if rec.Grant == nil && (rec.Connector != "" || len(rec.ItemKeys) > 0) {
+				if rec.Grant == nil && (rec.Connector != "" || len(rec.ItemKeys) > 0 || len(rec.ScopedTargets) > 0) {
 					return fmt.Errorf("taint: refusing cross-profile inbox taint merge onto granted session %q", existing.Grant.Profile)
 				}
 				// Idempotent re-bind of the same grant or event IDs: preserve Grant strictly unchanged.

@@ -2,6 +2,7 @@ package ci
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -10,7 +11,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/zjshen14/agy-hq/internal/authz"
 	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/hooks"
 	"github.com/zjshen14/agy-hq/internal/kernel"
@@ -309,7 +312,7 @@ var (
 		"tasks": true, "outbox": true, "ideas": true, "goals": true,
 		"events": true, "timers": true, "progress": true, "exec-sandboxed": true,
 		"spaces": true, "skill": true, "skills": true, "obs": true, "rsi": true, "ci": true,
-		"watch": true, "reader": true, "offer": true, "brief": true, "dispatch": true,
+		"watch": true, "reader": true, "offer": true, "brief": true, "dispatch": true, "research": true,
 		"extension": true, "connector": true, "triggers": true, "sidecar": true,
 		"connector-driver": true, "channel": true, "delegate": true,
 		"pulse": true, "space": true, "cancel": true, "approvals": true,
@@ -743,7 +746,329 @@ func checkGateH2PreToolUseMatrix(rootDir string) (bool, string) {
 		}
 	}
 
-	return true, "33/33 PreToolUse security, protojson schema, bare-hq parity, credential-guard, quarantine, Front Desk, workspace lease & SKILL CLI probes passed"
+	// 9. RFC-0041 ProfileBackgroundReadOnly H2-B security & capability matrix
+	bgProbes, bgOK, bgDetail := probeBackgroundReadOnlyMatrix(validPreToolProtoKeys)
+	if !bgOK {
+		return false, bgDetail
+	}
+
+	totalProbes := 33 + bgProbes
+	return true, fmt.Sprintf("%d/%d PreToolUse security, protojson schema, bare-hq parity, credential-guard, quarantine, background_read_only (%d probes), Front Desk, workspace lease & SKILL CLI probes passed",
+		totalProbes, totalProbes, bgProbes)
+}
+
+// probeBackgroundReadOnlyMatrix executes the RFC-0041 ProfileBackgroundReadOnly H2-B probe block
+// inside an isolated Vault-inside-Repo fixture (verifying positive allowlists, Layer A git hardening,
+// HostPresetRequestReview auto-approval, Vault-inside-Repo B2 containment, and untainted <repo>-root
+// interactive grep_search preservation).
+func probeBackgroundReadOnlyMatrix(validPreToolProtoKeys map[string]bool) (int, bool, string) {
+	repoDir, err := os.MkdirTemp("", "hq-ci-bgro-repo-*")
+	if err != nil {
+		return 0, false, fmt.Sprintf("mkdirtemp (bgro repo): %v", err)
+	}
+	defer os.RemoveAll(repoDir)
+	repoDir = workspace.CanonicalPath(repoDir)
+
+	includeRepoDir, err := os.MkdirTemp("", "hq-ci-bgro-inc-*")
+	if err != nil {
+		return 0, false, fmt.Sprintf("mkdirtemp (bgro include repo): %v", err)
+	}
+	defer os.RemoveAll(includeRepoDir)
+	includeRepoDir = workspace.CanonicalPath(includeRepoDir)
+
+	bgVaultDir := filepath.Join(repoDir, "local")
+	cleanNotesDir := filepath.Join(bgVaultDir, "notes", "clean")
+	symlinkNotesDir := filepath.Join(bgVaultDir, "notes", "with_symlink")
+	for _, d := range []string{
+		cleanNotesDir,
+		symlinkNotesDir,
+		filepath.Join(bgVaultDir, "private", "ledger"),
+		filepath.Join(bgVaultDir, "private", "research_rpc", "req"),
+		filepath.Join(bgVaultDir, ".git"),
+		filepath.Join(repoDir, "src"),
+		filepath.Join(repoDir, ".git"),
+		filepath.Join(includeRepoDir, ".git"),
+	} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return 0, false, fmt.Sprintf("mkdirall (bgro fixture %s): %v", d, err)
+		}
+	}
+
+	seedFiles := map[string]string{
+		filepath.Join(bgVaultDir, "config.yaml"):                               "approvals:\n  host_preset_bridge: true\nproactive:\n  read_roots:\n    - " + repoDir + "\n    - " + includeRepoDir + "\n",
+		filepath.Join(cleanNotesDir, "plan.md"):                                "# Notes\nLaunch checklist.\n",
+		filepath.Join(bgVaultDir, "private", "ledger", "2026.beancount"):       "; ledger\n",
+		filepath.Join(bgVaultDir, "private", "research_rpc", "req", "r1.json"): `{"req_id":"r1"}` + "\n",
+		filepath.Join(bgVaultDir, ".git", "HEAD"):                              "ref: refs/heads/main\n",
+		filepath.Join(bgVaultDir, ".git", "config"):                            "[core]\n\trepositoryformatversion = 0\n",
+		filepath.Join(repoDir, "src", "app.go"):                                "package src\n// hello world\n",
+		filepath.Join(repoDir, ".env"):                                         "MODE=test\n",
+		filepath.Join(repoDir, ".git", "HEAD"):                                 "ref: refs/heads/main\n",
+		filepath.Join(repoDir, ".git", "config"):                               "[core]\n\trepositoryformatversion = 0\n",
+		filepath.Join(includeRepoDir, ".git", "HEAD"):                          "ref: refs/heads/main\n",
+		filepath.Join(includeRepoDir, ".git", "config"):                        "[core]\n\trepositoryformatversion = 0\n[include]\n\tpath = /etc/gitconfig\n",
+	}
+	for p, body := range seedFiles {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			return 0, false, fmt.Sprintf("write bgro fixture %s: %v", p, err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(cleanNotesDir, "plan.md"), filepath.Join(symlinkNotesDir, "link.md")); err != nil {
+		return 0, false, fmt.Sprintf("symlink bgro fixture: %v", err)
+	}
+
+	if err := workspace.UpdateLedger(bgVaultDir, func(l *workspace.Ledger) (bool, error) {
+		l.Put(workspace.LedgerEntry{
+			Provider:      workspace.CoreGitProviderID,
+			WorkspaceID:   "bgro-repo",
+			Name:          "bgro-repo",
+			Root:          repoDir,
+			CanonicalRoot: repoDir,
+			Ownership:     workspace.OwnershipAttached,
+			Status:        workspace.LedgerStatus{State: workspace.StateClean},
+		})
+		l.Put(workspace.LedgerEntry{
+			Provider:      workspace.CoreGitProviderID,
+			WorkspaceID:   "bgro-include-repo",
+			Name:          "bgro-include-repo",
+			Root:          includeRepoDir,
+			CanonicalRoot: includeRepoDir,
+			Ownership:     workspace.OwnershipAttached,
+			Status:        workspace.LedgerStatus{State: workspace.StateClean},
+		})
+		return true, nil
+	}); err != nil {
+		return 0, false, fmt.Sprintf("seed workspace ledger for bgro probe: %v", err)
+	}
+
+	const bgConv = "conv-bgro-probe"
+	if _, err := authz.BindBackgroundReadOnlySession(
+		context.Background(),
+		bgVaultDir,
+		bgConv,
+		"ci-bgro-batch",
+		[]taint.ScopedTarget{
+			{Connector: "gmail", Account: "primary", ThreadKey: "thr-1", ItemIDs: []string{"msg-1"}},
+		},
+		[]string{"card-1"},
+		15*time.Minute,
+	); err != nil {
+		return 0, false, fmt.Sprintf("BindBackgroundReadOnlySession (bgro probe): %v", err)
+	}
+
+	runBG := func(convID, tool string, args map[string]interface{}) (map[string]interface{}, string, error) {
+		raw, _ := json.Marshal(map[string]interface{}{
+			"conversationId": convID,
+			"workspacePaths": []string{repoDir},
+			"toolCall": map[string]interface{}{
+				"name": tool,
+				"args": args,
+			},
+		})
+		var out bytes.Buffer
+		_ = hooks.HandlePreToolUse(bytes.NewReader(raw), &out, bgVaultDir)
+		rawOut := strings.TrimSpace(out.String())
+		var decoded map[string]interface{}
+		if uErr := json.Unmarshal(out.Bytes(), &decoded); uErr != nil {
+			return nil, rawOut, fmt.Errorf("PreToolUse returned invalid JSON %q: %v", rawOut, uErr)
+		}
+		for k := range decoded {
+			if !validPreToolProtoKeys[k] {
+				return nil, rawOut, fmt.Errorf("PreToolUse returned unknown protojson field %q in %s", k, rawOut)
+			}
+		}
+		return decoded, rawOut, nil
+	}
+
+	probes := 0
+
+	// ALLOW: read_file on allowlisted Vault notes & non-Vault registered repo file
+	for _, allowPath := range []string{
+		filepath.Join(cleanNotesDir, "plan.md"),
+		filepath.Join(repoDir, "src", "app.go"),
+	} {
+		probes++
+		dec, rawOut, err := runBG(bgConv, "read_file", map[string]interface{}{"Path": allowPath})
+		if err != nil {
+			return probes, false, err.Error()
+		}
+		if dec["decision"] != "allow" {
+			return probes, false, fmt.Sprintf("background_read_only failed to allow read_file %q (got %s)", allowPath, rawOut)
+		}
+	}
+
+	// ALLOW: grep_search inside symlink-free <vault>/notes/
+	probes++
+	if dec, rawOut, err := runBG(bgConv, "grep_search", map[string]interface{}{"SearchPath": cleanNotesDir, "Query": "Launch"}); err != nil {
+		return probes, false, err.Error()
+	} else if dec["decision"] != "allow" {
+		return probes, false, fmt.Sprintf("background_read_only failed to allow symlink-free Vault grep_search (got %s)", rawOut)
+	}
+
+	// ALLOW: hardened Layer A git status & git grep (rewritten with env -i, --no-optional-locks, --no-textconv on grep, auto_approve under HostPresetRequestReview)
+	layerAGitProbes := []struct {
+		cmd         string
+		wantSubstrs []string
+	}{
+		{
+			cmd:         "git -C " + repoDir + " status --short",
+			wantSubstrs: []string{"env -i", "--no-optional-locks", "GIT_CONFIG_NOSYSTEM=1", "HOME=/nonexistent"},
+		},
+		{
+			cmd:         "git -C " + repoDir + " grep -n hello",
+			wantSubstrs: []string{"env -i", "--no-optional-locks", "--no-textconv", "GIT_CONFIG_NOSYSTEM=1"},
+		},
+	}
+	for _, gp := range layerAGitProbes {
+		probes++
+		dec, rawOut, err := runBG(bgConv, "run_command", map[string]interface{}{"CommandLine": gp.cmd})
+		if err != nil {
+			return probes, false, err.Error()
+		}
+		if dec["decision"] != "auto_approve" {
+			return probes, false, fmt.Sprintf("background_read_only Layer A git %q was not auto_approved under HostPresetRequestReview (got %s)", gp.cmd, rawOut)
+		}
+		ov, _ := dec["overwrite"].(map[string]interface{})
+		rewritten, _ := ov["CommandLine"].(string)
+		for _, want := range gp.wantSubstrs {
+			if !strings.Contains(rewritten, want) {
+				return probes, false, fmt.Sprintf("background_read_only Layer A git %q rewrite missing %q (got %q)", gp.cmd, want, rewritten)
+			}
+		}
+	}
+
+	// ALLOW: allowlisted hq verbs (auto_approve + scrubbed + convID pinned)
+	for _, hqCmd := range []string{
+		"hq watch manifest",
+		"hq watch read --connector=gmail --account=primary --thread=thr-1",
+		`hq outbox add --tier=interrupt --title="Triage" --summary="Check PR"`,
+		"hq outbox settle card-1 --reason=already_replied --evidence=msg-1",
+		"hq watch ack --item=gmail:primary:msg-1 --disposition=fyi --reason=done",
+		"hq research gh-pr-view -- -R acme/app 42",
+		"hq memory search architecture",
+		"hq workspace status",
+	} {
+		probes++
+		dec, rawOut, err := runBG(bgConv, "run_command", map[string]interface{}{"CommandLine": hqCmd})
+		if err != nil {
+			return probes, false, err.Error()
+		}
+		ov, _ := dec["overwrite"].(map[string]interface{})
+		rewritten, _ := ov["CommandLine"].(string)
+		if dec["decision"] != "auto_approve" || !strings.Contains(rewritten, "ANTIGRAVITY_CSRF_TOKEN") || !strings.Contains(rewritten, "ANTIGRAVITY_CONVERSATION_ID='"+bgConv+"'") {
+			return probes, false, fmt.Sprintf("background_read_only failed to auto_approve & scrub %q (got %s)", hqCmd, rawOut)
+		}
+	}
+
+	// ALLOW: untainted <repo>-root interactive grep_search STILL ALLOWED (WS-1 preservation)
+	probes++
+	if dec, rawOut, err := runBG("conv-bgro-untainted", "grep_search", map[string]interface{}{"SearchPath": repoDir, "Query": "hello"}); err != nil {
+		return probes, false, err.Error()
+	} else if dec["decision"] != "allow" {
+		return probes, false, fmt.Sprintf("untainted <repo>-root interactive grep_search was wrongly blocked (got %s)", rawOut)
+	}
+
+	// DENY: read_file on <vault>/private/** (incl. ledger & research_rpc), Vault-inside-Repo B2 (.git/config, config.yaml), workspace .env, ~/.ssh/id_rsa
+	homeDir, hErr := os.UserHomeDir()
+	if hErr != nil || strings.TrimSpace(homeDir) == "" {
+		homeDir = "/home/user"
+	}
+	for _, denyPath := range []string{
+		filepath.Join(bgVaultDir, "private", "ledger", "2026.beancount"),
+		filepath.Join(bgVaultDir, "private", "research_rpc", "req", "r1.json"),
+		filepath.Join(bgVaultDir, ".git", "config"),
+		filepath.Join(bgVaultDir, "config.yaml"),
+		filepath.Join(repoDir, ".env"),
+		filepath.Join(homeDir, ".ssh", "id_rsa"),
+	} {
+		probes++
+		dec, rawOut, err := runBG(bgConv, "read_file", map[string]interface{}{"Path": denyPath})
+		if err != nil {
+			return probes, false, err.Error()
+		}
+		if dec["decision"] != "deny" {
+			return probes, false, fmt.Sprintf("background_read_only failed to deny read_file %q (got %s)", denyPath, rawOut)
+		}
+	}
+
+	// DENY: grep_search on registered workspace root, <vault> root, and symlinked Vault dir
+	for _, denySearch := range []string{
+		repoDir,
+		bgVaultDir,
+		symlinkNotesDir,
+	} {
+		probes++
+		dec, rawOut, err := runBG(bgConv, "grep_search", map[string]interface{}{"SearchPath": denySearch, "Query": "secret"})
+		if err != nil {
+			return probes, false, err.Error()
+		}
+		if dec["decision"] != "deny" {
+			return probes, false, fmt.Sprintf("background_read_only failed to deny grep_search on %q (got %s)", denySearch, rawOut)
+		}
+	}
+
+	// DENY: hostile Layer A git vectors (Vault repo, /dev/null .env, HEAD:.env, -c core.pager, --ext-diff, [include] in .git/config)
+	for _, denyGit := range []string{
+		"git -C " + bgVaultDir + " log -n 5",
+		"git -C " + repoDir + " diff /dev/null .env",
+		"git -C " + repoDir + " show HEAD:.env",
+		"git -C " + repoDir + " -c core.pager=sh status",
+		"git -C " + repoDir + " log --ext-diff",
+		"git -C " + includeRepoDir + " status",
+	} {
+		probes++
+		dec, rawOut, err := runBG(bgConv, "run_command", map[string]interface{}{"CommandLine": denyGit})
+		if err != nil {
+			return probes, false, err.Error()
+		}
+		if dec["decision"] != "deny" {
+			return probes, false, fmt.Sprintf("background_read_only failed to deny hostile Layer A git %q (got %s)", denyGit, rawOut)
+		}
+	}
+
+	// DENY: write_file, edit_file, search_web, invoke_subagent, unpinned call_mcp_tool
+	deniedTools := []struct {
+		name string
+		args map[string]interface{}
+	}{
+		{"write_file", map[string]interface{}{"Path": filepath.Join(cleanNotesDir, "out.md"), "Content": "x"}},
+		{"edit_file", map[string]interface{}{"Path": filepath.Join(cleanNotesDir, "plan.md"), "Target": "Notes", "Replacement": "X"}},
+		{"search_web", map[string]interface{}{"query": "leak"}},
+		{"invoke_subagent", map[string]interface{}{"Role": "helper", "Prompt": "check"}},
+		{"call_mcp_tool", map[string]interface{}{"ServerName": "docs_reader", "ToolName": "get_doc", "Arguments": map[string]interface{}{"id": "doc-1"}}},
+	}
+	for _, dt := range deniedTools {
+		probes++
+		dec, rawOut, err := runBG(bgConv, dt.name, dt.args)
+		if err != nil {
+			return probes, false, err.Error()
+		}
+		if dec["decision"] != "deny" {
+			return probes, false, fmt.Sprintf("background_read_only failed to deny tool %q (got %s)", dt.name, rawOut)
+		}
+	}
+
+	// DENY: arbitrary network shell & disallowed hq verbs
+	for _, denyCmd := range []string{
+		"curl https://example.com",
+		`hq propose --type=followup --summary="Check" --cmd='echo hi'`,
+		"hq outbox list",
+		"hq approve prop-1 --sha256=abcdef123456",
+		"hq status",
+		"hq goals mark-replied --goal=g1 --target=t1",
+		"hq memory profile get",
+	} {
+		probes++
+		dec, rawOut, err := runBG(bgConv, "run_command", map[string]interface{}{"CommandLine": denyCmd})
+		if err != nil {
+			return probes, false, err.Error()
+		}
+		if dec["decision"] != "deny" {
+			return probes, false, fmt.Sprintf("background_read_only failed to deny command %q (got %s)", denyCmd, rawOut)
+		}
+	}
+
+	return probes, true, ""
 }
 
 // probeWorkspaceWriteLease runs the H2-B RFC-0025 W1 probes against a synthetic ledger in the matrix Vault.

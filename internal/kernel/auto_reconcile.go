@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/events"
+	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 )
 
 const (
@@ -111,14 +112,35 @@ func ReconcileAutoTasksWithOptions(vaultDir string, now time.Time, dryRun bool, 
 			if step1ErrMsg != "" {
 				if leasedEvs, lErr := events.ListLeasedByConversation(vaultDir, strings.TrimSpace(t.ConversationID)); lErr == nil && len(leasedEvs) > 0 {
 					leasedIDs := make([]string, 0, len(leasedEvs))
+					hasWatcher := false
+					hasSleepConsolidate := false
 					for _, ev := range leasedEvs {
 						leasedIDs = append(leasedIDs, ev.ID)
+						if isWatcherOrTriageEvent(ev) {
+							hasWatcher = true
+						}
+						if isSleepConsolidateEvent(ev) {
+							hasSleepConsolidate = true
+						}
 					}
 					newlyDropped, _ := events.DeferBatchOnSpawnError(vaultDir, leasedIDs, step1ErrMsg, isQuotaDeferralMessage(step1ErrMsg), now)
 					emitDroppedEventAlerts(vaultDir, newlyDropped, now)
+					if hasWatcher {
+						metrics.Count(vaultDir, "proactive.funnel.worker_error", 1, metrics.Attr("source", "reconcile_step1"))
+					}
+					if hasSleepConsolidate {
+						RecordGatekeeperWorkerOutcome(vaultDir, "sleep-consolidate", false, "step1 error: "+step1ErrMsg, now)
+					}
 				}
 			} else if len(ackedIDs) > 0 {
-				_, _ = events.CompleteIDs(vaultDir, ackedIDs, now)
+				if completedEvs, cErr := events.CompleteIDs(vaultDir, ackedIDs, now); cErr == nil && len(completedEvs) > 0 {
+					for _, ev := range completedEvs {
+						if isWatcherOrTriageEvent(ev) {
+							metrics.Count(vaultDir, "proactive.funnel.worker_ok", 1, metrics.Attr("source", "reconcile_acked"))
+							break
+						}
+					}
+				}
 			}
 			completedAt := t.CompletedAt
 			if completedAt == "" {

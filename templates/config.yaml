@@ -3,7 +3,7 @@ vault_version: 1
 
 quota:
   max_parallel_runs: 4
-  max_daily_spawns: 15
+  max_daily_spawns: 48
 
 routing:
   # Built-in tier defaults live in internal/routing (`hq models` inspects live bindings & 7d cache hit rates).
@@ -62,15 +62,19 @@ living_spaces:
 #   outbound_ttl: "30m"   # Cache TTL for optional connector list_outbound signals
 #   calendar_ttl: "30m"   # Refresh TTL for memory/pulse/calendar_cache.json (stale cutoff is 4h)
 
-# Optional prep-first proactive pipeline settings (RFC-0038):
+# Optional proactive Chief-of-Staff pipeline settings (RFC-0038 / RFC-0041):
 # proactive:
 #   work_ahead_enabled: true
-#   editorial_gate_enabled: false # Opt-in Stage C hidden zero-tool gate (default: deterministic fail-closed fallback)
 #   console_primary_surface: true # Calm Front Desk default (critical + schedule untainted only; prepared feed in HQ Console)
 #   mobile_push_policy: when_away # when_away | always | never
 #   max_daily_prep_spawns: 12     # Sub-cap of quota.max_daily_spawns
+#   max_daily_draft_spawns: 6     # Sub-cap of quota.max_daily_spawns for isolated 1-thread reply drafters
 #   max_active_prepared: 10
-#   max_daily_gate_calls: 30
+#   max_daily_gate_calls: 30      # Daily budget for nightly zero-tool RSI Outcome Grader
+#   max_interrupts_per_batch: 5   # Per-batch new/promoted tainted DECIDE cap (overflow spills to LATER)
+#   max_tainted_decide_per_hour: 8
+#   max_tainted_decide_per_day: 20
+#   read_roots: []                # Additional non-Vault read-only workspace/doc roots for ProfileBackgroundReadOnly
 
 spaces:
   - id: morning-ops

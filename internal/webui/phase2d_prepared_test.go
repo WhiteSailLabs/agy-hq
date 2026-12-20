@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
+	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/proactive"
@@ -86,11 +87,24 @@ func TestPhase2DPreparedFeedEndpointsAndSecurity(t *testing.T) {
 
 	h := NewHandler(vaultDir)
 
-	// 1. GET / sets Cache-Control: no-store and renders "Prepared for You" + CSRF token.
+	// 1. GET / sets Cache-Control: no-store + strict CSP header and renders Needs Me + CSRF token.
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/", nil))
 	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("GET /: code=%d cc=%q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	gotCSP := rec.Header().Get("Content-Security-Policy")
+	for _, directive := range []string{
+		"default-src 'self'",
+		"img-src 'self' data:",
+		"frame-src 'self'",
+		"object-src 'none'",
+		"base-uri 'none'",
+		"form-action 'self'",
+	} {
+		if !strings.Contains(gotCSP, directive) {
+			t.Fatalf("GET / CSP missing %q, got %q", directive, gotCSP)
+		}
 	}
 	if !strings.Contains(rec.Body.String(), `id="needs-me-root"`) || !strings.Contains(rec.Body.String(), "SIGN (") {
 		t.Fatalf("expected unified Needs Me root and SIGN lane in GET /")
@@ -447,6 +461,278 @@ func TestConsoleThemeTokensAvoidHostSurfaceCollisions(t *testing.T) {
 	for _, want := range []string{"initHostThemeSync", `id="build-commit"`, `data-build-commit="abc1234"`, ` (reload for `, `var(--hq-warn-fg)`} {
 		if !strings.Contains(liveBuf.String(), want) {
 			t.Fatalf("live console.html missing build-commit contract %q", want)
+		}
+	}
+}
+
+func TestPreparedResearchEndpointBifurcationAndGuards(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
+
+	taintedItem, _, err := outbox.AddWithOptions(vaultDir, outbox.OutboxItem{
+		ID:            "res-tainted-1",
+		Tier:          outbox.TierInterrupt,
+		Tainted:       true,
+		Connector:     "gmail",
+		Account:       "work",
+		ThreadKey:     "thread-secret-99",
+		Title:         "SECRET_TAINTED_SUBJECT",
+		Summary:       "SECRET_TAINTED_BODY",
+		PrepCompleted: true,
+		PrepSummary:   "Initial triage recommendation",
+	}, outbox.AddOptions{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localItem, _, err := outbox.AddWithOptions(vaultDir, outbox.OutboxItem{
+		ID:            "res-local-1",
+		Tier:          outbox.TierBriefRollup,
+		Tainted:       false,
+		Title:         "Local Architecture Note",
+		Summary:       "Check local repo history",
+		PrepCompleted: true,
+	}, outbox.AddOptions{}, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewHandler(vaultDir)
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/", nil))
+	csrf := extractCSRFFromHTML(t, getRec.Body.String())
+
+	post := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4242/api/prepared/research", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-HQ-CSRF-Token", csrf)
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr
+	}
+
+	prevLS := lsReachableCheck
+	defer func() { lsReachableCheck = prevLS }()
+
+	// 1. 404 for unknown item.
+	lsReachableCheck = func(string) bool { return true }
+	if rr := post(`{"id":"does-not-exist","itemRevision":1}`); rr.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing card, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// 2. 409 on stale revision.
+	if rr := post(`{"id":"` + taintedItem.ID + `","itemRevision":99}`); rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), `"conflict":true`) {
+		t.Fatalf("expected 409 conflict on stale itemRevision, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// 3. 503 when LS is unreachable.
+	lsReachableCheck = func(string) bool { return false }
+	if rr := post(`{"id":"` + taintedItem.ID + `","itemRevision":1}`); rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), `"code":"ls_unavailable"`) {
+		t.Fatalf("expected 503 ls_unavailable when LS offline, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// 4. 202 Accepted for tainted item -> ProfileBackgroundReadOnly event, zero direct taint ledger write, opaque title/prompt.
+	lsReachableCheck = func(string) bool { return true }
+	rrT := post(`{"id":"` + taintedItem.ID + `","itemRevision":1}`)
+	if rrT.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for tainted deep research, got %d: %s", rrT.Code, rrT.Body.String())
+	}
+	evs, err := events.List(vaultDir, "", false, 0)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("expected 1 enqueued event, got len=%d err=%v", len(evs), err)
+	}
+	tev := evs[0]
+	if tev.Source != "connector:gmail" || tev.ScopeKey != "research:res-tainted-1" || !tev.TaintOnSpawn {
+		t.Fatalf("unexpected tainted event envelope: %+v", tev)
+	}
+	for k, want := range map[string]string{
+		"authz_profile": "background_read_only",
+		"connector":     "gmail",
+		"account":       "work",
+		"thread_key":    "thread-secret-99",
+		"max_runtime":   "10m",
+		"lease_ttl":     "5m",
+		"open_card_ids": "res-tainted-1",
+		"require_ls":    "1",
+	} {
+		if tev.Metadata[k] != want {
+			t.Fatalf("tainted event metadata[%q] = %q, want %q", k, tev.Metadata[k], want)
+		}
+	}
+	if strings.Contains(tev.Title+tev.Prompt, "SECRET_TAINTED") {
+		t.Fatalf("tainted event leaked raw title/summary: title=%q prompt=%q", tev.Title, tev.Prompt)
+	}
+	if _, statErr := os.Stat(filepath.Join(vaultDir, "private", "taint", "ledger.jsonl")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected zero direct taint ledger writes from HTTP handler, statErr=%v", statErr)
+	}
+	if q := kernel.LoadQuota(vaultDir); q.PrepSpawnsToday != 1 {
+		t.Fatalf("expected PrepSpawnsToday=1, got %d", q.PrepSpawnsToday)
+	}
+
+	// 5. 409 Singleflight while research:<id> is already pending/leased.
+	if rr := post(`{"id":"` + taintedItem.ID + `","itemRevision":1}`); rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), `"research_in_flight"`) {
+		t.Fatalf("expected 409 singleflight conflict, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// 6. 202 Accepted for untainted item -> console_research + work-ahead-prep + research_target_card_id.
+	rrU := post(`{"id":"` + localItem.ID + `","itemRevision":1}`)
+	if rrU.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for untainted deep research, got %d: %s", rrU.Code, rrU.Body.String())
+	}
+	evs, _ = events.List(vaultDir, "", false, 0)
+	if len(evs) != 2 {
+		t.Fatalf("expected 2 active events, got %d", len(evs))
+	}
+	var uev events.Event
+	for _, e := range evs {
+		if e.ScopeKey == "research:res-local-1" {
+			uev = e
+		}
+	}
+	if uev.Source != "console_research" || uev.TaintOnSpawn || uev.Skill != "work-ahead-prep" {
+		t.Fatalf("unexpected untainted event envelope: %+v", uev)
+	}
+	for k, want := range map[string]string{
+		"research_target_card_id": "res-local-1",
+		"work_ahead_prep":         "1",
+		"require_ls":              "1",
+	} {
+		if uev.Metadata[k] != want {
+			t.Fatalf("untainted event metadata[%q] = %q, want %q", k, uev.Metadata[k], want)
+		}
+	}
+	if q := kernel.LoadQuota(vaultDir); q.PrepSpawnsToday != 2 {
+		t.Fatalf("expected PrepSpawnsToday=2, got %d", q.PrepSpawnsToday)
+	}
+
+	// 7. 429 Too Many Requests when daily prep quota exhausted.
+	thirdItem, _, _ := outbox.AddWithOptions(vaultDir, outbox.OutboxItem{
+		ID: "res-local-3", Tier: outbox.TierInterrupt, Title: "Third", Summary: "s", PrepCompleted: true,
+	}, outbox.AddOptions{}, now.Add(2*time.Minute))
+	_ = kernel.UpdateQuota(vaultDir, func(st *kernel.QuotaState) (bool, error) {
+		st.PrepSpawnsToday = proactive.DefaultMaxDailyPrepSpawns
+		return true, nil
+	})
+	if rr := post(`{"id":"` + thirdItem.ID + `","itemRevision":1}`); rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 when daily prep quota reached, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// 8. Server-side SIGN (RT-9), closed-card, and tainted missing connector/thread guards.
+	_ = kernel.UpdateQuota(vaultDir, func(st *kernel.QuotaState) (bool, error) {
+		st.PrepSpawnsToday = 0
+		return true, nil
+	})
+	liveProp, err := approvals.CreateWithOptions(vaultDir, approvals.CreateOptions{
+		ActionType:  "external_action",
+		Summary:     "Live SIGN approval",
+		CommandArgv: []string{"/bin/echo", "sign-ok"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signCard, _, err := outbox.AddWithOptions(vaultDir, outbox.OutboxItem{
+		ID:            "res-sign-1",
+		Tier:          outbox.TierInterrupt,
+		Tainted:       true,
+		Connector:     "gmail",
+		Account:       "work",
+		ThreadKey:     "thread-sign-1",
+		Title:         "SIGN card",
+		Summary:       "Has pending proposal",
+		PrepCompleted: true,
+		ProposalIDs:   []string{liveProp.ID},
+	}, outbox.AddOptions{}, now.Add(3*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both omitted itemRevision and explicit itemRevision must return 409 has_pending_proposals.
+	for _, body := range []string{
+		`{"id":"` + signCard.ID + `"}`,
+		`{"id":"` + signCard.ID + `","itemRevision":1}`,
+	} {
+		rr := post(body)
+		if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), `"code":"has_pending_proposals"`) {
+			t.Fatalf("expected 409 has_pending_proposals for SIGN card (%s), got %d: %s", body, rr.Code, rr.Body.String())
+		}
+	}
+
+	// Closed cards (acted_handled, dismissed, expired, stale) must return 400 card is closed.
+	closedStatuses := []string{outbox.StatusActedHandled, outbox.StatusDismissed, outbox.StatusExpired, "stale"}
+	if err := outbox.WithOutboxLock(vaultDir, func() error {
+		all, _ := outbox.LoadAllUnlocked(vaultDir)
+		for idx, st := range closedStatuses {
+			all = append(all, outbox.OutboxItem{
+				ID:        "res-closed-" + st,
+				Tier:      outbox.TierInterrupt,
+				Status:    st,
+				Title:     "Closed " + st,
+				Summary:   "s",
+				Revision:  1,
+				CreatedAt: now.Add(time.Duration(idx) * time.Second).Format(time.RFC3339),
+				UpdatedAt: now.Add(time.Duration(idx) * time.Second).Format(time.RFC3339),
+			})
+		}
+		return outbox.SaveCanonicalUnlocked(vaultDir, all)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range closedStatuses {
+		rr := post(`{"id":"res-closed-` + st + `","itemRevision":1}`)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "card is closed") {
+			t.Fatalf("expected 400 card is closed for status=%q, got %d: %s", st, rr.Code, rr.Body.String())
+		}
+	}
+
+	// Tainted cards missing connector or thread_key must return 400 without enqueuing malformed "connector:" events.
+	noConnCard, _, err := outbox.AddWithOptions(vaultDir, outbox.OutboxItem{
+		ID:        "res-tainted-noconn",
+		Tier:      outbox.TierInterrupt,
+		Tainted:   true,
+		ThreadKey: "thread-only",
+		Title:     "Missing connector",
+		Summary:   "s",
+	}, outbox.AddOptions{}, now.Add(4*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noThreadCard, _, err := outbox.AddWithOptions(vaultDir, outbox.OutboxItem{
+		ID:        "res-tainted-nothread",
+		Tier:      outbox.TierInterrupt,
+		Tainted:   true,
+		Connector: "gmail",
+		Title:     "Missing thread",
+		Summary:   "s",
+	}, outbox.AddOptions{}, now.Add(5*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cid := range []string{noConnCard.ID, noThreadCard.ID} {
+		rr := post(`{"id":"` + cid + `","itemRevision":1}`)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "tainted card missing connector or thread key") {
+			t.Fatalf("expected 400 tainted card missing connector or thread key for %s, got %d: %s", cid, rr.Code, rr.Body.String())
+		}
+	}
+	// Confirm none of the rejected requests enqueued an event or incremented PrepSpawnsToday.
+	finalEvs, _ := events.List(vaultDir, "", false, 0)
+	if len(finalEvs) != 2 {
+		t.Fatalf("expected active event count to stay 2 after rejected requests, got %d", len(finalEvs))
+	}
+	if q := kernel.LoadQuota(vaultDir); q.PrepSpawnsToday != 0 {
+		t.Fatalf("expected PrepSpawnsToday to remain 0 after rejected requests, got %d", q.PrepSpawnsToday)
+	}
+}
+
+func TestConsoleAntiSpoofLinkContractsInJS(t *testing.T) {
+	for _, want := range []string{
+		"function needsExternalLinkConfirm(",
+		"function openExternalLinkWithConfirm(",
+		"configuredLinkHosts",
+		"data-hq-confirm-external",
+		`spoofSuffix = ' <span class="muted">(' + escapeHTML(sanitized.host) + ')</span>';`,
+		`b.setAttribute('title', 'External link: ' + san.href);`,
+		`hqInlineConfirm(`,
+	} {
+		if !strings.Contains(consoleHTML, want) {
+			t.Fatalf("console.html missing anti-spoof link contract %q", want)
 		}
 	}
 }

@@ -42,6 +42,7 @@ func TestCUJ56_UnattendedNoPromptBypassSandboxMatrix(t *testing.T) {
 	qrConv := "00000000-0000-4000-8000-0000000056a4"
 	delConv := "00000000-0000-4000-8000-0000000056a5"
 	interConv := "00000000-0000-4000-8000-0000000056a6"
+	bgROConv := "00000000-0000-4000-8000-0000000056a7"
 
 	_ = kernel.RegisterTask(env.vaultDir, kernel.ActiveTask{
 		TaskSlug: "auto-sleep", Title: "[Auto] sleep-consolidate", Kind: "auto", ConversationID: autoConv, Status: "active",
@@ -64,6 +65,18 @@ func TestCUJ56_UnattendedNoPromptBypassSandboxMatrix(t *testing.T) {
 	_, _ = taint.Mark(context.Background(), env.vaultDir, taint.Record{
 		ConvID: delConv, Source: "delegate:req-1",
 		Grant: &taint.SessionGrant{GrantID: "g-del", Profile: "scoped_delegate", AllowedHQVerbs: []string{"delegate read-request"}, ExpiresAt: exp},
+	})
+	_, _ = taint.Mark(context.Background(), env.vaultDir, taint.Record{
+		ConvID: bgROConv, Source: "spawn_batch:background_read_only",
+		Grant: &taint.SessionGrant{
+			GrantID: "bgro-cuj56",
+			Profile: taint.ProfileBackgroundReadOnly,
+			ScopedTargets: []taint.ScopedTarget{
+				{Connector: "gmail", Account: "work", ThreadKey: "th-56"},
+			},
+			AllowedHQVerbs: []string{"watch manifest", "watch read", "research"},
+			ExpiresAt:      exp,
+		},
 	})
 
 	callPreTool := func(convID, cmdLine string, bypass interface{}) map[string]interface{} {
@@ -89,14 +102,21 @@ func TestCUJ56_UnattendedNoPromptBypassSandboxMatrix(t *testing.T) {
 	}
 
 	// Every non-interactive profile MUST deny BypassSandbox for single AND compound commands alike.
-	for _, conv := range []string{autoConv, autoSubConv, clsConv, qrConv, delConv} {
+	for _, conv := range []string{autoConv, autoSubConv, clsConv, qrConv, delConv, bgROConv} {
 		for _, cmdLine := range []string{
 			"hq memory verify-transcript conv-target",
 			"hq memory verify-transcript conv-target | head -n 40",
 		} {
 			resp := callPreTool(conv, cmdLine, true)
-			if resp["decision"] != "deny" || !strings.Contains(fmt.Sprint(resp["reason"]), "No-Prompt") {
+			reason := fmt.Sprint(resp["reason"])
+			if resp["decision"] != "deny" || !strings.Contains(reason, "No-Prompt") {
 				t.Fatalf("expected NI-5 deny for conv=%s cmd=%q, got %v", conv, cmdLine, resp)
+			}
+			if conv == autoConv && (!strings.Contains(reason, "hq memory verify-transcript <id>") || !strings.Contains(reason, "hq memory commit --verification=skipped")) {
+				t.Fatalf("expected sleep-consolidate NI-5 remediation preserved, got %q", reason)
+			}
+			if conv == bgROConv && (!strings.Contains(reason, "RESEARCH_BROKER_UNAVAILABLE") || !strings.Contains(reason, "WATCH_STAGE_UNAVAILABLE")) {
+				t.Fatalf("expected background_read_only NI-5 remediation, got %q", reason)
 			}
 		}
 	}

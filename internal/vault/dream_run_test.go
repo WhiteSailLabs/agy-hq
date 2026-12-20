@@ -486,3 +486,368 @@ func TestMigrateV12ToV13PreservesEnabledAndCursor(t *testing.T) {
 		t.Fatalf("migration must not touch dream_cursor.json, got: %s", string(gotCursor))
 	}
 }
+
+func TestConsecutiveSkippedVerificationsCarryAndReset(t *testing.T) {
+	vaultDir := initTestGitVault(t)
+	base := time.Date(2026, 12, 10, 7, 30, 0, 0, time.UTC)
+
+	// Run 1: commit with verification="skipped" -> ConsecutiveSkippedVerifications = 1.
+	if _, err := BeginDreamRun(vaultDir, BeginDreamRunOptions{
+		HolderConvID:    "conv-dream-1",
+		PlanGeneratedAt: base.Format(time.RFC3339),
+		SalientCount:    3,
+		Now:             base,
+	}); err != nil {
+		t.Fatalf("BeginDreamRun 1: %v", err)
+	}
+	run1, _, err := CommitDreamRunCAS(vaultDir, "conv-dream-1", "dream 1", "skipped", "skip 1", base.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("CommitDreamRunCAS 1: %v", err)
+	}
+	if run1.ConsecutiveSkippedVerifications != 1 {
+		t.Fatalf("expected ConsecutiveSkippedVerifications=1, got %d", run1.ConsecutiveSkippedVerifications)
+	}
+
+	// Run 2: BeginDreamRun must carry forward 1, and another "skipped" commit increments to 2.
+	b2, err := BeginDreamRun(vaultDir, BeginDreamRunOptions{
+		HolderConvID:    "conv-dream-2",
+		PlanGeneratedAt: base.Add(24 * time.Hour).Format(time.RFC3339),
+		SalientCount:    2,
+		Now:             base.Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("BeginDreamRun 2: %v", err)
+	}
+	if b2.ConsecutiveSkippedVerifications != 1 {
+		t.Fatalf("expected BeginDreamRun 2 to carry forward 1, got %d", b2.ConsecutiveSkippedVerifications)
+	}
+	run2, _, err := CommitDreamRunCAS(vaultDir, "conv-dream-2", "dream 2", "skipped", "skip 2", base.Add(24*time.Hour+2*time.Minute))
+	if err != nil {
+		t.Fatalf("CommitDreamRunCAS 2: %v", err)
+	}
+	if run2.ConsecutiveSkippedVerifications != 2 {
+		t.Fatalf("expected ConsecutiveSkippedVerifications=2, got %d", run2.ConsecutiveSkippedVerifications)
+	}
+
+	// Run 3: commit with verification="partial" resets to 0.
+	b3, err := BeginDreamRun(vaultDir, BeginDreamRunOptions{
+		HolderConvID:    "conv-dream-3",
+		PlanGeneratedAt: base.Add(48 * time.Hour).Format(time.RFC3339),
+		SalientCount:    4,
+		Now:             base.Add(48 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("BeginDreamRun 3: %v", err)
+	}
+	if b3.ConsecutiveSkippedVerifications != 2 {
+		t.Fatalf("expected BeginDreamRun 3 to carry forward 2, got %d", b3.ConsecutiveSkippedVerifications)
+	}
+	run3, _, err := CommitDreamRunCAS(vaultDir, "conv-dream-3", "dream 3", "partial", "partial ok", base.Add(48*time.Hour+2*time.Minute))
+	if err != nil {
+		t.Fatalf("CommitDreamRunCAS 3: %v", err)
+	}
+	if run3.ConsecutiveSkippedVerifications != 0 {
+		t.Fatalf("expected partial commit to reset ConsecutiveSkippedVerifications=0, got %d", run3.ConsecutiveSkippedVerifications)
+	}
+
+	// Run 4: increment back to 1 with "skipped", then reset to 0 with "full".
+	if _, err := BeginDreamRun(vaultDir, BeginDreamRunOptions{
+		HolderConvID:    "conv-dream-4",
+		PlanGeneratedAt: base.Add(72 * time.Hour).Format(time.RFC3339),
+		SalientCount:    1,
+		Now:             base.Add(72 * time.Hour),
+	}); err != nil {
+		t.Fatalf("BeginDreamRun 4: %v", err)
+	}
+	run4, _, err := CommitDreamRunCAS(vaultDir, "conv-dream-4", "dream 4", "skipped", "", base.Add(72*time.Hour+time.Minute))
+	if err != nil || run4.ConsecutiveSkippedVerifications != 1 {
+		t.Fatalf("expected skip=1 on run4: run=%+v err=%v", run4, err)
+	}
+	if _, err := BeginDreamRun(vaultDir, BeginDreamRunOptions{
+		HolderConvID:    "conv-dream-5",
+		PlanGeneratedAt: base.Add(96 * time.Hour).Format(time.RFC3339),
+		SalientCount:    1,
+		Now:             base.Add(96 * time.Hour),
+	}); err != nil {
+		t.Fatalf("BeginDreamRun 5: %v", err)
+	}
+	run5, _, err := CommitDreamRunCAS(vaultDir, "conv-dream-5", "dream 5", "full", "", base.Add(96*time.Hour+time.Minute))
+	if err != nil || run5.ConsecutiveSkippedVerifications != 0 {
+		t.Fatalf("expected full commit to reset ConsecutiveSkippedVerifications=0: run=%+v err=%v", run5, err)
+	}
+}
+
+func TestEvaluateDreamLivenessFilteringAndStaleDetection(t *testing.T) {
+	vaultDir := initTestGitVault(t)
+	cursorTime := time.Date(2026, 12, 10, 23, 30, 0, 0, time.UTC)
+
+	// Seed a committed run with 2 consecutive skipped verifications and salient count 3.
+	if err := store.WriteJSONAtomic(dreamCursorPath(vaultDir), DreamCursor{
+		LastCommittedAt: cursorTime.Format(time.RFC3339),
+		LastRunConvID:   "conv-prev",
+	}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteJSONAtomic(DreamRunPath(vaultDir), DreamRun{
+		RunID:                           "dream-1",
+		Epoch:                           1,
+		HolderConvID:                    "conv-prev",
+		State:                           DreamRunStateCommitted,
+		CommittedAt:                     cursorTime.Add(time.Minute).Format(time.RFC3339),
+		HeartbeatAt:                     cursorTime.Add(time.Minute).Format(time.RFC3339),
+		Verification:                    "skipped",
+		ConsecutiveSkippedVerifications: 2,
+		SalientCount:                    3,
+		Note:                            "transcript unavailable",
+	}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	writeTurn := func(day, name string, rec JournalRecord) {
+		jDir := filepath.Join(vaultDir, "memory", "journal", day)
+		if err := os.MkdirAll(jDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(rec)
+		if err := os.WriteFile(filepath.Join(jDir, name+".json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Excluded turns:
+	// 1. Before/at cursor timestamp (Dec 10 23:30:00Z).
+	writeTurn("2026-12-10", "pre-1", JournalRecord{
+		Timestamp:      "2026-12-10T23:30:00Z",
+		ConversationID: "conv-pre",
+		ExecutionNum:   1,
+		UserPrompt:     "At cursor exact time",
+	})
+	// 2. TaintedSession=true on Dec 11.
+	writeTurn("2026-12-11", "tainted-1", JournalRecord{
+		Timestamp:      "2026-12-11T10:00:00Z",
+		ConversationID: "conv-tainted-rec",
+		ExecutionNum:   1,
+		TaintedSession: true,
+		UserPrompt:     "Tainted inbox turn",
+	})
+	// 3. Subagent turn (ParentConvID != "") on Dec 11.
+	writeTurn("2026-12-11", "sub-1", JournalRecord{
+		Timestamp:      "2026-12-11T11:00:00Z",
+		ConversationID: "conv-sub",
+		ParentConvID:   "conv-parent",
+		ExecutionNum:   1,
+		UserPrompt:     "Subagent work",
+	})
+	// 4. [Auto] prompt on Dec 11.
+	writeTurn("2026-12-11", "auto-1", JournalRecord{
+		Timestamp:      "2026-12-11T12:00:00Z",
+		ConversationID: "conv-auto",
+		ExecutionNum:   1,
+		UserPrompt:     "[Auto] morning-brief",
+	})
+	// 5. [hq-spawn:...] prompt on Dec 11.
+	writeTurn("2026-12-11", "spawn-1", JournalRecord{
+		Timestamp:      "2026-12-11T13:00:00Z",
+		ConversationID: "conv-spawn",
+		ExecutionNum:   1,
+		UserPrompt:     "Batch triage\n\n[hq-spawn:0123456789abcdef0123456789abcdef]",
+	})
+	// 6. Conversation marked tainted in taint store on Dec 11.
+	_, _ = taint.Mark(context.Background(), vaultDir, taint.Record{
+		ConvID: "conv-marked-taint",
+		Source: "gmail:read-quarantined",
+	})
+	writeTurn("2026-12-11", "taint-mark-1", JournalRecord{
+		Timestamp:      "2026-12-11T14:00:00Z",
+		ConversationID: "conv-marked-taint",
+		ExecutionNum:   1,
+		UserPrompt:     "Normal prompt in marked tainted session",
+	})
+
+	// Valid interactive turns across 3 distinct calendar dates (Dec 12 x2, Dec 13, Dec 14):
+	writeTurn("2026-12-12", "int-1a", JournalRecord{
+		Timestamp:      "2026-12-12T09:00:00Z",
+		ConversationID: "conv-int-1",
+		ExecutionNum:   1,
+		UserPrompt:     "Refactor connector polling",
+	})
+	writeTurn("2026-12-12", "int-1b", JournalRecord{
+		Timestamp:      "2026-12-12T16:00:00Z",
+		ConversationID: "conv-int-1",
+		ExecutionNum:   2,
+		UserPrompt:     "Run connector tests",
+	})
+	writeTurn("2026-12-13", "int-2", JournalRecord{
+		Timestamp:      "2026-12-13T10:00:00Z",
+		ConversationID: "conv-int-2",
+		ExecutionNum:   1,
+		UserPrompt:     "Review vault migration",
+	})
+	writeTurn("2026-12-14", "int-3", JournalRecord{
+		Timestamp:      "2026-12-14T10:00:00Z",
+		ConversationID: "conv-int-3",
+		ExecutionNum:   1,
+		UserPrompt:     "Check pipeline liveness",
+	})
+
+	now := time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC)
+	rep := EvaluateDreamLiveness(vaultDir, now)
+	if !rep.HasRun || rep.RunState != DreamRunStateCommitted {
+		t.Fatalf("unexpected run state: %+v", rep)
+	}
+	if rep.LastCommittedAt != cursorTime.Format(time.RFC3339) {
+		t.Fatalf("LastCommittedAt = %q, want %q", rep.LastCommittedAt, cursorTime.Format(time.RFC3339))
+	}
+	if rep.CommittedAt != cursorTime.Add(time.Minute).Format(time.RFC3339) {
+		t.Fatalf("CommittedAt = %q, want %q", rep.CommittedAt, cursorTime.Add(time.Minute).Format(time.RFC3339))
+	}
+	if rep.StaleActiveRun {
+		t.Fatalf("committed run must not be StaleActiveRun")
+	}
+	if rep.ConsecutiveSkippedVerifications != 2 || rep.SalientCount != 3 || rep.LastNote != "transcript unavailable" {
+		t.Fatalf("unexpected run metadata in report: %+v", rep)
+	}
+	if rep.ActiveJournalDaysSinceCommit != 3 || !rep.HasDelta {
+		t.Fatalf("expected ActiveJournalDaysSinceCommit=3 and HasDelta=true, got %+v", rep)
+	}
+
+	// Active run stale threshold (> 20m): fresh at 19m, stale at 21m.
+	activeStart := time.Date(2026, 12, 15, 7, 30, 0, 0, time.UTC)
+	if _, err := BeginDreamRun(vaultDir, BeginDreamRunOptions{
+		HolderConvID:    "conv-active",
+		PlanGeneratedAt: activeStart.Format(time.RFC3339),
+		SalientCount:    2,
+		Now:             activeStart,
+	}); err != nil {
+		t.Fatalf("BeginDreamRun active: %v", err)
+	}
+	freshRep := EvaluateDreamLiveness(vaultDir, activeStart.Add(19*time.Minute))
+	if freshRep.StaleActiveRun || freshRep.RunState != DreamRunStateActive || freshRep.CommittedAt != "" {
+		t.Fatalf("expected fresh active run with empty CommittedAt at 19m, got %+v", freshRep)
+	}
+	staleRep := EvaluateDreamLiveness(vaultDir, activeStart.Add(21*time.Minute))
+	if !staleRep.StaleActiveRun || staleRep.RunState != DreamRunStateActive {
+		t.Fatalf("expected StaleActiveRun=true at 21m, got %+v", staleRep)
+	}
+}
+
+func TestCommitDreamRunCAS_ResetsTriggerCursorAndExposesCommittedAt(t *testing.T) {
+	vaultDir := initTestGitVault(t)
+	planTime := time.Date(2026, 12, 16, 7, 30, 0, 0, time.UTC)
+	commitTime := planTime.Add(12 * time.Minute)
+
+	// Seed memory/trigger_cursors.json with a failing sleep-consolidate cursor + sibling cursor.
+	cursorsPath := filepath.Join(vaultDir, "memory", "trigger_cursors.json")
+	seedCursors := map[string]map[string]any{
+		"sleep-consolidate": {
+			"id":                "sleep-consolidate",
+			"lastCheckedAt":     "2026-12-16T07:00:00Z",
+			"lastCronSlot":      "2026-12-16T07:30",
+			"lastLocalDate":     "2026-12-16",
+			"lastTriggeredAt":   "2026-12-16T07:30:05Z",
+			"lastStdoutSha256":  "abc123",
+			"lastStatus":        "error",
+			"skipsCount":        2,
+			"consecutiveErrors": 3,
+			"lastError":         "worker timeout",
+			"lastErrorAt":       "2026-12-16T07:20:00Z",
+			"customExtra":       "preserve-me",
+		},
+		"gmail-inbox-watch": {
+			"id":                "gmail-inbox-watch",
+			"lastStatus":        "error",
+			"consecutiveErrors": 2,
+			"lastError":         "sibling failure",
+			"lastErrorAt":       "2026-12-16T07:15:00Z",
+		},
+	}
+	if err := store.WriteJSONAtomic(cursorsPath, seedCursors, 0o600); err != nil {
+		t.Fatalf("seed trigger_cursors.json: %v", err)
+	}
+
+	if _, err := BeginDreamRun(vaultDir, BeginDreamRunOptions{
+		HolderConvID:    "conv-bug5",
+		PlanGeneratedAt: planTime.Format(time.RFC3339),
+		SalientCount:    1,
+		Now:             planTime,
+	}); err != nil {
+		t.Fatalf("BeginDreamRun: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(vaultDir, "MEMORY.md"), []byte("# Memory\n- updated\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := CommitDreamRunCAS(vaultDir, "conv-bug5", "memory: commit", "full", "ok", commitTime); err != nil {
+		t.Fatalf("CommitDreamRunCAS: %v", err)
+	}
+
+	// 1. EvaluateDreamLiveness exposes wall-clock CommittedAt separately from PlanGeneratedAt LastCommittedAt.
+	rep := EvaluateDreamLiveness(vaultDir, commitTime.Add(time.Minute))
+	if rep.LastCommittedAt != planTime.Format(time.RFC3339) {
+		t.Fatalf("LastCommittedAt = %q, want %q", rep.LastCommittedAt, planTime.Format(time.RFC3339))
+	}
+	if rep.CommittedAt != commitTime.Format(time.RFC3339) {
+		t.Fatalf("CommittedAt = %q, want %q", rep.CommittedAt, commitTime.Format(time.RFC3339))
+	}
+
+	// 2. sleep-consolidate error fields were reset while preserving its other fields and sibling cursors.
+	raw, err := os.ReadFile(cursorsPath)
+	if err != nil {
+		t.Fatalf("read trigger_cursors.json: %v", err)
+	}
+	var got map[string]map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal trigger_cursors.json: %v", err)
+	}
+	sleep := got["sleep-consolidate"]
+	if sleep == nil {
+		t.Fatalf("sleep-consolidate entry disappeared: %+v", got)
+	}
+	if sleep["consecutiveErrors"] != float64(0) || sleep["lastError"] != "" || sleep["lastErrorAt"] != "" || sleep["lastStatus"] != "ok" {
+		t.Fatalf("expected sleep-consolidate error fields reset, got: %+v", sleep)
+	}
+	if sleep["lastCronSlot"] != "2026-12-16T07:30" || sleep["lastStdoutSha256"] != "abc123" || sleep["skipsCount"] != float64(2) || sleep["customExtra"] != "preserve-me" {
+		t.Fatalf("expected non-error fields preserved on sleep-consolidate, got: %+v", sleep)
+	}
+	sibling := got["gmail-inbox-watch"]
+	if sibling == nil || sibling["consecutiveErrors"] != float64(2) || sibling["lastError"] != "sibling failure" || sibling["lastStatus"] != "error" {
+		t.Fatalf("expected sibling cursor untouched, got: %+v", sibling)
+	}
+
+	// 3. When CommitVault fails (non-git dir), CommitDreamRunCAS must NOT reset sleep-consolidate errors.
+	noGitVault := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(noGitVault, "memory"), 0o700)
+	noGitCursorsPath := filepath.Join(noGitVault, "memory", "trigger_cursors.json")
+	if err := store.WriteJSONAtomic(noGitCursorsPath, seedCursors, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BeginDreamRun(noGitVault, BeginDreamRunOptions{
+		HolderConvID:    "conv-fail",
+		PlanGeneratedAt: planTime.Format(time.RFC3339),
+		Now:             planTime,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := CommitDreamRunCAS(noGitVault, "conv-fail", "memory: fail", "full", "", commitTime); err == nil {
+		t.Fatalf("expected CommitDreamRunCAS failure in non-git dir")
+	}
+	failCursors := kernel.LoadTriggerCursors(noGitVault)
+	if failCursors["sleep-consolidate"].ConsecutiveErrors != 3 {
+		t.Fatalf("failed CommitDreamRunCAS must not clear consecutiveErrors, got %+v", failCursors["sleep-consolidate"])
+	}
+
+	// 4. When trigger_cursors.json does not exist, CommitDreamRunCAS must not create it.
+	freshVault := initTestGitVault(t)
+	if _, err := BeginDreamRun(freshVault, BeginDreamRunOptions{
+		HolderConvID:    "conv-fresh",
+		PlanGeneratedAt: planTime.Format(time.RFC3339),
+		Now:             planTime,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := CommitDreamRunCAS(freshVault, "conv-fresh", "memory: fresh", "full", "", commitTime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(freshVault, "memory", "trigger_cursors.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected CommitDreamRunCAS not to create trigger_cursors.json when absent, err=%v", err)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/needsme"
+	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/pulse"
 	"github.com/zjshen14/agy-hq/internal/radar"
@@ -35,9 +36,11 @@ type NeedsMeClientPayload struct {
 	FiledUpdates     map[string][]needsme.ItemEntry `json:"filedUpdates,omitempty"`
 	SuppressedLinks  []kernel.TaskSuppress          `json:"suppressedLinks,omitempty"`
 	FiledRules       []kernel.FiledRule             `json:"filedRules,omitempty"`
+	PipelineHealth   *kernel.PipelineHealthReport   `json:"pipelineHealth,omitempty"`
 }
 
-func buildNeedsMePayload(v needsme.View) *NeedsMeClientPayload {
+func buildNeedsMePayload(v needsme.View, ph kernel.PipelineHealthReport) *NeedsMeClientPayload {
+	phCopy := ph
 	return &NeedsMeClientPayload{
 		Counts:           v.Counts,
 		ClearedToday:     v.ClearedToday,
@@ -51,6 +54,7 @@ func buildNeedsMePayload(v needsme.View) *NeedsMeClientPayload {
 		FiledUpdates:     v.FiledUpdates,
 		SuppressedLinks:  v.SuppressedLinks,
 		FiledRules:       v.FiledRules,
+		PipelineHealth:   &phCopy,
 	}
 }
 
@@ -91,7 +95,7 @@ func renderNeedsMeState(st *DashboardState) {
 	}
 }
 
-type vaultStateFingerprint [25]int64
+type vaultStateFingerprint [32]int64
 
 func computeVaultStateFingerprint(vaultDir string) vaultStateFingerprint {
 	var fp vaultStateFingerprint
@@ -131,6 +135,13 @@ func computeVaultStateFingerprint(vaultDir string) vaultStateFingerprint {
 	statAt(22, filepath.Join(vaultDir, "private", "watch_stage", "threads"))
 	fp[23] = now.Unix() / 60
 	fp[24] = computeObsStateStamp(vaultDir) ^ computeMemoryStateStamp(vaultDir)
+	statAt(25, filepath.Join(mem, "watcher", "state.json"))
+	statAt(26, filepath.Join(mem, "dream", "run.json"))
+	statAt(27, filepath.Join(mem, "dream_cursor.json"))
+	statAt(28, filepath.Join(mem, "daemon.json"))
+	statAt(29, filepath.Join(mem, "events.json"))
+	statAt(30, filepath.Join(vaultDir, "triggers.yaml"))
+	fp[31] = hashStringInt64(metrics.DailyFilesStamp(vaultDir, now))
 	return fp
 }
 

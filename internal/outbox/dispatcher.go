@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
@@ -296,6 +297,9 @@ func DispatchPendingInterruptsUnified(vaultDir string, now time.Time, deliverFn 
 		snapshot  []byte
 	}
 	var baselineCommits []baselineCommit
+	rolledUpMetricCount := 0
+	droppedGateMetricCount := 0
+	droppedLearnedRuleMetricCount := 0
 	err = WithOutboxLock(vaultDir, func() error {
 		items, lErr := LoadAllUnlocked(vaultDir)
 		if lErr != nil {
@@ -330,12 +334,21 @@ func DispatchPendingInterruptsUnified(vaultDir string, now time.Time, deliverFn 
 					markDelivered(it, nowStr)
 				} else {
 					it.Status = StatusPending
+					if downTier == TierBriefRollup {
+						rolledUpMetricCount++
+					}
 				}
 				dirty = true
 				continue
 			}
 			if out.gate.Verdict == "rollup" || out.gate.Verdict == "drop" {
 				it.EditorialVerdict = out.gate.Verdict
+				isLearned := strings.HasPrefix(strings.ToLower(strings.TrimSpace(out.gate.Reason)), "learned_rule")
+				if isLearned {
+					droppedLearnedRuleMetricCount++
+				} else {
+					droppedGateMetricCount++
+				}
 				if out.gate.Verdict == "drop" {
 					it.Tier = TierSilentLedger
 					it.DowngradedBy = "editorial_gate_drop"
@@ -344,6 +357,7 @@ func DispatchPendingInterruptsUnified(vaultDir string, now time.Time, deliverFn 
 					it.Tier = TierBriefRollup
 					it.DowngradedBy = "editorial_gate_rollup"
 					it.Status = StatusPending
+					rolledUpMetricCount++
 				}
 				if r := SanitizeAntiCue(out.gate.Reason, 240); r != "" && it.ProvenanceNote == "" {
 					it.ProvenanceNote = r
@@ -362,6 +376,7 @@ func DispatchPendingInterruptsUnified(vaultDir string, now time.Time, deliverFn 
 					it.Tier = TierBriefRollup
 					it.DowngradedBy = "delivery_retry_exhausted"
 					it.NextAttemptAt = ""
+					rolledUpMetricCount++
 				} else {
 					it.NextAttemptAt = now.Add(deliveryBackoff(it.DeliveryAttempts)).UTC().Format(time.RFC3339)
 				}
@@ -401,6 +416,20 @@ func DispatchPendingInterruptsUnified(vaultDir string, now time.Time, deliverFn 
 		}
 		return SaveCanonicalUnlocked(vaultDir, items)
 	})
+	if err == nil {
+		if len(delivered) > 0 {
+			metrics.Count(vaultDir, "proactive.funnel.surfaced_decide", float64(len(delivered)))
+		}
+		if rolledUpMetricCount > 0 {
+			metrics.Count(vaultDir, "proactive.funnel.rolled_up_later", float64(rolledUpMetricCount), metrics.Attr("source", "dispatch"))
+		}
+		if droppedGateMetricCount > 0 {
+			metrics.Count(vaultDir, "proactive.funnel.dropped_gate", float64(droppedGateMetricCount))
+		}
+		if droppedLearnedRuleMetricCount > 0 {
+			metrics.Count(vaultDir, "proactive.funnel.dropped_learned_rule", float64(droppedLearnedRuleMetricCount))
+		}
+	}
 	if len(delivered) > 0 {
 		_ = RecordReportedBatch(vaultDir, delivered, now)
 	}

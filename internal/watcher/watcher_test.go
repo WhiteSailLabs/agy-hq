@@ -132,6 +132,10 @@ func TestWatcherPrecheckReadAckAndPoisonLifecycle(t *testing.T) {
 	if evList[0].Metadata["tier"] != "routine" || evList[0].Metadata["requires_ack"] != "1" {
 		t.Fatalf("unexpected event metadata: %+v", evList[0].Metadata)
 	}
+	if evList[0].ScopeKey != "watch:triage" || evList[0].Metadata["authz_profile"] != taint.ProfileBackgroundReadOnly ||
+		evList[0].Metadata["max_runtime"] != "10m" || evList[0].Metadata["lease_ttl"] != "5m" || evList[0].MaxAttempts != watcher.WatcherEventMaxAttempts {
+		t.Fatalf("expected unified watch:triage background_read_only event, got scope=%q maxAttempts=%d meta=%+v", evList[0].ScopeKey, evList[0].MaxAttempts, evList[0].Metadata)
+	}
 
 	// Lease the batch and bind via spawn token inside ReadItem
 	batches, _, err := events.LeaseNextBatches(vaultDir, now, events.DefaultLeaseTTL)

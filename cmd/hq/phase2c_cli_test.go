@@ -193,7 +193,7 @@ func TestPhase2COutboxPrepRulesAndDoctorCLI(t *testing.T) {
 		t.Fatalf("expected Promote rule rejected in set-learned, got: %s", out)
 	}
 
-	// 8. `hq doctor --json` includes Stage C Internal Gate Isolation == PASS.
+	// 8. `hq doctor --json` includes Internal Zero-Tool Prompt Isolation (RSI Outcome Grader) == PASS.
 	docOut, _ := runCLI(nil, "doctor", "--json")
 	startIdx := strings.Index(docOut, "[")
 	endIdx := strings.LastIndex(docOut, "]")
@@ -208,16 +208,17 @@ func TestPhase2COutboxPrepRulesAndDoctorCLI(t *testing.T) {
 	if err := json.Unmarshal([]byte(docOut[startIdx:endIdx+1]), &checks); err != nil {
 		t.Fatalf("unmarshal doctor --json: %v (%s)", err, docOut)
 	}
+	const wantCheck = "Internal Zero-Tool Prompt Isolation (RSI Outcome Grader)"
 	matched := false
 	for _, c := range checks {
-		if c.Name == "Stage C Internal Gate Isolation" {
+		if c.Name == wantCheck {
 			matched = true
 			if c.Status != "PASS" {
-				t.Fatalf("expected Stage C Internal Gate Isolation PASS, got %s (%s)", c.Status, c.Detail)
+				t.Fatalf("expected %s PASS, got %s (%s)", wantCheck, c.Status, c.Detail)
 			}
 		}
 	}
 	if !matched {
-		t.Fatalf("Stage C Internal Gate Isolation check not found in doctor output: %s", docOut)
+		t.Fatalf("%s check not found in doctor output: %s", wantCheck, docOut)
 	}
 }

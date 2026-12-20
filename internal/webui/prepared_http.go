@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/outbox"
@@ -39,6 +40,14 @@ var preparedThreadSpawner = func(vaultDir, title, prompt, modelID string, requir
 		OnCascadeCreated: onCreated,
 	})
 }
+
+// lsReachableCheck allows unit tests to control synchronous LS reachability checks without touching live LS.
+var lsReachableCheck = watcher.IsDesktopLSReachable
+
+var (
+	researchReqMu       sync.Mutex
+	researchReqInFlight = make(map[string]bool)
+)
 
 func decodePreparedJSONPost(w http.ResponseWriter, r *http.Request, csrfToken string, dst interface{}) bool {
 	if r.Method != http.MethodPost {
@@ -637,4 +646,188 @@ func handleOutboxActWithConflict(w http.ResponseWriter, r *http.Request, vaultDi
 		"previousStatus": res.PreviousStatus,
 		"result":         res,
 	})
+}
+
+// handlePreparedResearch enqueues a single-card Deep Research event with trust-partition bifurcation
+// (RFC-0041 §3.5 / B6.1–B6.5). Tainted sessions are bound strictly via authz.BindSessionFromEvents on dispatch.
+func handlePreparedResearch(vaultDir, csrfToken string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID           string `json:"id"`
+			ItemRevision int    `json:"itemRevision"`
+		}
+		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		id := strings.TrimSpace(req.ID)
+		if id == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "id is required"})
+			return
+		}
+		it, err := outbox.GetByID(vaultDir, id)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		now := time.Now().UTC()
+		if hasLive, pErr := outbox.HasLivePendingProposal(vaultDir, it, now); pErr == nil && hasLive {
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"code":     "has_pending_proposals",
+				"error":    "This item has a live pending approval — approve or reject it first.",
+			})
+			return
+		}
+		if outbox.IsClosedStatus(it.Status) || strings.EqualFold(strings.TrimSpace(it.Status), "stale") {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"ok":    false,
+				"error": "card is closed",
+			})
+			return
+		}
+		if it.Tainted && (strings.TrimSpace(it.Connector) == "" || strings.TrimSpace(it.ThreadKey) == "") {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"ok":    false,
+				"error": "tainted card missing connector or thread key",
+			})
+			return
+		}
+		curRev := it.Revision
+		if curRev < 1 {
+			curRev = 1
+		}
+		if req.ItemRevision > 0 && req.ItemRevision != curRev {
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"error":    fmt.Sprintf("item revision mismatch (got %d, current %d)", req.ItemRevision, curRev),
+				"item":     it,
+			})
+			return
+		}
+		if !lsReachableCheck(vaultDir) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{
+				"ok":    false,
+				"code":  "ls_unavailable",
+				"error": "Live language server is unavailable; deep research cannot be dispatched right now.",
+			})
+			return
+		}
+
+		sfKey := filepath.Clean(vaultDir) + "\x00" + it.ID
+		researchReqMu.Lock()
+		if researchReqInFlight[sfKey] {
+			researchReqMu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"code":     "research_in_flight",
+				"error":    "Deep research is already in flight for " + it.ID,
+			})
+			return
+		}
+		researchReqInFlight[sfKey] = true
+		researchReqMu.Unlock()
+		defer func() {
+			researchReqMu.Lock()
+			delete(researchReqInFlight, sfKey)
+			researchReqMu.Unlock()
+		}()
+
+		scopeKey := "research:" + it.ID
+		if activeEvs, lErr := events.List(vaultDir, "", false, 0); lErr == nil {
+			for _, ev := range activeEvs {
+				if ev.ScopeKey == scopeKey && (ev.Status == events.StatusPending || ev.Status == events.StatusLeased) {
+					writeJSON(w, http.StatusConflict, map[string]interface{}{
+						"ok":       false,
+						"conflict": true,
+						"code":     "research_in_flight",
+						"error":    "Deep research is already in flight for " + it.ID,
+						"eventId":  ev.ID,
+					})
+					return
+				}
+			}
+		}
+
+		q := kernel.LoadQuota(vaultDir)
+		cfg := proactive.LoadConfig(vaultDir)
+		if cfg.MaxDailyPrepSpawns > 0 && q.PrepSpawnsToday >= cfg.MaxDailyPrepSpawns {
+			writeJSON(w, http.StatusTooManyRequests, map[string]interface{}{
+				"ok":    false,
+				"code":  "prep_quota_exhausted",
+				"error": fmt.Sprintf("daily prep spawn cap reached (%d/%d)", q.PrepSpawnsToday, cfg.MaxDailyPrepSpawns),
+			})
+			return
+		}
+
+		dedupKey := fmt.Sprintf("research:%s:r%d:%d", it.ID, curRev, now.Unix())
+		var ev events.Event
+		if it.Tainted {
+			conn := strings.TrimSpace(it.Connector)
+			acct := watcher.ResolveDefaultAccount(vaultDir, conn, it.Account)
+			ev = events.Event{
+				Source:       "connector:" + conn,
+				ScopeKey:     scopeKey,
+				DedupKey:     dedupKey,
+				Skill:        "inbox-triage",
+				Title:        fmt.Sprintf("Deep research %s", it.ID),
+				Prompt:       fmt.Sprintf("Deep research prepared item `%s`. Run `hq watch manifest` and `hq watch read --outbox-id=%s`, perform bounded read-only research, and update card `%s` in place.", it.ID, it.ID, it.ID),
+				TaintOnSpawn: true,
+				Metadata: map[string]string{
+					"authz_profile": "background_read_only",
+					"connector":     conn,
+					"account":       acct,
+					"thread_key":    strings.TrimSpace(it.ThreadKey),
+					"max_runtime":   "10m",
+					"lease_ttl":     "5m",
+					"open_card_ids": it.ID,
+					"require_ls":    "1",
+				},
+			}
+		} else {
+			rawTitle := strings.TrimSpace(it.Title)
+			if rawTitle == "" {
+				rawTitle = it.ID
+			}
+			shortTitle := store.TruncateRunesWithSuffix(rawTitle, 80, "...")
+			ev = events.Event{
+				Source:       "console_research",
+				ScopeKey:     scopeKey,
+				DedupKey:     dedupKey,
+				Skill:        "work-ahead-prep",
+				Title:        "Deep research: " + shortTitle,
+				Prompt:       fmt.Sprintf("Deep research local item `%s` (%s). Gather bounded read-only background findings and update card `%s` in place with PrepCompleted, PrepSummary, BodyMarkdown, and Evidence.", it.ID, shortTitle, it.ID),
+				TaintOnSpawn: false,
+				Metadata: map[string]string{
+					"research_target_card_id": it.ID,
+					"work_ahead_prep":         "1",
+					"require_ls":              "1",
+				},
+			}
+		}
+
+		enqEv, deduped, err := events.Enqueue(vaultDir, ev, now)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		if !deduped {
+			_ = kernel.UpdateQuota(vaultDir, func(st *kernel.QuotaState) (bool, error) {
+				st.PrepSpawnsToday++
+				return true, nil
+			})
+		}
+		finishPreparedMutation(vaultDir, now)
+		writeJSON(w, http.StatusAccepted, map[string]interface{}{
+			"ok":       true,
+			"id":       it.ID,
+			"eventId":  enqEv.ID,
+			"scopeKey": enqEv.ScopeKey,
+			"tainted":  it.Tainted,
+			"message":  "Queued deep research for " + it.ID,
+		})
+	}
 }

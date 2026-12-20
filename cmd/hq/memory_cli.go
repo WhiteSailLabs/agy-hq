@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/authz"
 	"github.com/zjshen14/agy-hq/internal/delegates"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
@@ -16,6 +17,28 @@ import (
 	"github.com/zjshen14/agy-hq/internal/webui"
 )
 
+func clampBackgroundReadOnlySearchLayers(requested []string) (layers []string, emptyAfterFilter bool) {
+	allowed := make(map[string]bool, len(vault.BackgroundReadOnlySearchLayers))
+	for _, l := range vault.BackgroundReadOnlySearchLayers {
+		allowed[l] = true
+	}
+	if len(requested) == 0 {
+		return append([]string(nil), vault.BackgroundReadOnlySearchLayers...), false
+	}
+	seen := make(map[string]bool, len(requested))
+	for _, raw := range requested {
+		l := strings.ToLower(strings.TrimSpace(raw))
+		if allowed[l] && !seen[l] {
+			seen[l] = true
+			layers = append(layers, l)
+		}
+	}
+	if len(layers) == 0 {
+		return nil, true
+	}
+	return layers, false
+}
+
 func runMemoryCLI(rootDir, vaultDir string, args []string) {
 	sub := "status"
 	rest := args
@@ -23,9 +46,23 @@ func runMemoryCLI(rootDir, vaultDir string, args []string) {
 		sub = args[0]
 		rest = args[1:]
 	}
-	// Tainted quarantine boundary: only `memory lookup` (which strips private fields) is allowed in tainted sessions.
-	if sub != "lookup" {
-		denyIfCallerTainted(vaultDir, "memory "+sub)
+	callerConv := hostpaths.ResolveConversationID()
+	authzPol := authz.Resolve(vaultDir, callerConv, authz.ResolveHints{})
+	// Tainted quarantine boundary:
+	// - ProfileBackgroundReadOnly: allow lookup, search (non-journal layers only), topics.
+	// - Legacy ProfileQuarantinedReader (and other non-fail-closed tainted profiles): lookup-only.
+	if authzPol.Tainted {
+		allowed := false
+		if authzPol.Profile == authz.ProfileBackgroundReadOnly {
+			allowed = sub == "lookup" || sub == "search" || sub == "topics"
+		} else if authzPol.Profile != authz.ProfileFailClosed {
+			allowed = sub == "lookup"
+		}
+		if !allowed {
+			denyIfCallerTainted(vaultDir, "memory "+sub)
+			fmt.Fprintf(os.Stderr, "hq memory %s blocked: session profile %s does not permit this subcommand\n", sub, authzPol.Profile)
+			os.Exit(1)
+		}
 	}
 	switch sub {
 	case "status", "audit":
@@ -135,13 +172,30 @@ func runMemoryCLI(rootDir, vaultDir string, args []string) {
 		if strings.TrimSpace(*layersFlag) != "" {
 			layers = splitCSV(*layersFlag)
 		}
-		hits, err := vault.SearchMemory(vaultDir, vault.SearchOptions{
-			Query:          posQ,
-			Scope:          *scopeFlag,
-			Layers:         layers,
-			IncludeArchive: *includeArchive,
-			Limit:          *limit,
-		})
+		var hits []vault.SearchResult
+		var err error
+		if authzPol.Profile == authz.ProfileBackgroundReadOnly {
+			clamped, emptyAfterFilter := clampBackgroundReadOnlySearchLayers(layers)
+			if emptyAfterFilter {
+				hits = []vault.SearchResult{}
+			} else {
+				hits, err = vault.SearchMemory(vaultDir, vault.SearchOptions{
+					Query:          posQ,
+					Scope:          *scopeFlag,
+					Layers:         clamped,
+					IncludeArchive: *includeArchive,
+					Limit:          *limit,
+				})
+			}
+		} else {
+			hits, err = vault.SearchMemory(vaultDir, vault.SearchOptions{
+				Query:          posQ,
+				Scope:          *scopeFlag,
+				Layers:         layers,
+				IncludeArchive: *includeArchive,
+				Limit:          *limit,
+			})
+		}
 		dieIfErr("hq memory search failed", err)
 		if *asJSON {
 			printJSONUnescaped(hits)

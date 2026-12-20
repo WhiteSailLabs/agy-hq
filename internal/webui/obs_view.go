@@ -2,8 +2,10 @@ package webui
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"html/template"
 	"os"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/living"
 	"github.com/zjshen14/agy-hq/internal/obs"
+	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
@@ -107,13 +110,42 @@ func syncUserLivingSpaceArtifacts(vaultDir, artDir string, spaces []living.Space
 	}
 }
 
+func hashStringInt64(s string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(s))
+	return int64(h.Sum64())
+}
+
 func computeObsStateStamp(vaultDir string) int64 {
-	_, _, fdSize, fdMod := obs.FrontDeskTranscriptStamp(vaultDir)
-	stamp := fdMod ^ (fdSize << 13)
-	if st, err := os.Stat(filepath.Join(vaultDir, "memory", "obs", "index.json")); err == nil {
-		stamp ^= st.ModTime().UnixNano() ^ (st.Size() << 7)
+	h := fnv.New64a()
+	writeI64 := func(v int64) {
+		var buf [8]byte
+		binary.LittleEndian.PutUint64(buf[:], uint64(v))
+		_, _ = h.Write(buf[:])
 	}
-	return stamp
+	statMix := func(p string) {
+		st, err := os.Stat(p)
+		if err != nil {
+			writeI64(-1)
+			return
+		}
+		writeI64(st.ModTime().UnixNano())
+		writeI64(st.Size())
+	}
+	_, _, fdSize, fdMod := obs.FrontDeskTranscriptStamp(vaultDir)
+	writeI64(fdMod)
+	writeI64(fdSize)
+
+	mem := filepath.Join(vaultDir, "memory")
+	statMix(filepath.Join(mem, "obs", "index.json"))
+	statMix(filepath.Join(mem, "watcher", "state.json"))
+	statMix(filepath.Join(mem, "dream", "run.json"))
+	statMix(filepath.Join(mem, "dream_cursor.json"))
+	statMix(filepath.Join(mem, "daemon.json"))
+	statMix(filepath.Join(mem, "events.json"))
+	statMix(filepath.Join(vaultDir, "triggers.yaml"))
+	_, _ = h.Write([]byte(metrics.DailyFilesStamp(vaultDir, time.Now())))
+	return int64(h.Sum64())
 }
 
 func consoleTemplateFuncs() template.FuncMap {
@@ -171,5 +203,8 @@ func consoleTemplateFuncs() template.FuncMap {
 			}
 			return ""
 		},
+		"pipelineHealthView": buildPipelineHealthView,
+		"urlHost":            extractURLHost,
+		"urlHasQuery":        urlHasQuery,
 	}
 }

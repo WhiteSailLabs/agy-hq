@@ -356,3 +356,90 @@ func TestPhase0cWorkAheadPrepAllowlist(t *testing.T) {
 		}
 	}
 }
+
+func TestPhase0cProfileScopedAncestorScanAndResearchRPCGuard(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("ANTIGRAVITY_SOURCE_METADATA", "")
+
+	repoDir := t.TempDir()
+	vaultDir := filepath.Join(repoDir, "local")
+	if err := os.MkdirAll(filepath.Join(vaultDir, "private", "ledger"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(vaultDir, "private", "research_rpc", "req"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(vaultDir, "notes"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vaultDir, "private", "ledger", "2026.beancount"), []byte("; ledger\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vaultDir, "private", "research_rpc", "req", "r1.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runWithWS := func(convID, tool string, args map[string]interface{}, ws []string) map[string]interface{} {
+		t.Helper()
+		payload := ToolCallPayload{
+			CommonPayload: CommonPayload{
+				ConversationID: convID,
+				WorkspacePaths: ws,
+			},
+		}
+		payload.ToolCall.Name = tool
+		payload.ToolCall.Args = args
+		return runPreToolJSON(t, vaultDir, payload)
+	}
+
+	// 1. Untainted interactive session:
+	//    - <repo>-root grep_search/find_by_name MUST stay allowed (WS-1).
+	//    - read_file on private/ledger/ MUST stay allowed (H2-B).
+	//    - read_file on private/research_rpc/ MUST be denied.
+	//    - downward grep_search/find_by_name on <vault> or <vault>/private (absolute, relative, or case-insensitive Directory) MUST be denied!
+	for _, tool := range []string{"grep_search", "find_by_name"} {
+		if resp := runWithWS("conv-int-scan", tool, map[string]interface{}{"SearchPath": repoDir}, []string{repoDir}); resp["decision"] != "allow" {
+			t.Errorf("untainted interactive %s on <repo> root must stay allowed, got %+v", tool, resp)
+		}
+		if resp := runWithWS("conv-int-scan", tool, map[string]interface{}{"SearchPath": vaultDir}, []string{repoDir}); resp["decision"] != "deny" {
+			t.Errorf("untainted interactive %s on <vault> must be denied (ancestor-scan fix), got %+v", tool, resp)
+		}
+		if resp := runWithWS("conv-int-scan", tool, map[string]interface{}{"Directory": "local"}, []string{repoDir}); resp["decision"] != "deny" {
+			t.Errorf("untainted interactive %s with relative Directory='local' must be denied, got %+v", tool, resp)
+		}
+		if resp := runWithWS("conv-int-scan", tool, map[string]interface{}{"search_directory": filepath.Join(vaultDir, "private")}, []string{repoDir}); resp["decision"] != "deny" {
+			t.Errorf("untainted interactive %s on <vault>/private must be denied, got %+v", tool, resp)
+		}
+		if resp := runWithWS("conv-int-scan", tool, map[string]interface{}{"SearchPath": filepath.Join(vaultDir, "notes")}, []string{repoDir}); resp["decision"] != "allow" {
+			t.Errorf("untainted interactive %s on <vault>/notes must be allowed, got %+v", tool, resp)
+		}
+	}
+	if resp := runWithWS("conv-int-scan", "read_file", map[string]interface{}{"Path": filepath.Join(vaultDir, "private", "ledger", "2026.beancount")}, []string{repoDir}); resp["decision"] != "allow" {
+		t.Errorf("untainted interactive read_file on private/ledger/ must remain allowed (H2-B), got %+v", resp)
+	}
+	if resp := runWithWS("conv-int-scan", "read_file", map[string]interface{}{"Path": filepath.Join(vaultDir, "private", "research_rpc", "req", "r1.json")}, []string{repoDir}); resp["decision"] != "deny" {
+		t.Errorf("read_file on private/research_rpc/ must be denied across all sessions, got %+v", resp)
+	}
+	if resp := runWithWS("conv-int-scan", "run_command", map[string]interface{}{"CommandLine": "cat local/private/research_rpc/req/r1.json"}, []string{repoDir}); resp["decision"] != "deny" {
+		t.Errorf("shell read of local/private/research_rpc/ must be denied across all sessions, got %+v", resp)
+	}
+
+	// 2. Unattended [Auto] session: <repo>-root dir scan covers <vault>/private/** and MUST be denied!
+	now := time.Now().UTC()
+	if err := kernel.RegisterTask(vaultDir, kernel.ActiveTask{
+		TaskSlug:       "auto-scan-p0c",
+		Title:          "[Auto] Scanner",
+		Kind:           "auto",
+		ConversationID: "conv-auto-scan-p0c",
+		Status:         "active",
+		CreatedAt:      now.Format(time.RFC3339),
+		LastUpdatedAt:  now.Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"grep_search", "find_by_name"} {
+		if resp := runWithWS("conv-auto-scan-p0c", tool, map[string]interface{}{"SearchPath": repoDir}, []string{repoDir}); resp["decision"] != "deny" {
+			t.Errorf("unattended [Auto] %s on <repo> ancestor containing <vault> must be denied, got %+v", tool, resp)
+		}
+	}
+}

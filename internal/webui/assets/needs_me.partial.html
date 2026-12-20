@@ -9,6 +9,31 @@
     {{- if gt $c.M 0}}<span class="nm-dot">·</span><button type="button" class="nm-link-nav" data-hq-action="open-tab" data-tab-target="ops">{{$c.M}} muted</button>{{end -}}
   </div>
 
+  {{- if .PipelineHealth.HasBreaches}}
+  <div class="ph-banner" id="nm-pipeline-health-banner" role="alert" data-breach-count="{{.PipelineHealth.BreachCount}}">
+    <div class="ph-banner-head">
+      <div class="ph-banner-title">
+        <span class="badge badge-warn">⚠ Pipeline Health ({{.PipelineHealth.BreachCount}})</span>
+        <span>{{.PipelineHealth.SummaryLine}}</span>
+      </div>
+      <div class="ph-banner-actions">
+        <button type="button" class="btn btn-secondary btn-sm" data-hq-action="watch-poll" data-connector="">Poll now</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-hq-action="open-tab" data-tab-target="ops">View Ops</button>
+      </div>
+    </div>
+    <ul class="ph-breach-list">
+      {{- range .PipelineHealth.Breaches}}
+      <li class="ph-breach-row">
+        <span class="badge {{if eq .Severity "error"}}badge-danger{{else}}badge-warn{{end}}">{{.ID}} · {{.Code}}</span>
+        <strong>{{.Title}}</strong>
+        {{- if .Target}} <code>{{.Target}}</code>{{end}}
+        {{- if .Detail}} — <span class="muted">{{.Detail}}</span>{{end}}
+      </li>
+      {{- end}}
+    </ul>
+  </div>
+  {{- end}}
+
   {{- if or (gt $c.S 0) (gt $c.K 0)}}
   <section class="nm-lane" id="nm-lane-sign" data-lane="sign">
     <h2>
@@ -166,7 +191,8 @@
           {{- if .InlineEvidence}}
           <div class="nm-ev-upd-row">
             {{- range .InlineEvidence}}
-            <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}">↗ {{.Label}}</button>
+            {{- $host := urlHost .URL}}
+            <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}" title="External link: {{.URL}}"{{if $host}} data-hq-host="{{$host}}"{{end}}{{if urlHasQuery .URL}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if $host}} <span class="muted">({{$host}})</span>{{end}}</button>
             {{- end}}
           </div>
           {{- end}}
@@ -176,6 +202,7 @@
               <button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-open-thread" data-id="{{.Item.ID}}">Open thread</button>
             </div>
             <div class="nm-actions-right">
+              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-research" data-id="{{.Item.ID}}" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">Deep Research</button>
               {{- if .RouteAction}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="route-to-task" data-id="{{.RouteAction.TargetKey}}" data-slug="{{.RouteAction.TargetSlug}}" data-mode="{{.RouteAction.Mode}}" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">{{.RouteAction.Label}}</button>{{end}}
               {{- if and .FileAnchor .MatchedSlug (not .Item.Critical)}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="file-rule" data-id="{{.Item.ID}}" data-anchor="{{.FileAnchor}}" data-slug="{{.MatchedSlug}}">File ▾</button>{{end}}
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{.Item.ID}}">Done</button>
@@ -202,13 +229,15 @@
           {{- if .InlineEvidence}}
           <div class="nm-ev-upd-row">
             {{- range .InlineEvidence}}
-            <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}">↗ {{.Label}}</button>
+            {{- $host := urlHost .URL}}
+            <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}" title="External link: {{.URL}}"{{if $host}} data-hq-host="{{$host}}"{{end}}{{if urlHasQuery .URL}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if $host}} <span class="muted">({{$host}})</span>{{end}}</button>
             {{- end}}
           </div>
           {{- end}}
           <div class="nm-actions nm-actions-compact">
             <div class="nm-actions-left"></div>
             <div class="nm-actions-right">
+              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-research" data-id="{{.Item.ID}}" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">Deep Research</button>
               {{- if .RouteAction}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="route-to-task" data-id="{{.RouteAction.TargetKey}}" data-slug="{{.RouteAction.TargetSlug}}" data-mode="{{.RouteAction.Mode}}" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">{{.RouteAction.Label}}</button>{{end}}
               {{- if and .FileAnchor .MatchedSlug (not .Item.Critical)}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="file-rule" data-id="{{.Item.ID}}" data-anchor="{{.FileAnchor}}" data-slug="{{.MatchedSlug}}">File ▾</button>{{end}}
               <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{.Item.ID}}">Done</button>
@@ -428,7 +457,7 @@
           <span class="nm-chip nm-chip-dashed">claimed due <time class="nm-time" datetime="{{$card.DeadlineAt}}" data-time-mode="due">{{$card.DeadlineText}}</time></span>
         {{- end}}
       {{- end}}
-      {{- if $card.MootHint}}<span class="nm-chip nm-chip-dashed">possibly outdated</span>{{end}}
+      {{- if $card.LikelyHandledHint}}<span class="nm-chip nm-chip-warn" data-likely-handled="1">Likely handled</span>{{- else if $card.MootHint}}<span class="nm-chip nm-chip-dashed">possibly outdated</span>{{end}}
       {{- if $card.DraftDiscarded}}<span class="nm-chip nm-chip-muted">draft discarded</span>{{end}}
     </div>
   </div>
@@ -442,6 +471,13 @@
   <div class="nm-title-row"><strong class="hq-md" data-hq-md="inline"{{if $card.Tainted}} data-hq-tainted="1"{{end}}>{{$card.Title}}</strong></div>
   {{- end}}
 
+  {{- if $card.Recommendation}}
+  <div class="nm-recommendation" data-recommendation="1">
+    <span class="nm-rec-label">Recommended:</span>
+    <span class="hq-md" data-hq-md="inline"{{if $card.Tainted}} data-hq-tainted="1"{{end}}>{{$card.Recommendation}}</span>
+  </div>
+  {{- end}}
+
   {{- if eq $card.Kind "workspace"}}
     {{- if $card.Workspace}}
     <ul class="nm-ws-changes">
@@ -453,7 +489,7 @@
     </ul>
     {{- end}}
   {{- else}}
-    {{- if $card.Body}}<div class="nm-body hq-md" data-hq-md="block"{{if $card.Tainted}} data-hq-tainted="1"{{end}}>{{$card.Body}}</div>{{end}}
+    {{- if and $card.Body (ne $card.Body $card.Recommendation)}}<div class="nm-body hq-md" data-hq-md="block"{{if $card.Tainted}} data-hq-tainted="1"{{end}}>{{$card.Body}}</div>{{end}}
     {{- if $card.WhyNow}}<div class="muted nm-why">Why now: <span class="hq-md" data-hq-md="inline"{{if $card.Tainted}} data-hq-tainted="1"{{end}}>{{$card.WhyNow}}</span></div>{{end}}
     {{- if $card.SignalLabels}}
     <div class="nm-chips nm-sig-row">{{range $card.SignalLabels}}<span class="nm-pill-muted">{{.}}</span>{{end}}</div>
@@ -461,7 +497,8 @@
     {{- if or $card.InlineEvidence $card.Updates}}
     <div class="nm-ev-upd-row">
       {{- range $card.InlineEvidence}}
-      <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}">↗ {{.Label}}</button>
+      {{- $host := urlHost .URL}}
+      <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}" title="External link: {{.URL}}"{{if $host}} data-hq-host="{{$host}}"{{end}}{{if urlHasQuery .URL}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if $host}} <span class="muted">({{$host}})</span>{{end}}</button>
       {{- end}}
       {{- if $card.Updates}}
       <details class="nm-inline-details"><summary>Updates ({{len $card.Updates}})</summary>
@@ -516,6 +553,8 @@
             <button type="button" class="btn btn-ghost btn-sm" data-hq-action="mark-replied" data-id="{{$card.ID}}">Done</button>
           {{- else if eq .Verb "mute_pulse"}}
             <button type="button" class="btn btn-ghost btn-sm" data-hq-action="mute-menu" data-id="{{$card.ID}}">Mute ▾</button>
+          {{- else if eq .Verb "deep_research"}}
+            <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-research" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
           {{- end}}
         {{- end}}
       {{- end}}
@@ -530,11 +569,12 @@
         {{- else if eq .Verb "route_to_task"}}<button type="button" class="nm-menu-item" data-hq-action="route-to-task" data-id="{{.TargetKey}}" data-slug="{{.TargetSlug}}" data-mode="{{.Mode}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
         {{- else if eq .Verb "route_pick"}}<button type="button" class="nm-menu-item" data-hq-action="route-pick" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
         {{- else if or (eq .Verb "open_thread") (eq .Verb "resume_review")}}<button type="button" class="nm-menu-item" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>
-        {{- else if eq .Verb "open_source"}}<button type="button" class="nm-menu-item" data-hq-action="open-external" data-url="{{.TargetKey}}">↗ {{.Label}}</button>
+        {{- else if eq .Verb "open_source"}}{{- $host := urlHost .TargetKey}}<button type="button" class="nm-menu-item" data-hq-action="open-external" data-url="{{.TargetKey}}" title="External link: {{.TargetKey}}"{{if $host}} data-hq-host="{{$host}}"{{end}}{{if urlHasQuery .TargetKey}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if $host}} <span class="muted">({{$host}})</span>{{end}}</button>
         {{- else if eq .Verb "open_space"}}<button type="button" class="nm-menu-item" data-hq-action="open-space" data-url="{{.TargetKey}}">↗ {{.Label}}</button>
         {{- else if eq .Verb "open_in_work"}}<button type="button" class="nm-menu-item" data-hq-action="open-in-work" data-target="{{.TargetKey}}">{{.Label}}</button>
         {{- else if eq .Verb "unlink_task"}}<button type="button" class="nm-menu-item" data-hq-action="unlink-task" data-anchor="{{.TargetKey}}" data-slug="{{.TargetSlug}}">{{.Label}}</button>
         {{- else if eq .Verb "mute_pulse"}}<button type="button" class="nm-menu-item" data-hq-action="mute-menu" data-id="{{$card.ID}}">{{.Label}}</button>
+        {{- else if eq .Verb "deep_research"}}<button type="button" class="nm-menu-item" data-hq-action="prepared-research" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
         {{- else if eq .Verb "copy_id"}}<button type="button" class="nm-menu-item" data-hq-action="copy-id" data-copy="{{.TargetKey}}">{{.Label}}</button>
         {{- end}}
       {{- end}}

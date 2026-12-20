@@ -218,6 +218,7 @@ type Packet struct {
 	ActiveWorkspaces           []BriefWorkspaceSummary        `json:"active_workspaces"`
 	ActivePriorities           string                         `json:"active_priorities,omitempty"`
 	NightlyConsolidation       string                         `json:"nightly_consolidation,omitempty"`
+	PipelineHealth             *kernel.PipelineHealthReport   `json:"pipelineHealth,omitempty"`
 	TokenTelemetry             *TokenDigest                   `json:"token_telemetry,omitempty"`
 	Connectors                 []ConnectorBriefSection        `json:"connectors"`
 	Extensions                 []ExtensionBriefSection        `json:"extensions"`
@@ -611,6 +612,8 @@ func Collect(parentCtx context.Context, vaultDir string, opts CollectOptions) (P
 	}
 	pkt.ActivePriorities = loadBoundedActivePriorities(vaultDir)
 	pkt.NightlyConsolidation = vault.FormatDreamRunHealth(vaultDir, now)
+	ph := kernel.EvaluatePipelineHealth(vaultDir, now)
+	pkt.PipelineHealth = &ph
 	if rep, oErr := obs.BuildSummaryReport(vaultDir, "today", "tier", now); oErr == nil && rep != nil {
 		pkt.TokenTelemetry = &TokenDigest{
 			UpdatedAt:   rep.GeneratedAt,
@@ -1067,4 +1070,107 @@ func FormatQuarantinedSummaries(rawJSON []byte) (string, error) {
 	sb.Write(marshaled)
 	sb.WriteString("\n<<<END_HQ_BRIEF_NONCE_" + nonce + ">>>")
 	return sb.String(), nil
+}
+
+// FormatBriefMarkdown renders a concise Markdown summary of a Morning Brief Packet,
+// surfacing a top-level `## Pipeline Health` warning section whenever OBS-0..OBS-4
+// breaches are present and omitting it cleanly when the pipeline is healthy.
+func FormatBriefMarkdown(pkt Packet) string {
+	var b strings.Builder
+	b.WriteString("# Morning Brief")
+	if ts := strings.TrimSpace(pkt.GeneratedAt); ts != "" {
+		b.WriteString(" (" + ts + ")")
+	}
+	b.WriteString("\n")
+
+	if pkt.PipelineHealth != nil && pkt.PipelineHealth.HasBreaches() {
+		b.WriteString("\n## Pipeline Health\n")
+		if summary := strings.TrimSpace(pkt.PipelineHealth.SummaryLine); summary != "" {
+			b.WriteString("> **Warning:** " + summary + "\n")
+		}
+		for _, br := range pkt.PipelineHealth.Breaches {
+			targetPart := ""
+			if tgt := strings.TrimSpace(br.Target); tgt != "" {
+				targetPart = fmt.Sprintf(" (`%s`)", tgt)
+			}
+			detail := strings.Join(strings.Fields(strings.TrimSpace(br.Detail)), " ")
+			if detail == "" {
+				detail = strings.Join(strings.Fields(strings.TrimSpace(br.Title)), " ")
+			}
+			if detail != "" {
+				fmt.Fprintf(&b, "- **%s %s**%s: %s\n", br.ID, br.Code, targetPart, detail)
+			} else {
+				fmt.Fprintf(&b, "- **%s %s**%s\n", br.ID, br.Code, targetPart)
+			}
+		}
+		b.WriteString("_Inspect via `hq watch status` or `hq doctor`, or trigger `[Poll now]` in HQ Console._\n")
+	}
+
+	if len(pkt.OutboxItems) > 0 {
+		b.WriteString("\n## Overnight Rollup\n")
+		for _, item := range pkt.OutboxItems {
+			if item.Tainted && strings.TrimSpace(item.FencedCard) != "" {
+				b.WriteString(item.FencedCard + "\n")
+				continue
+			}
+			title := strings.TrimSpace(item.Title)
+			if title == "" {
+				title = item.ID
+			}
+			summary := strings.TrimSpace(item.Summary)
+			if summary != "" && summary != title {
+				fmt.Fprintf(&b, "- **%s** — %s\n", title, summary)
+			} else {
+				fmt.Fprintf(&b, "- **%s**\n", title)
+			}
+		}
+	}
+
+	if len(pkt.Proposals) > 0 {
+		b.WriteString("\n## Pending Approvals\n")
+		for _, p := range pkt.Proposals {
+			warn := ""
+			if tw := strings.TrimSpace(p.TTLWarning); tw != "" {
+				warn = " [" + tw + "]"
+			}
+			fmt.Fprintf(&b, "- `%s` (%s%s): %s\n", p.ID, p.ActionType, warn, strings.TrimSpace(p.Summary))
+		}
+	}
+
+	if len(pkt.OverdueGoals) > 0 || len(pkt.OverdueWaiting) > 0 {
+		b.WriteString("\n## Goals & SLAs\n")
+		for _, og := range pkt.OverdueGoals {
+			fmt.Fprintf(&b, "- Overdue goal **%s** (`%s`): %d day(s) overdue\n", og.Title, og.Slug, og.DaysOverdue)
+		}
+		for _, ow := range pkt.OverdueWaiting {
+			fmt.Fprintf(&b, "- Waiting on **%s** (`%s`): %s\n", ow.Waiting.Counterparty, ow.GoalSlug, ow.Waiting.Summary)
+		}
+	}
+
+	if len(pkt.ActiveWorkspaces) > 0 {
+		b.WriteString("\n## Active Workspaces\n")
+		for _, ws := range pkt.ActiveWorkspaces {
+			fmt.Fprintf(&b, "- **%s** (%s · %s", ws.Name, ws.Provider, ws.State)
+			if ws.NeedsOwner > 0 {
+				fmt.Fprintf(&b, " · %d needs owner", ws.NeedsOwner)
+			}
+			b.WriteString(")\n")
+		}
+	}
+
+	if nc := strings.TrimSpace(pkt.NightlyConsolidation); nc != "" {
+		b.WriteString("\n## Nightly Consolidation\n")
+		b.WriteString(nc + "\n")
+	}
+
+	if len(pkt.Warnings) > 0 {
+		b.WriteString("\n## Warnings\n")
+		for _, w := range pkt.Warnings {
+			if tw := strings.TrimSpace(w); tw != "" {
+				fmt.Fprintf(&b, "- %s\n", tw)
+			}
+		}
+	}
+
+	return b.String()
 }

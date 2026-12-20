@@ -80,3 +80,102 @@ func TestTaintV2GrantImmutabilityAndLedgerFailoverClamp(t *testing.T) {
 		t.Fatalf("expected legacy v1 ledger failover to preserve quarantined_reader, got %+v", recQR)
 	}
 }
+
+func TestBackgroundReadOnlyGrantIdempotentRebindAndCrossProfileRefusal(t *testing.T) {
+	vaultDir := t.TempDir()
+	ctx := context.Background()
+
+	targets := []ScopedTarget{
+		{Connector: "gmail", Account: "primary", ThreadKey: "thr-1", ItemIDs: []string{"msg-1"}},
+		{Connector: "gchat", Account: "work", ThreadKey: "spaces/AAAA_1/threads/t1", ItemIDs: []string{"m-2"}},
+	}
+	cards := []string{"card-1", "card-2"}
+	g := SessionGrant{
+		GrantID:       "bgro-batch-1",
+		Profile:       ProfileBackgroundReadOnly,
+		ScopedTargets: targets,
+		OpenCardIDs:   cards,
+	}
+
+	persisted, err := Mark(ctx, vaultDir, Record{
+		ConvID:        "conv-bgro-1",
+		Source:        "spawn_batch:connector:gmail",
+		BatchID:       "batch-1",
+		ScopedTargets: targets,
+		OpenCardIDs:   cards,
+		Grant:         &g,
+	})
+	if err != nil {
+		t.Fatalf("Mark background_read_only: %v", err)
+	}
+	if persisted.SchemaVersion != SchemaVersion || persisted.Grant == nil || persisted.Grant.Profile != ProfileBackgroundReadOnly {
+		t.Fatalf("unexpected persisted record: %+v", persisted)
+	}
+	if len(persisted.ScopedTargets) != 2 || len(persisted.OpenCardIDs) != 2 {
+		t.Fatalf("expected ScopedTargets & OpenCardIDs persisted, got %+v", persisted)
+	}
+
+	// Idempotent re-bind with matching GrantID succeeds and does NOT mutate the immutable grant.
+	rebound, err := Mark(ctx, vaultDir, Record{
+		ConvID:    "conv-bgro-1",
+		Source:    "watch_read",
+		Connector: "gmail",
+		ItemKeys:  []string{"thr-extra-ignored"},
+		Grant: &SessionGrant{
+			GrantID:     "bgro-batch-1",
+			Profile:     ProfileBackgroundReadOnly,
+			OpenCardIDs: []string{"card-mutated"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected idempotent background_read_only re-bind to succeed, got %v", err)
+	}
+	if len(rebound.OpenCardIDs) != 2 || rebound.OpenCardIDs[0] != "card-1" || len(rebound.Grant.OpenCardIDs) != 2 {
+		t.Fatalf("expected immutable grant preserved on re-bind, got %+v", rebound)
+	}
+
+	// Mismatched GrantID must be refused.
+	if _, err := Mark(ctx, vaultDir, Record{
+		ConvID: "conv-bgro-1",
+		Source: "spawn_batch",
+		Grant:  &SessionGrant{GrantID: "bgro-batch-2", Profile: ProfileBackgroundReadOnly},
+	}); err == nil {
+		t.Fatalf("expected mismatched GrantID overwrite to fail")
+	}
+
+	// Grantless inbox taint merge onto background_read_only must still be refused.
+	if _, err := Mark(ctx, vaultDir, Record{
+		ConvID:    "conv-bgro-1",
+		Source:    "gmail:thread:thr-2",
+		Connector: "gmail",
+		ItemKeys:  []string{"thr-2"},
+	}); err == nil {
+		t.Fatalf("expected grantless inbox merge onto background_read_only to fail")
+	}
+
+	// Cross-profile merge onto classifier must remain refused.
+	if _, err := Mark(ctx, vaultDir, Record{
+		ConvID: "conv-cls-1",
+		Source: "spawn_batch:delegate",
+		Grant:  &SessionGrant{GrantID: "cls-1", Profile: "classifier"},
+	}); err != nil {
+		t.Fatalf("Mark classifier: %v", err)
+	}
+	if _, err := Mark(ctx, vaultDir, Record{
+		ConvID:    "conv-cls-1",
+		Source:    "gmail:thread:t1",
+		Connector: "gmail",
+		ItemKeys:  []string{"t1"},
+	}); err == nil {
+		t.Fatalf("expected cross-profile inbox merge onto classifier to fail")
+	}
+
+	// Removing marker for background_read_only must clamp to ProfileFailClosed via ledger failover.
+	if err := os.Remove(markerPath(vaultDir, "conv-bgro-1")); err != nil {
+		t.Fatal(err)
+	}
+	recFail, taintedFail := Check(vaultDir, "conv-bgro-1")
+	if !taintedFail || !recFail.IsFailClosed() {
+		t.Fatalf("expected v2 background_read_only ledger failover to clamp to ProfileFailClosed, got %+v", recFail)
+	}
+}

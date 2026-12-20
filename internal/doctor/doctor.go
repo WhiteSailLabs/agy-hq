@@ -32,6 +32,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/routing"
 	"github.com/zjshen14/agy-hq/internal/rsi"
 	"github.com/zjshen14/agy-hq/internal/sandbox"
+	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/watcher"
 )
@@ -677,8 +678,9 @@ func RunWithObs(vaultDir string, precomputedObs *obs.DashboardSummary) []CheckRe
 		p4Advisories = append(p4Advisories, "attention.coalesce_window is 0s (recommend \"3m\" in config.yaml for burst grouping)")
 	}
 	if trigCfg, tErr := kernel.LoadEffectiveTriggers(vaultDir); tErr == nil && trigCfg != nil {
+		pollTargets, _ := watcher.ListConfiguredPollTargets(vaultDir)
 		for _, s := range trigCfg.Schedules {
-			if (s.ID == "gmail-inbox-watch" || s.ID == "morning-brief") && !kernel.ScheduleUsesActiveTZ(s) {
+			if (isWatchPrecheckSchedule(s, pollTargets) || extension.BareCoreScheduleID(s.ID) == "morning-brief") && !kernel.ScheduleUsesActiveTZ(s) {
 				p4Advisories = append(p4Advisories, fmt.Sprintf("schedule %q uses fixed TZ (set tz_mode: active for travel-aware polling)", s.ID))
 			}
 		}
@@ -753,21 +755,106 @@ func RunWithObs(vaultDir string, precomputedObs *obs.DashboardSummary) []CheckRe
 	// 24. Console Sidecar Sandbox & Global Install (RFC-0038 §4.6 / §4.7)
 	results = append(results, runSidecarSandboxCheck(vaultDir))
 
+	// 25. End-to-End Pipeline Liveness & Stall Observability (RFC-0041 OBS-0..OBS-4)
+	results = append(results, runPipelineLivenessCheck(vaultDir, now))
+
 	return results
 }
 
-func runStageCGateSelfTest(vaultDir string, now time.Time) CheckResult {
-	pCfg := proactive.LoadConfig(vaultDir)
-	modeLabel := "editorial_gate_enabled=false (deterministic fallback)"
-	if pCfg.EditorialGateEnabled {
-		modeLabel = fmt.Sprintf("editorial_gate_enabled=true (cap=%d/day)", pCfg.MaxDailyGateCalls)
+func isWatchPrecheckSchedule(s kernel.ScheduleTrigger, pollTargets []watcher.ConfiguredPollTarget) bool {
+	if kernel.ScheduleCoversConnector(s, "gmail") {
+		return true
 	}
+	for _, tgt := range pollTargets {
+		if kernel.ScheduleCoversConnector(s, tgt.Connector) {
+			return true
+		}
+	}
+	for i := 0; i < len(s.PrecheckCmd); i++ {
+		arg := strings.TrimSpace(s.PrecheckCmd[i])
+		if strings.HasPrefix(arg, "--connector=") {
+			if conn := strings.TrimSpace(strings.TrimPrefix(arg, "--connector=")); conn != "" && kernel.ScheduleCoversConnector(s, conn) {
+				return true
+			}
+		} else if arg == "--connector" && i+1 < len(s.PrecheckCmd) {
+			if conn := strings.TrimSpace(s.PrecheckCmd[i+1]); conn != "" && kernel.ScheduleCoversConnector(s, conn) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func runPipelineLivenessCheck(vaultDir string, now time.Time) CheckResult {
+	const checkName = "Pipeline Liveness"
+	ph := kernel.EvaluatePipelineHealth(vaultDir, now)
+	if ph.HasBreaches() {
+		const maxShown = 4
+		limit := len(ph.Breaches)
+		if limit > maxShown {
+			limit = maxShown
+		}
+		parts := make([]string, 0, limit)
+		for i := 0; i < limit; i++ {
+			b := ph.Breaches[i]
+			tag := b.Code
+			if b.Target != "" {
+				tag = fmt.Sprintf("%s(%s)", b.Code, b.Target)
+			}
+			snippet := strings.Join(strings.Fields(strings.TrimSpace(b.Detail)), " ")
+			if snippet == "" {
+				snippet = strings.Join(strings.Fields(strings.TrimSpace(b.Title)), " ")
+			}
+			if snippet != "" {
+				snippet = store.TruncateRunesWithSuffix(snippet, 120, "...")
+				parts = append(parts, fmt.Sprintf("%s: %s", tag, snippet))
+			} else {
+				parts = append(parts, tag)
+			}
+		}
+		suffix := ""
+		if len(ph.Breaches) > limit {
+			suffix = fmt.Sprintf(" (+%d more)", len(ph.Breaches)-limit)
+		}
+		return CheckResult{
+			Name:   checkName,
+			Status: "WARN",
+			Detail: fmt.Sprintf("%d breach(es): %s%s", ph.BreachCount, strings.Join(parts, " · "), suffix),
+		}
+	}
+
+	healthyConns := 0
+	for _, c := range ph.Connectors {
+		if c.Healthy {
+			healthyConns++
+		}
+	}
+	funnelStr := "funnel=NO_DATA"
+	if !ph.Funnel.TelemetryDisabled {
+		polled := ph.Funnel.Counts["proactive.funnel.polled"]
+		triaged := ph.Funnel.Counts["proactive.funnel.triaged"]
+		decide := ph.Funnel.Counts["proactive.funnel.surfaced_decide"]
+		later := ph.Funnel.Counts["proactive.funnel.rolled_up_later"]
+		funnelStr = fmt.Sprintf("funnel24h(polled=%d,triaged=%d,decide=%d,later=%d)", polled, triaged, decide, later)
+	}
+	return CheckResult{
+		Name:   checkName,
+		Status: "PASS",
+		Detail: fmt.Sprintf("daemon=%s · connectors=%d/%d healthy · %s · dream=%s",
+			ph.DaemonState, healthyConns, len(ph.Connectors), funnelStr, ph.DreamState),
+	}
+}
+
+func runStageCGateSelfTest(vaultDir string, now time.Time) CheckResult {
+	const checkName = "Internal Zero-Tool Prompt Isolation (RSI Outcome Grader)"
+	pCfg := proactive.LoadConfig(vaultDir)
+	modeLabel := fmt.Sprintf("RSI Outcome Grader zero-tool gate (cap=%d/day)", pCfg.MaxDailyGateCalls)
 	if strings.TrimSpace(vaultDir) == "" {
-		return CheckResult{Name: "Stage C Internal Gate Isolation", Status: "PASS", Detail: modeLabel}
+		return CheckResult{Name: checkName, Status: "PASS", Detail: modeLabel}
 	}
 	testConv := fmt.Sprintf("doctor-gate-selftest-%d", now.UnixNano())
 	if err := kernel.RegisterInternalGateConversation(vaultDir, testConv, "doctor_selftest", now); err != nil {
-		return CheckResult{Name: "Stage C Internal Gate Isolation", Status: "WARN", Detail: fmt.Sprintf("could not register temp gate marker: %v", err)}
+		return CheckResult{Name: checkName, Status: "WARN", Detail: fmt.Sprintf("could not register temp gate marker: %v", err)}
 	}
 	defer func() { _ = kernel.ClearInternalGateConversation(vaultDir, testConv) }()
 
@@ -783,13 +870,13 @@ func runStageCGateSelfTest(vaultDir string, now time.Time) CheckResult {
 	_ = json.Unmarshal(stopOut.Bytes(), &stopResp)
 	if strings.TrimSpace(startOut.String()) != "{}" || preResp.Decision != "deny" || stopResp.Decision != "stop" {
 		return CheckResult{
-			Name:   "Stage C Internal Gate Isolation",
+			Name:   checkName,
 			Status: "FAIL",
 			Detail: fmt.Sprintf("hook short-circuit mismatch (start=%q pre=%q stop=%q) · %s", strings.TrimSpace(startOut.String()), preResp.Decision, stopResp.Decision, modeLabel),
 		}
 	}
 	return CheckResult{
-		Name:   "Stage C Internal Gate Isolation",
+		Name:   checkName,
 		Status: "PASS",
 		Detail: fmt.Sprintf("all 3 hooks short-circuit cleanly (SessionStart={}, PreToolUse=deny, Stop=stop) · %s", modeLabel),
 	}

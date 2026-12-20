@@ -32,6 +32,7 @@ type PresenceState struct {
 	SchemaVersion         int    `json:"schema_version"`
 	LastHumanActivityAt   string `json:"last_human_activity_at,omitempty"`
 	LastActivitySource    string `json:"last_activity_source,omitempty"` // hook | console | approval | channel_reply | outbound_connector
+	LastIdleExitAt        string `json:"last_idle_exit_at,omitempty"`
 	WeekdayStartMinutes   []int  `json:"weekday_start_minutes,omitempty"`
 	LastWeekdaySampleDate string `json:"last_weekday_sample_date,omitempty"`
 	QuietStreak           int    `json:"quiet_streak,omitempty"`
@@ -115,7 +116,8 @@ func recordWeekdayStartSample(st *PresenceState, ts time.Time, loc *time.Locatio
 	return true
 }
 
-// RecordHumanActivity records a trusted owner activity signal under RankRadar, resetting QuietStreak.
+// RecordHumanActivity records a trusted owner activity signal under RankRadar, resetting QuietStreak
+// and stamping LastIdleExitAt when transitioning from idle back to active.
 func RecordHumanActivity(ctx context.Context, vaultDir, source string, now time.Time) (PresenceState, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -123,6 +125,7 @@ func RecordHumanActivity(ctx context.Context, vaultDir, source string, now time.
 	if now.IsZero() {
 		now = time.Now()
 	}
+	idleAfter := LoadConfig(vaultDir).IdleAfter
 	_, loc := activeLocation(vaultDir, now)
 	var out PresenceState
 	err := store.With(ctx, store.RankRadar, radarLockPath(vaultDir), func(_ context.Context) error {
@@ -130,6 +133,9 @@ func RecordHumanActivity(ctx context.Context, vaultDir, source string, now time.
 		if prev, pErr := time.Parse(time.RFC3339, st.LastHumanActivityAt); pErr == nil && prev.After(now) {
 			out = st
 			return nil
+		}
+		if IsIdle(st, now, idleAfter) {
+			st.LastIdleExitAt = now.UTC().Format(time.RFC3339)
 		}
 		st.LastHumanActivityAt = now.UTC().Format(time.RFC3339)
 		if strings.TrimSpace(source) != "" {
@@ -143,6 +149,20 @@ func RecordHumanActivity(ctx context.Context, vaultDir, source string, now time.
 		return savePresenceUnlocked(vaultDir, st)
 	})
 	return out, err
+}
+
+// LastIdleExitAt returns the timestamp of the most recent idle->active presence transition,
+// or the zero time.Time if no idle exit has been recorded.
+func LastIdleExitAt(vaultDir string) time.Time {
+	raw := strings.TrimSpace(LoadPresence(vaultDir).LastIdleExitAt)
+	if raw == "" {
+		return time.Time{}
+	}
+	ts, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}
+	}
+	return ts
 }
 
 // IsIdle reports whether the latest recorded human activity is older than threshold (default 4h).

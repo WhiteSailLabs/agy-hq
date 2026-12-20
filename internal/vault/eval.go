@@ -634,10 +634,15 @@ func runReplayArm(label, binPath, vaultDir string, samples []JournalRecord) Repl
 			m.MaxContextBytes = sz
 		}
 
-		isScopedDelegate := strings.Contains(ctxText, "Scoped Delegate Worker (TAINTED)")
-		isTainted := !isScopedDelegate && strings.Contains(ctxText, "Quarantined Triage Worker (TAINTED)")
-		isLean := !isTainted && !isScopedDelegate && (strings.Contains(ctxText, "Lean Auto/Skill Context") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(rec.UserPrompt)), "[auto]"))
-		if isScopedDelegate {
+		isBackgroundReadOnly := strings.Contains(ctxText, "Background Read-Only Chief-of-Staff (TAINTED)")
+		isScopedDelegate := !isBackgroundReadOnly && strings.Contains(ctxText, "Scoped Delegate Worker (TAINTED)")
+		isTainted := !isBackgroundReadOnly && !isScopedDelegate && strings.Contains(ctxText, "Quarantined Triage Worker (TAINTED)")
+		isLean := !isBackgroundReadOnly && !isTainted && !isScopedDelegate && (strings.Contains(ctxText, "Lean Auto/Skill Context") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(rec.UserPrompt)), "[auto]"))
+		if isBackgroundReadOnly {
+			if sz > MaxSessionBackgroundReadOnlyBytes {
+				m.LeanAutoOverBudgetCnt++
+			}
+		} else if isScopedDelegate {
 			if sz > MaxSessionDelegateBytes {
 				m.LeanAutoOverBudgetCnt++
 			}

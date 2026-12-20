@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
+	"github.com/zjshen14/agy-hq/internal/authz"
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/vault"
 	"github.com/zjshen14/agy-hq/internal/webui"
@@ -47,8 +49,17 @@ const workspaceUsage = `usage: hq workspace <subcommand> [flags]
 
 --task defaults to the task that owns $ANTIGRAVITY_CONVERSATION_ID. Keys look like <provider-fqid>:<workspace-id>.`
 
+func workspaceCallerAuthzPolicy(vaultDir string) authz.SessionPolicy {
+	convID := hostpaths.ResolveConversationID()
+	return authz.Resolve(vaultDir, convID, authz.ResolveHints{})
+}
+
 func workspaceCallerBlockedByTaint(vaultDir, verb string, stderr io.Writer) bool {
 	if rec, ok := checkCallerTaintedEnv(vaultDir); ok {
+		pol := workspaceCallerAuthzPolicy(vaultDir)
+		if pol.Profile == authz.ProfileBackgroundReadOnly && (verb == "list" || verb == "status") {
+			return false
+		}
 		fmt.Fprintf(stderr, "hq workspace %s blocked: conversation %s is quarantined (%s)\n", verb, rec.ConvID, rec.Source)
 		return true
 	}
@@ -244,6 +255,9 @@ func runWorkspaceProviders(vaultDir string, args []string, stdout, stderr io.Wri
 	if err != nil || len(a.pos) != 0 {
 		return workspaceUsageError(stderr, "providers [--json]")
 	}
+	if workspaceCallerBlockedByTaint(vaultDir, "providers", stderr) {
+		return 1
+	}
 	provs := workspace.ListProviders(vaultDir)
 	if a.bools["json"] {
 		writeJSON(stdout, provs)
@@ -295,10 +309,15 @@ func runWorkspaceList(vaultDir string, args []string, stdout, stderr io.Writer) 
 	if workspaceCallerBlockedByTaint(vaultDir, "list", stderr) {
 		return 1
 	}
+	isBgReadOnly := workspaceCallerAuthzPolicy(vaultDir).Profile == authz.ProfileBackgroundReadOnly
+	if isBgReadOnly && a.bools["all"] {
+		fmt.Fprintln(stderr, "hq workspace list --all blocked: background_read_only sessions may only read cached ledger workspaces (omit --all)")
+		return 1
+	}
 	rows, warnings, err := kernel.WorkspaceInventory(vaultDir, kernel.WorkspaceInventoryOptions{
 		Provider:   a.val("provider"),
-		All:        a.bools["all"],
-		IncludeGit: true,
+		All:        a.bools["all"] && !isBgReadOnly,
+		IncludeGit: !isBgReadOnly,
 		Now:        time.Now(),
 	})
 	if err != nil {
@@ -409,6 +428,11 @@ func runWorkspaceStatus(vaultDir string, args []string, stdout, stderr io.Writer
 		return workspaceUsageError(stderr, "status [<key>] [--refresh] [--json]")
 	}
 	if workspaceCallerBlockedByTaint(vaultDir, "status", stderr) {
+		return 1
+	}
+	isBgReadOnly := workspaceCallerAuthzPolicy(vaultDir).Profile == authz.ProfileBackgroundReadOnly
+	if isBgReadOnly && a.bools["refresh"] {
+		fmt.Fprintln(stderr, "hq workspace status --refresh blocked: background_read_only sessions may only read cached workspace status (omit --refresh)")
 		return 1
 	}
 	key := ""

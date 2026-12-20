@@ -18,6 +18,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/offer"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/radar"
@@ -452,38 +453,124 @@ func runWatchCLI(vaultDir string, args []string) {
 		acctFlag := fs.String("account", "", "Optional account alias filter")
 		asJSON := fs.Bool("json", false, "Output JSON")
 		_ = fs.Parse(rest)
-		rep, err := watcher.InspectStatus(context.Background(), vaultDir, *connFlag, *acctFlag, time.Now())
+		now := time.Now()
+		rep, err := watcher.InspectStatus(context.Background(), vaultDir, *connFlag, *acctFlag, now)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq watch status failed: %v\n", err)
 			os.Exit(1)
 		}
+		ph := kernel.EvaluatePipelineHealth(vaultDir, now)
+		livenessByKey := make(map[string]kernel.ConnectorLivenessRow, len(ph.Connectors))
+		for _, row := range ph.Connectors {
+			key := strings.ToLower(strings.TrimSpace(row.Connector)) + ":" + strings.ToLower(strings.TrimSpace(row.Account))
+			livenessByKey[key] = row
+		}
+		for i := range rep.Accounts {
+			a := &rep.Accounts[i]
+			key := strings.ToLower(strings.TrimSpace(a.Connector)) + ":" + strings.ToLower(strings.TrimSpace(a.Account))
+			if row, ok := livenessByKey[key]; ok && !row.Healthy {
+				a.Healthy = false
+				rep.HasWarnings = true
+				if detail := strings.TrimSpace(row.Detail); detail != "" && !strings.Contains(a.Warning, detail) {
+					if a.Warning != "" {
+						a.Warning += "; " + detail
+					} else {
+						a.Warning = detail
+					}
+				}
+			}
+		}
+		if !ph.Healthy {
+			rep.HasWarnings = true
+		}
 		if *asJSON {
-			printJSON(rep)
+			printJSON(struct {
+				watcher.StatusReport
+				PipelineHealth kernel.PipelineHealthReport `json:"pipelineHealth"`
+			}{
+				StatusReport:   rep,
+				PipelineHealth: ph,
+			})
 			return
 		}
 		fmt.Printf("Channel Watcher Status (desktopLSReachable=%v, desktopScopeReady=%v, stagedThreads=%d, stagedQueries=%d, stagedBytes=%d):\n",
 			rep.DesktopLSReachable, rep.DesktopScopeReady, rep.StagedThreads, rep.StagedQueries, rep.StagedBytes)
+		fmt.Printf("Pipeline Health: daemon=%s · dream=%s · breaches=%d — %s\n",
+			ph.DaemonState, ph.DreamState, ph.BreachCount, ph.SummaryLine)
 		if len(rep.Accounts) == 0 {
 			fmt.Println("  No pollable connector accounts configured.")
 			return
 		}
 		for _, a := range rep.Accounts {
-			badge := "OK"
-			if !a.Healthy {
-				badge = "WARN"
-			} else if strings.HasPrefix(a.LastStatus, "paused") {
-				badge = "PAUSED"
+			key := strings.ToLower(strings.TrimSpace(a.Connector)) + ":" + strings.ToLower(strings.TrimSpace(a.Account))
+			row, hasRow := livenessByKey[key]
+			livenessLabel := formatWatchLivenessLabel(row, hasRow, a)
+			healthy := a.Healthy && (!hasRow || row.Healthy)
+			badge := "WARN"
+			if healthy {
+				if hasRow && livenessLabel != "HEALTHY" {
+					badge = livenessLabel
+				} else if !hasRow && strings.HasPrefix(a.LastStatus, "paused") {
+					badge = "PAUSED"
+				} else {
+					badge = "OK"
+				}
+			} else if hasRow && !row.Healthy && livenessLabel != "" {
+				badge = livenessLabel
 			}
 			polled := a.LastPolledAt
 			if polled == "" {
 				polled = "never"
 			}
-			fmt.Printf("  [%s] %s:%s — status=%s · lastPolled=%s · acked=%d · poisoned=%d\n",
-				badge, a.Connector, a.Account, a.LastStatus, polled, a.AckedCount, a.PoisonedCount)
+			lastOK := a.LastSuccessfulPollAt
+			if lastOK == "" {
+				lastOK = "never"
+			}
+			fmt.Printf("  [%s] %s:%s — liveness=%s · status=%s · lastPolled=%s · lastSuccess=%s · acked=%d · poisoned=%d\n",
+				badge, a.Connector, a.Account, livenessLabel, a.LastStatus, polled, lastOK, a.AckedCount, a.PoisonedCount)
 			if a.Warning != "" {
 				fmt.Printf("         warning: %s\n", a.Warning)
+			} else if hasRow && strings.TrimSpace(row.Detail) != "" && !healthy {
+				fmt.Printf("         detail: %s\n", row.Detail)
 			}
 		}
+
+	case "manifest":
+		fs := flag.NewFlagSet("watch manifest", flag.ExitOnError)
+		convFlag := fs.String("conv", "", "Test-only conversation ID")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(rest)
+		convID, err := taint.ResolveCallerConvID(vaultDir, *convFlag)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq watch manifest failed: %v\n", err)
+			os.Exit(1)
+		}
+		now := time.Now().UTC()
+		openIdx, _ := needsme.BuildOpenCardIndex(vaultDir, now)
+		hints := make([]watcher.OpenCardHint, 0, len(openIdx))
+		for _, entry := range openIdx {
+			hints = append(hints, watcher.OpenCardHint{
+				ID:        entry.ID,
+				Connector: entry.Connector,
+				Account:   entry.Account,
+				ThreadKey: entry.ThreadKey,
+				Title:     entry.Title,
+			})
+		}
+		manifest, count, err := watcher.BuildWatchManifest(vaultDir, convID, hints, now)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq watch manifest failed: %v\n", err)
+			os.Exit(1)
+		}
+		if *asJSON {
+			printJSON(map[string]interface{}{
+				"convId":   convID,
+				"count":    count,
+				"manifest": manifest,
+			})
+			return
+		}
+		fmt.Print(manifest)
 
 	case "precheck":
 		denyIfCallerTainted(vaultDir, "watch precheck")
@@ -548,6 +635,7 @@ func runWatchCLI(vaultDir string, args []string) {
 		spawnTok := fs.String("spawn-token", "", "Optional single-use [hq-spawn:<token>]")
 		briefTok := fs.String("brief-reader-token", "", "Optional single-use Morning Brief batch reader token (RFC-0040)")
 		readerTok := fs.String("reader-token", "", "Optional single-use offline/503 reader token for a fresh chat (RFC-0040)")
+		fullFlag := fs.Bool("full", false, "Allow up to 32 KiB body rendering per thread (max 2 --full threads per batch under background_read_only)")
 		convFlag := fs.String("conv", "", "Test-only conversation ID")
 		asJSON := fs.Bool("json", false, "Output JSON")
 		_ = fs.Parse(rest)
@@ -593,7 +681,7 @@ func runWatchCLI(vaultDir string, args []string) {
 			}
 		}
 		if strings.TrimSpace(*connFlag) == "" || len(keys) == 0 {
-			fmt.Fprintln(os.Stderr, "usage: hq watch read (--outbox-id=<id> | --connector=<id> [--account=<acct>] --thread=<t1>[,<t2>...]) [--spawn-token=...] [--brief-reader-token=...] [--reader-token=...]")
+			fmt.Fprintln(os.Stderr, "usage: hq watch read (--outbox-id=<id> | --connector=<id> [--account=<acct>] --thread=<t1>[,<t2>...]) [--full] [--spawn-token=...] [--brief-reader-token=...] [--reader-token=...]")
 			os.Exit(1)
 		}
 		resolvedConn := resolveConnectorID(vaultDir, *connFlag)
@@ -610,6 +698,7 @@ func runWatchCLI(vaultDir string, args []string) {
 		fenced, threads, err := watcher.ReadItemsWithOptions(context.Background(), vaultDir, *connFlag, *acctFlag, keys, *spawnTok, *convFlag, watcher.ReadItemsOptions{
 			BatchKeys:  extraBatchKeys,
 			MinFetchAt: minFetchAt,
+			Full:       *fullFlag,
 		})
 		if err != nil {
 			var unavail *watcher.WatchStageUnavailableError
@@ -670,11 +759,20 @@ func runWatchCLI(vaultDir string, args []string) {
 
 	case "ack":
 		var items repeatFlag
-		pos, fl := splitPositionalAndFlags(rest)
+		var deferItems repeatFlag
+		var failItems repeatFlag
+		pos, fl := splitArgsWithValueFlags(rest, map[string]bool{
+			"item": true, "thread": true, "defer": true, "fail": true,
+			"disposition": true, "reason": true, "conv": true,
+		})
 		fs := flag.NewFlagSet("watch ack", flag.ExitOnError)
 		fs.Var(&items, "item", "Item or thread ID(s) to acknowledge (repeatable or comma-separated)")
 		fs.Var(&items, "thread", "Alias for --item (thread ID(s) to acknowledge)")
-		ackAll := fs.Bool("all", false, "Acknowledge all leased watcher events bound to the caller conversation")
+		fs.Var(&deferItems, "defer", "Item or thread ID(s) to defer back to pending (+5m delay, repeatable or comma-separated)")
+		fs.Var(&failItems, "fail", "Item or thread ID(s) to mark failed (AttemptCount++ on matched items only, repeatable or comma-separated)")
+		ackAll := fs.Bool("all", false, "Acknowledge all leased watcher events bound to the caller conversation (single-item batches only)")
+		disposition := fs.String("disposition", "", "Non-outbox ack disposition (noise, fyi, already_handled)")
+		reason := fs.String("reason", "", "Reason for ack disposition, --defer, or --fail")
 		convFlag := fs.String("conv", "", "Test-only conversation ID")
 		asJSON := fs.Bool("json", false, "Output JSON")
 		_ = fs.Parse(fl)
@@ -684,16 +782,44 @@ func runWatchCLI(vaultDir string, args []string) {
 				allIDs = append(allIDs, splitCSV(raw)...)
 			}
 		}
-		n, err := watcher.Ack(context.Background(), vaultDir, allIDs, *convFlag, time.Now())
+		var allDeferIDs []string
+		for _, raw := range deferItems {
+			allDeferIDs = append(allDeferIDs, splitCSV(raw)...)
+		}
+		var allFailIDs []string
+		for _, raw := range failItems {
+			allFailIDs = append(allFailIDs, splitCSV(raw)...)
+		}
+		res, err := watcher.AckWithOptions(context.Background(), vaultDir, *convFlag, watcher.AckOptions{
+			ItemIDs:     allIDs,
+			DeferIDs:    allDeferIDs,
+			FailIDs:     allFailIDs,
+			All:         *ackAll,
+			Disposition: strings.TrimSpace(*disposition),
+			Reason:      strings.TrimSpace(*reason),
+			FromOutbox:  false,
+		}, time.Now())
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq watch ack failed: %v\n", err)
 			os.Exit(1)
 		}
 		if *asJSON {
-			printJSON(map[string]interface{}{"acked": n, "items": allIDs})
+			printJSON(map[string]interface{}{
+				"acked":         res.Acked,
+				"deferred":      res.Deferred,
+				"failed":        res.Failed,
+				"dropped":       res.Dropped,
+				"items":         allIDs,
+				"deferredItems": allDeferIDs,
+				"failedItems":   allFailIDs,
+			})
 			return
 		}
-		fmt.Printf("Acknowledged %d watcher event(s)\n", n)
+		if res.Deferred > 0 || res.Failed > 0 || res.Dropped > 0 {
+			fmt.Printf("Watcher ack: acked=%d, deferred=%d, failed=%d, dropped=%d\n", res.Acked, res.Deferred, res.Failed, res.Dropped)
+			return
+		}
+		fmt.Printf("Acknowledged %d watcher event(s)\n", res.Acked)
 
 	case "prune-backlog":
 		denyIfCallerTainted(vaultDir, "watch prune-backlog")
@@ -825,9 +951,28 @@ func runWatchCLI(vaultDir string, args []string) {
 		}
 
 	default:
-		fmt.Fprintf(os.Stderr, "unknown watch subcommand %q (expected status, precheck, stage, read, query, ack, audit, prune-backlog, reset-poisoned)\n", sub)
+		fmt.Fprintf(os.Stderr, "unknown watch subcommand %q (expected status, manifest, precheck, stage, read, query, ack, audit, prune-backlog, reset-poisoned)\n", sub)
 		os.Exit(1)
 	}
+}
+
+func formatWatchLivenessLabel(row kernel.ConnectorLivenessRow, hasRow bool, a watcher.AccountStatusSummary) string {
+	if hasRow {
+		st := strings.TrimSpace(row.Status)
+		if st == "STALE" && strings.TrimSpace(row.StaleAge) != "" {
+			return fmt.Sprintf("STALE (%s)", strings.TrimSpace(row.StaleAge))
+		}
+		if st != "" {
+			return st
+		}
+	}
+	if !a.Healthy {
+		return "ERROR"
+	}
+	if strings.HasPrefix(a.LastStatus, "paused") {
+		return "PAUSED_BY_USER"
+	}
+	return "HEALTHY"
 }
 
 func runOfferCLI(vaultDir string, args []string) {

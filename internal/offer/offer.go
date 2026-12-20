@@ -89,41 +89,318 @@ func resolveOfferCallerConvID(vaultDir, flagConv string) (string, error) {
 	return taint.ResolveCallerConvID(vaultDir, flagConv)
 }
 
+func effectiveScopedTargets(rec taint.Record) []taint.ScopedTarget {
+	if rec.Grant != nil && len(rec.Grant.ScopedTargets) > 0 {
+		return rec.Grant.ScopedTargets
+	}
+	if len(rec.ScopedTargets) > 0 {
+		return rec.ScopedTargets
+	}
+	return nil
+}
+
+func isLeasedWatcherEvent(ev events.Event) bool {
+	return ev.Metadata != nil && strings.TrimSpace(ev.Metadata["connector"]) != ""
+}
+
+func matchesLeasedWatcherEvent(ev events.Event, connID, acct, threadKey string) bool {
+	if !isLeasedWatcherEvent(ev) {
+		return false
+	}
+	evConn := strings.TrimSpace(ev.Metadata["connector"])
+	if !strings.EqualFold(evConn, strings.TrimSpace(connID)) {
+		return false
+	}
+	evAcct := strings.TrimSpace(ev.Metadata["account"])
+	a := strings.TrimSpace(acct)
+	if evAcct != "" && !strings.EqualFold(evAcct, a) {
+		return false
+	}
+	tk := strings.TrimSpace(threadKey)
+	if tk == "" {
+		return false
+	}
+	normTK := taint.NormThreadKey(connID, tk)
+	if evTK := strings.TrimSpace(ev.Metadata["thread_key"]); evTK != "" {
+		if evTK == tk || (normTK != "" && taint.NormThreadKey(connID, evTK) == normTK) {
+			return true
+		}
+	}
+	if evItemID := strings.TrimSpace(ev.Metadata["item_id"]); evItemID != "" && evItemID == tk {
+		return true
+	}
+	if evItemKey := strings.TrimSpace(ev.Metadata["item_key"]); evItemKey != "" {
+		if evItemKey == tk || (normTK != "" && taint.NormThreadKey(connID, evItemKey) == normTK) {
+			return true
+		}
+	}
+	for _, cid := range strings.Split(ev.Metadata["coalesced_item_ids"], ",") {
+		cid = strings.TrimSpace(cid)
+		if cid != "" && (cid == tk || (normTK != "" && taint.NormThreadKey(connID, cid) == normTK)) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesScopedTarget(t taint.ScopedTarget, connID, acct, threadKey string) bool {
+	tConn := strings.TrimSpace(t.Connector)
+	c := strings.TrimSpace(connID)
+	if tConn == "" || c == "" || !strings.EqualFold(tConn, c) {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(t.Account), strings.TrimSpace(acct)) {
+		return false
+	}
+	tk := strings.TrimSpace(threadKey)
+	if tk == "" {
+		return false
+	}
+	normTK := taint.NormThreadKey(c, tk)
+	tThread := strings.TrimSpace(t.ThreadKey)
+	if tThread != "" && (tThread == tk || (normTK != "" && taint.NormThreadKey(c, tThread) == normTK)) {
+		return true
+	}
+	for _, id := range t.ItemIDs {
+		id = strings.TrimSpace(id)
+		if id != "" && (id == tk || (normTK != "" && taint.NormThreadKey(c, id) == normTK)) {
+			return true
+		}
+	}
+	return false
+}
+
+func collectTaintedBatchThreads(leased []events.Event, rec taint.Record) map[string]struct{} {
+	threads := make(map[string]struct{})
+	addThread := func(conn, acct, tk string) {
+		conn = strings.TrimSpace(conn)
+		acct = strings.TrimSpace(acct)
+		tk = strings.TrimSpace(tk)
+		if tk == "" {
+			return
+		}
+		if conn != "" {
+			threads[events.FormatThreadRef(conn, acct, tk)] = struct{}{}
+			return
+		}
+		threads[strings.ToLower(acct)+":"+tk] = struct{}{}
+	}
+
+	type leasedItemKey struct {
+		conn string
+		acct string
+		key  string
+	}
+	knownLeasedKeys := make(map[leasedItemKey]struct{})
+	addKnownKey := func(conn, acct, raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		c := strings.ToLower(strings.TrimSpace(conn))
+		a := strings.ToLower(strings.TrimSpace(acct))
+		knownLeasedKeys[leasedItemKey{conn: c, acct: a, key: raw}] = struct{}{}
+		if norm := taint.NormThreadKey(c, raw); norm != "" && norm != raw {
+			knownLeasedKeys[leasedItemKey{conn: c, acct: a, key: norm}] = struct{}{}
+		}
+	}
+	isKnownLeasedItem := func(conn, acct, raw string) bool {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return false
+		}
+		c := strings.ToLower(strings.TrimSpace(conn))
+		a := strings.ToLower(strings.TrimSpace(acct))
+		if _, ok := knownLeasedKeys[leasedItemKey{conn: c, acct: a, key: raw}]; ok {
+			return true
+		}
+		if norm := taint.NormThreadKey(c, raw); norm != "" {
+			if _, ok := knownLeasedKeys[leasedItemKey{conn: c, acct: a, key: norm}]; ok {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Always union composite threads across active leased watcher events,
+	// rec.ScopedTargets, and rec.Grant.ScopedTargets so deferring or acking
+	// one thread can never shrink a multi-thread batch below len > 1 (D1=1A).
+	for _, ev := range leased {
+		if !isLeasedWatcherEvent(ev) {
+			continue
+		}
+		evConn := strings.TrimSpace(ev.Metadata["connector"])
+		evAcct := strings.TrimSpace(ev.Metadata["account"])
+		evTK := strings.TrimSpace(ev.Metadata["thread_key"])
+		if evTK == "" {
+			evTK = strings.TrimSpace(ev.Metadata["item_key"])
+		}
+		if evTK == "" {
+			evTK = strings.TrimSpace(ev.Metadata["item_id"])
+		}
+		addThread(evConn, evAcct, evTK)
+		addKnownKey(evConn, evAcct, ev.Metadata["thread_key"])
+		addKnownKey(evConn, evAcct, ev.Metadata["item_id"])
+		addKnownKey(evConn, evAcct, ev.Metadata["item_key"])
+		for _, cid := range strings.Split(ev.Metadata["coalesced_item_ids"], ",") {
+			addKnownKey(evConn, evAcct, cid)
+		}
+	}
+
+	hasScopedTargets := false
+	for _, t := range rec.ScopedTargets {
+		if strings.TrimSpace(t.Connector) != "" && strings.TrimSpace(t.ThreadKey) != "" {
+			hasScopedTargets = true
+			addThread(t.Connector, t.Account, t.ThreadKey)
+		}
+	}
+	if rec.Grant != nil {
+		for _, t := range rec.Grant.ScopedTargets {
+			if strings.TrimSpace(t.Connector) != "" && strings.TrimSpace(t.ThreadKey) != "" {
+				hasScopedTargets = true
+				addThread(t.Connector, t.Account, t.ThreadKey)
+			}
+		}
+	}
+
+	// For legacy v1 taint records without ScopedTargets (e.g., direct v1 taint
+	// fixtures, watch_read records, or ledger failover), also inspect rec.ItemKeys
+	// while filtering out item_id/item_key/coalesced_item_ids known to belong to
+	// an active leased event's thread. This prevents deferring 1 of 2 threads from
+	// shrinking uniqueBatchThreads to 1 without breaking genuine 1-thread multi-message batches.
+	if !hasScopedTargets {
+		for _, k := range rec.ItemKeys {
+			k = strings.TrimSpace(k)
+			if k == "" || isKnownLeasedItem(rec.Connector, rec.Account, k) {
+				continue
+			}
+			addThread(rec.Connector, rec.Account, k)
+		}
+	}
+	return threads
+}
+
+func matchesWatchStageMissingEntry(rawEntry, connID, acct, stageThreadKey, reqThreadKey string, allowBare bool) bool {
+	mk := strings.TrimSpace(rawEntry)
+	if mk == "" {
+		return false
+	}
+	wantStageRef := events.FormatThreadRef(connID, acct, stageThreadKey)
+	wantReqRef := events.FormatThreadRef(connID, acct, reqThreadKey)
+	if mk == wantStageRef || (wantReqRef != "" && mk == wantReqRef) {
+		return true
+	}
+	if parts := strings.SplitN(mk, ":", 3); len(parts) == 3 {
+		candRef := events.FormatThreadRef(parts[0], parts[1], parts[2])
+		if candRef == wantStageRef || (wantReqRef != "" && candRef == wantReqRef) {
+			return true
+		}
+	}
+	if !allowBare {
+		return false
+	}
+	normStage := taint.NormThreadKey(connID, stageThreadKey)
+	normReq := taint.NormThreadKey(connID, reqThreadKey)
+	normMK := taint.NormThreadKey(connID, mk)
+	return mk == stageThreadKey || mk == reqThreadKey ||
+		(normStage != "" && normMK == normStage) ||
+		(normReq != "" && normMK == normReq)
+}
+
+func findDecidedHeadIntervention(vaultDir, connID, acct, threadKey, stageThreadKey, expectedHeadItemID string) (string, bool, error) {
+	expectedHeadItemID = strings.TrimSpace(expectedHeadItemID)
+	if expectedHeadItemID == "" {
+		return "", false, nil
+	}
+	interventions, err := approvals.LoadInterventions(vaultDir)
+	if err != nil {
+		return "", false, err
+	}
+	normThread := taint.NormThreadKey(connID, threadKey)
+	normStage := taint.NormThreadKey(connID, stageThreadKey)
+	for _, iv := range interventions {
+		dec := strings.ToLower(strings.TrimSpace(iv.Decision))
+		if dec != "approved" && dec != "rejected" {
+			continue
+		}
+		if iv.Proposal.Metadata == nil {
+			continue
+		}
+		if strings.TrimSpace(iv.Proposal.Metadata["expectedHeadItemId"]) != expectedHeadItemID {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(iv.Proposal.TargetConnector), strings.TrimSpace(connID)) {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(iv.Proposal.TargetAccount), strings.TrimSpace(acct)) {
+			continue
+		}
+		ivThread := taint.NormThreadKey(connID, iv.Proposal.TargetThreadKey)
+		if ivThread == "" {
+			ivThread = taint.NormThreadKey(connID, iv.Proposal.Metadata["threadKey"])
+		}
+		if ivThread == "" {
+			continue
+		}
+		if (normThread != "" && ivThread == normThread) || (normStage != "" && ivThread == normStage) {
+			return dec, true, nil
+		}
+	}
+	return "", false, nil
+}
+
 func verifyTaintedOfferScope(connID, acct, threadKey string, leased []events.Event, rec taint.Record) error {
-	if len(leased) > 0 {
-		hasWatcherLease := false
-		for _, ev := range leased {
-			if ev.Metadata == nil {
-				continue
-			}
-			evConn := strings.TrimSpace(ev.Metadata["connector"])
-			if evConn == "" {
-				continue
-			}
-			hasWatcherLease = true
-			evAcct := strings.TrimSpace(ev.Metadata["account"])
-			if evConn != connID || (evAcct != "" && acct != "" && evAcct != acct) {
-				continue
-			}
-			normTK := taint.NormThreadKey(connID, threadKey)
-			if ev.Metadata["thread_key"] == threadKey || (normTK != "" && taint.NormThreadKey(connID, ev.Metadata["thread_key"]) == normTK) ||
-				ev.Metadata["item_id"] == threadKey || ev.Metadata["item_key"] == threadKey {
+	if rec.IsFailClosed() {
+		return fmt.Errorf("quarantined offer scope violation: session is fail-closed (%s)", rec.Source)
+	}
+	connID = strings.TrimSpace(connID)
+	acct = strings.TrimSpace(acct)
+	threadKey = strings.TrimSpace(threadKey)
+
+	hasWatcherLease := false
+	matchedLease := false
+	for _, ev := range leased {
+		if !isLeasedWatcherEvent(ev) {
+			continue
+		}
+		hasWatcherLease = true
+		if matchesLeasedWatcherEvent(ev, connID, acct, threadKey) {
+			matchedLease = true
+			break
+		}
+	}
+	if hasWatcherLease && !matchedLease {
+		return fmt.Errorf("quarantined offer scope violation: thread %q on %s:%s is outside leased batch", threadKey, connID, acct)
+	}
+
+	scopedTargets := effectiveScopedTargets(rec)
+	if len(scopedTargets) > 0 {
+		for _, t := range scopedTargets {
+			if matchesScopedTarget(t, connID, acct, threadKey) {
 				return nil
 			}
 		}
-		if hasWatcherLease {
-			return fmt.Errorf("quarantined offer scope violation: thread %q on %s:%s is outside leased batch", threadKey, connID, acct)
-		}
+		return fmt.Errorf("quarantined offer scope violation: thread %q on %s:%s is not in scoped targets", threadKey, connID, acct)
 	}
-	if rec.Connector != "" && rec.Connector != connID {
+	if rec.Grant != nil && strings.TrimSpace(rec.Grant.Profile) == taint.ProfileBackgroundReadOnly {
+		return fmt.Errorf("quarantined offer scope violation: background_read_only session has no scoped targets")
+	}
+
+	if hasWatcherLease {
+		return nil
+	}
+
+	// Legacy v1 fallback (ProfileQuarantinedReader without active leased events or ScopedTargets).
+	if rec.Connector != "" && !strings.EqualFold(strings.TrimSpace(rec.Connector), connID) {
 		return fmt.Errorf("quarantined offer scope violation: locked to connector %q (got %q)", rec.Connector, connID)
 	}
-	if rec.Account != "" && acct != "" && rec.Account != acct {
+	if rec.Account != "" && !strings.EqualFold(strings.TrimSpace(rec.Account), acct) {
 		return fmt.Errorf("quarantined offer scope violation: locked to account %q (got %q)", rec.Account, acct)
 	}
 	if len(rec.ItemKeys) > 0 {
 		normTK := taint.NormThreadKey(connID, threadKey)
 		for _, k := range rec.ItemKeys {
+			k = strings.TrimSpace(k)
 			if k == threadKey || (normTK != "" && taint.NormThreadKey(connID, k) == normTK) {
 				return nil
 			}
@@ -195,6 +472,9 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 	if threadKey == "" && req.Params != nil {
 		threadKey = strings.TrimSpace(req.Params["thread_key"])
 	}
+	if threadKey != "" {
+		threadKey = taint.NormThreadKey(rc.ID, threadKey)
+	}
 
 	requiresReply := oaSpec.RequiresReplyThread == nil || *oaSpec.RequiresReplyThread
 	if requiresReply && threadKey == "" {
@@ -215,6 +495,9 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 				return approvals.Proposal{}, err
 			}
 		}
+		if len(collectTaintedBatchThreads(leased, taintRec)) > 1 {
+			return approvals.Proposal{}, fmt.Errorf("offer staging disabled in multi-thread batch (D1=1A): emit DECIDE card and delegate to isolated 1-thread drafter or manual Draft reply")
+		}
 	}
 
 	canonicalParams := make(map[string]string, len(req.Params))
@@ -228,35 +511,67 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 	allowDesktop := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CREDENTIAL_SCOPE")) != ""
 	expectedHeadItemID := ""
 	inspectionSource := ""
+	stageThreadKey := threadKey
 	var authParticipants []string
 	if threadKey != "" && rc.Manifest.Capabilities.InspectThread != nil && rc.Manifest.Capabilities.InspectThread.Enabled {
 		usedStaged := false
 		if isTainted {
-			stageThreadKey := threadKey
 			missingInLease := false
+			resolvedFromLease := false
+			normReqTK := taint.NormThreadKey(rc.ID, threadKey)
 			for _, ev := range leased {
 				if ev.Metadata == nil {
 					continue
 				}
 				evConn := strings.TrimSpace(ev.Metadata["connector"])
 				evAcct := strings.TrimSpace(ev.Metadata["account"])
-				if evConn != rc.ID || (evAcct != "" && acct != "" && evAcct != acct) {
+				if !strings.EqualFold(evConn, rc.ID) || (evAcct != "" && acct != "" && !strings.EqualFold(evAcct, acct)) {
 					continue
 				}
 				evTK := strings.TrimSpace(ev.Metadata["thread_key"])
-				if evTK != "" && (ev.Metadata["item_id"] == threadKey || ev.Metadata["item_key"] == threadKey || evTK == threadKey) {
+				if evTK == "" {
+					continue
+				}
+				matchedEv := ev.Metadata["item_id"] == threadKey ||
+					ev.Metadata["item_key"] == threadKey ||
+					evTK == threadKey ||
+					(normReqTK != "" && taint.NormThreadKey(rc.ID, evTK) == normReqTK)
+				if !matchedEv {
+					for _, cid := range strings.Split(ev.Metadata["coalesced_item_ids"], ",") {
+						if strings.TrimSpace(cid) == threadKey {
+							matchedEv = true
+							break
+						}
+					}
+				}
+				if matchedEv {
 					stageThreadKey = evTK
+					resolvedFromLease = true
+				}
+			}
+			if !resolvedFromLease {
+				for _, t := range effectiveScopedTargets(taintRec) {
+					if matchesScopedTarget(t, rc.ID, acct, threadKey) && strings.TrimSpace(t.ThreadKey) != "" {
+						stageThreadKey = strings.TrimSpace(t.ThreadKey)
+						break
+					}
 				}
 			}
 			for _, ev := range leased {
 				if ev.Metadata == nil {
 					continue
 				}
+				evConn := strings.TrimSpace(ev.Metadata["connector"])
+				evAcct := strings.TrimSpace(ev.Metadata["account"])
+				allowBare := evConn == "" || (strings.EqualFold(evConn, rc.ID) && (evAcct == "" || acct == "" || strings.EqualFold(evAcct, acct)))
 				for _, mk := range strings.Split(ev.Metadata["watch_stage_missing"], ",") {
-					if strings.TrimSpace(mk) == stageThreadKey {
+					if matchesWatchStageMissingEntry(mk, rc.ID, acct, stageThreadKey, threadKey, allowBare) {
 						missingInLease = true
 						break
 					}
+				}
+				if missingInLease {
+					break
 				}
 			}
 			if !missingInLease {
@@ -290,6 +605,24 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 			expectedHeadItemID = strings.TrimSpace(insp.HeadItemID)
 			authParticipants = insp.AuthenticatedParticipants
 			inspectionSource = "live"
+		}
+	}
+
+	// Tainted-only decided-head guard (RFC-0041 §3.3): refuse re-staging when an automated/tainted
+	// caller targets a head item already approved or rejected in interventions.jsonl.
+	// Never block untainted interactive callers from re-drafting a reply on the same head item.
+	if isTainted && expectedHeadItemID != "" {
+		dec, decided, dErr := findDecidedHeadIntervention(vaultDir, rc.ID, acct, threadKey, stageThreadKey, expectedHeadItemID)
+		if dErr != nil {
+			return approvals.Proposal{}, fmt.Errorf("failed to inspect prior offer interventions: %w", dErr)
+		}
+		if decided {
+			normThread := taint.NormThreadKey(rc.ID, threadKey)
+			if normThread == "" {
+				normThread = threadKey
+			}
+			return approvals.Proposal{}, fmt.Errorf("refusing to re-stage offer for already decided head item %q on %s:%s thread %s (prior decision: %s)",
+				expectedHeadItemID, rc.ID, acct, normThread, dec)
 		}
 	}
 

@@ -134,10 +134,14 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 		_, _ = events.EnsureDaemonToken(vaultDir)
 	}
 
+	brokerCtx, cancelBroker := context.WithCancel(context.Background())
+	defer cancelBroker()
+
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-sigChan
+		cancelBroker()
 		if !*readOnly {
 			flushDone := make(chan struct{})
 			go func() {
@@ -162,8 +166,9 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 	}()
 
 	if !*noHeartbeat {
+		go kernel.StartResearchBroker(brokerCtx, vaultDir)
 		wakeCh := events.SubscribeWake()
-		// Background event-driven wake channel, 15s fast timer/inbox/outbox tick, 30s gatekeeper tick, & 30m full heartbeat loop
+		// Background event-driven wake channel, 15s fast timer/inbox/outbox tick, 30s gatekeeper tick, 60s monitor/reconcile tick, & 10m full heartbeat loop
 		go func() {
 			var wsMaintRunning atomic.Bool
 			var cronTickRunning atomic.Bool
@@ -217,7 +222,7 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 			cronTicker := time.NewTicker(30 * time.Second)
 			monitorTicker := time.NewTicker(60 * time.Second)
 			pulseTicker := time.NewTicker(15 * time.Minute)
-			hbTicker := time.NewTicker(30 * time.Minute)
+			hbTicker := time.NewTicker(10 * time.Minute)
 			defer fastTicker.Stop()
 			defer cronTicker.Stop()
 			defer monitorTicker.Stop()
@@ -250,7 +255,6 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 					}
 					outDelivered, _ := kernel.DispatchOutboxToFrontDesk(vaultDir, now, *dryRun)
 					chRep, _ := channels.SyncAndFlush(context.Background(), vaultDir, now, *dryRun)
-					reconciledAuto, _ := kernel.ReconcileAutoTasksWithOptions(vaultDir, now, *dryRun, kernel.ReconcileAutoOptions{})
 					var syncedSidebar int
 					if !*dryRun {
 						if rep, sErr := kernel.DrainSidebarSyncQueue(vaultDir, 2*time.Second); sErr == nil && rep != nil {
@@ -262,12 +266,13 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 					if fdTranscriptChanged {
 						lastFDSize, lastFDMod = curFDSize, curFDMod
 					}
-					if len(fired) > 0 || dlgRep.ItemsProcessed > 0 || kernel.HasMaterialDispatchActions(acts) || outDelivered > 0 || chRep.BindsSent > 0 || chRep.NotificationsSent > 0 || len(reconciledAuto) > 0 || syncedSidebar > 0 || fdTranscriptChanged {
+					if len(fired) > 0 || dlgRep.ItemsProcessed > 0 || kernel.HasMaterialDispatchActions(acts) || outDelivered > 0 || chRep.BindsSent > 0 || chRep.NotificationsSent > 0 || syncedSidebar > 0 || fdTranscriptChanged {
 						_ = webui.SyncMarkdownConsole(vaultDir)
 					}
 					sp.End(dErr)
 				case <-cronTicker.C:
 					cronNow := time.Now()
+					_ = kernel.RecordDaemonCronTick(vaultDir, cronNow)
 					if curStamp := radar.JournalStamp(vaultDir, cronNow); curStamp != lastJournalStamp {
 						lastJournalStamp = curStamp
 						if journalDirtySince.IsZero() {
@@ -304,9 +309,19 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 						go func(now time.Time) {
 							defer monitorTickRunning.Store(false)
 							sp := metrics.Begin(vaultDir, "daemon.monitor_tick")
+							needsSync := false
 							if mRep, mErr := monitors.RunDue(context.Background(), vaultDir, monitors.RunOptions{Now: now, DryRun: *dryRun}); mErr == nil && (mRep.Alerted > 0 || mRep.Completed > 0 || mRep.Expired > 0) {
 								_, _ = kernel.DispatchOutboxToFrontDesk(vaultDir, now, *dryRun)
 								_, _ = channels.SyncAndFlush(context.Background(), vaultDir, now, *dryRun)
+								needsSync = true
+							}
+							if wrapped, _ := kernel.SweepAutoWorkerWrapUps(vaultDir, now, *dryRun, nil); len(wrapped) > 0 {
+								needsSync = true
+							}
+							if reconciledAuto, _ := kernel.ReconcileAutoTasksWithOptions(vaultDir, now, *dryRun, kernel.ReconcileAutoOptions{IncludeLSProbe: true}); len(reconciledAuto) > 0 {
+								needsSync = true
+							}
+							if needsSync {
 								_ = webui.SyncMarkdownConsole(vaultDir)
 							}
 							obs.ReleaseIdleIndexes(vaultDir, obs.DefaultDaemonIndexIdleTTL)
@@ -394,7 +409,6 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 						_ = outbox.PruneBriefFiles(vaultDir, obItems, now)
 					}
 					_ = kernel.PruneInternalGateMarkers(vaultDir, time.Hour, now)
-					_, _ = kernel.SweepAutoWorkerWrapUps(vaultDir, now, *dryRun, nil)
 					_, _ = kernel.SweepOrphanAutoCascades(vaultDir, kernel.DefaultOrphanAutoCascadeAge, now, *dryRun)
 					_ = metrics.PruneOldFiles(vaultDir, metrics.DefaultRetentionDays, now)
 					_, _ = store.CleanupStaleTempFiles(filepath.Join(vaultDir, "memory", "obs"), 10*time.Minute)
@@ -1316,6 +1330,7 @@ type statusReport struct {
 	ActiveWorktrees  int                         `json:"activeWorktrees"`
 	Worktrees        []string                    `json:"worktrees"`
 	MonitorHealth    kernel.MonitorHealthSummary `json:"monitorHealth"`
+	PipelineHealth   kernel.PipelineHealthReport `json:"pipelineHealth"`
 	WorkspaceSummary *kernel.WorkspaceSummary    `json:"workspaceSummary,omitempty"`
 	ChannelBridges   []channels.BridgeSummary    `json:"channelBridges"`
 	PendingApprovals []statusApproval            `json:"pendingApprovals"`
@@ -1332,6 +1347,7 @@ func runStatusCLI(vaultDir string, args []string) {
 	bridges, _ := channels.ListBridgeSummaries(vaultDir)
 	now := time.Now()
 	monitorHealth := kernel.BuildMonitorHealthSummary(vaultDir, now)
+	pipelineHealth := kernel.EvaluatePipelineHealth(vaultDir, now)
 	wsSummary, hasWS := kernel.SummarizeWorkspaces(vaultDir, len(wts))
 	if bridges == nil {
 		bridges = []channels.BridgeSummary{}
@@ -1363,6 +1379,7 @@ func runStatusCLI(vaultDir string, args []string) {
 			ActiveWorktrees:  len(wts),
 			Worktrees:        worktreeSlugs,
 			MonitorHealth:    monitorHealth,
+			PipelineHealth:   pipelineHealth,
 			ChannelBridges:   bridges,
 			PendingApprovals: projectedApprovals,
 		}
@@ -1377,6 +1394,14 @@ func runStatusCLI(vaultDir string, args []string) {
 		fmt.Printf("Pending Actions:  %d\n", len(pending))
 		fmt.Printf("Active Worktrees: %d\n", len(wts))
 		fmt.Printf("Monitor Health:   %s\n", monitorHealth.FormatLine(now))
+		fmt.Printf("Pipeline Health:  %s\n", pipelineHealth.SummaryLine)
+		for _, b := range pipelineHealth.Breaches {
+			target := ""
+			if b.Target != "" {
+				target = " [" + b.Target + "]"
+			}
+			fmt.Printf("  ! [%s/%s]%s %s — %s\n", b.ID, b.Code, target, b.Title, b.Detail)
+		}
 		if hasWS {
 			fmt.Println(wsSummary.StatusLine())
 		}

@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/redact"
 	"github.com/zjshen14/agy-hq/internal/store"
+	"github.com/zjshen14/agy-hq/internal/taint"
 )
 
 const (
@@ -35,23 +37,40 @@ var (
 // DreamRun records the single active or most recently committed consolidation run
 // at <vault>/memory/dream/run.json under store.RankMemory (RFC-0033 §3.2).
 type DreamRun struct {
-	RunID              string `json:"runId"`
-	Epoch              int    `json:"epoch"`
-	HolderConvID       string `json:"holderConvId"`
-	EventID            string `json:"eventId,omitempty"`
-	PlanGeneratedAt    string `json:"planGeneratedAt"`
-	BaseCursor         string `json:"baseCursor"`
-	PacketDir          string `json:"packetDir,omitempty"`
-	State              string `json:"state"` // active | committed | abandoned
-	StartedAt          string `json:"startedAt,omitempty"`
-	CommittedAt        string `json:"committedAt,omitempty"`
-	HeartbeatAt        string `json:"heartbeatAt"`
-	Verification       string `json:"verification,omitempty"` // full | partial | skipped
-	Note               string `json:"note,omitempty"`
-	Attempts           int    `json:"attempts,omitempty"`
-	SalientCount       int    `json:"salientCount,omitempty"`
-	StagedDigestsCount int    `json:"stagedDigestsCount,omitempty"`
-	SilentViolations   int    `json:"silentViolations,omitempty"`
+	RunID                           string `json:"runId"`
+	Epoch                           int    `json:"epoch"`
+	HolderConvID                    string `json:"holderConvId"`
+	EventID                         string `json:"eventId,omitempty"`
+	PlanGeneratedAt                 string `json:"planGeneratedAt"`
+	BaseCursor                      string `json:"baseCursor"`
+	PacketDir                       string `json:"packetDir,omitempty"`
+	State                           string `json:"state"` // active | committed | abandoned
+	StartedAt                       string `json:"startedAt,omitempty"`
+	CommittedAt                     string `json:"committedAt,omitempty"`
+	HeartbeatAt                     string `json:"heartbeatAt"`
+	Verification                    string `json:"verification,omitempty"` // full | partial | skipped
+	Note                            string `json:"note,omitempty"`
+	Attempts                        int    `json:"attempts,omitempty"`
+	SalientCount                    int    `json:"salientCount,omitempty"`
+	StagedDigestsCount              int    `json:"stagedDigestsCount,omitempty"`
+	SilentViolations                int    `json:"silentViolations,omitempty"`
+	ConsecutiveSkippedVerifications int    `json:"consecutiveSkippedVerifications,omitempty"`
+}
+
+// DreamLivenessReport summarizes nightly consolidation liveness from dream_cursor.json,
+// memory/dream/run.json, and untainted interactive turn journals (OBS-3).
+type DreamLivenessReport struct {
+	HasRun                          bool   `json:"hasRun"`
+	RunState                        string `json:"runState,omitempty"`
+	LastCommittedAt                 string `json:"lastCommittedAt,omitempty"`
+	CommittedAt                     string `json:"committedAt,omitempty"`
+	HeartbeatAt                     string `json:"heartbeatAt,omitempty"`
+	StaleActiveRun                  bool   `json:"staleActiveRun,omitempty"`
+	ConsecutiveSkippedVerifications int    `json:"consecutiveSkippedVerifications,omitempty"`
+	SalientCount                    int    `json:"salientCount,omitempty"`
+	ActiveJournalDaysSinceCommit    int    `json:"activeJournalDaysSinceCommit,omitempty"`
+	HasDelta                        bool   `json:"hasDelta,omitempty"`
+	LastNote                        string `json:"lastNote,omitempty"`
 }
 
 // BeginDreamRunOptions configures BeginDreamRun.
@@ -171,20 +190,25 @@ func BeginDreamRun(vaultDir string, opts BeginDreamRunOptions) (DreamRun, error)
 		if attempts <= 0 {
 			attempts = 1
 		}
+		consecutiveSkipped := 0
+		if hasExisting {
+			consecutiveSkipped = existing.ConsecutiveSkippedVerifications
+		}
 		run := DreamRun{
-			RunID:              fmt.Sprintf("dream-%s-%s", now.UTC().Format("20060102-150405"), store.RandomHex(3)),
-			Epoch:              nextEpoch,
-			HolderConvID:       holder,
-			EventID:            strings.TrimSpace(opts.EventID),
-			PlanGeneratedAt:    planGen,
-			BaseCursor:         strings.TrimSpace(cur.LastCommittedAt),
-			PacketDir:          strings.TrimSpace(opts.PacketDir),
-			State:              DreamRunStateActive,
-			StartedAt:          nowStr,
-			HeartbeatAt:        nowStr,
-			Attempts:           attempts,
-			SalientCount:       opts.SalientCount,
-			StagedDigestsCount: opts.StagedDigestsCount,
+			RunID:                           fmt.Sprintf("dream-%s-%s", now.UTC().Format("20060102-150405"), store.RandomHex(3)),
+			Epoch:                           nextEpoch,
+			HolderConvID:                    holder,
+			EventID:                         strings.TrimSpace(opts.EventID),
+			PlanGeneratedAt:                 planGen,
+			BaseCursor:                      strings.TrimSpace(cur.LastCommittedAt),
+			PacketDir:                       strings.TrimSpace(opts.PacketDir),
+			State:                           DreamRunStateActive,
+			StartedAt:                       nowStr,
+			HeartbeatAt:                     nowStr,
+			Attempts:                        attempts,
+			SalientCount:                    opts.SalientCount,
+			StagedDigestsCount:              opts.StagedDigestsCount,
+			ConsecutiveSkippedVerifications: consecutiveSkipped,
 		}
 		if err := store.WriteJSONAtomic(DreamRunPath(vaultDir), run, 0o600); err != nil {
 			return err
@@ -306,6 +330,12 @@ func CommitDreamRunCAS(vaultDir, convID, commitMsg, verification, note string, n
 		run.HeartbeatAt = nowStr
 		if v := NormalizeDreamVerification(verification); v != "" {
 			run.Verification = v
+			switch v {
+			case "skipped":
+				run.ConsecutiveSkippedVerifications++
+			case "full", "partial":
+				run.ConsecutiveSkippedVerifications = 0
+			}
 		}
 		if n := strings.TrimSpace(note); n != "" {
 			cleanNote := strings.Join(strings.Fields(redact.StripInvisibleUnicode(n)), " ")
@@ -345,7 +375,44 @@ func CommitDreamRunCAS(vaultDir, convID, commitMsg, verification, note string, n
 		})
 		return prevRun, false, gitErr
 	}
+	resetSleepConsolidateTriggerCursor(vaultDir)
 	return nextRun, committed, nil
+}
+
+// resetSleepConsolidateTriggerCursor clears stale error counters on an existing
+// "sleep-consolidate" entry in memory/trigger_cursors.json under store.RankTriggerCur
+// (invoked strictly after RankMemory is released and CommitVault succeeds) so direct
+// library calls to CommitDreamRunCAS also clear prior error streaks without clobbering
+// sibling cursors or other fields.
+func resetSleepConsolidateTriggerCursor(vaultDir string) {
+	cursorsPath := filepath.Join(vaultDir, "memory", "trigger_cursors.json")
+	if !isRegularNonSymlinkFile(cursorsPath) {
+		return
+	}
+	lockPath := filepath.Join(vaultDir, "memory", ".trigger_cursors.lock")
+	_ = store.With(context.Background(), store.RankTriggerCur, lockPath, func(context.Context) error {
+		if !isRegularNonSymlinkFile(cursorsPath) {
+			return nil
+		}
+		raw, err := os.ReadFile(cursorsPath)
+		if err != nil {
+			return nil
+		}
+		var cursors map[string]map[string]any
+		if err := json.Unmarshal(raw, &cursors); err != nil || cursors == nil {
+			return nil
+		}
+		entry, ok := cursors["sleep-consolidate"]
+		if !ok || entry == nil {
+			return nil
+		}
+		entry["consecutiveErrors"] = 0
+		entry["lastError"] = ""
+		entry["lastErrorAt"] = ""
+		entry["lastStatus"] = "ok"
+		cursors["sleep-consolidate"] = entry
+		return store.WriteJSONAtomic(cursorsPath, cursors, 0o600)
+	})
 }
 
 // RecordDreamSilentViolation increments SilentViolations on the latest dream run owned by convID
@@ -420,4 +487,118 @@ func FormatDreamRunHealth(vaultDir string, now time.Time) string {
 		parts = append(parts, "note: "+store.TruncateRunesWithSuffix(note, 80, "..."))
 	}
 	return "Nightly consolidation: " + strings.Join(parts, " · ")
+}
+
+func isAutomatedJournalPrompt(raw string) bool {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return false
+	}
+	for _, prefix := range []string{"[Auto]", "[HQ Interrupt]", "🔔 ", "🚨 "} {
+		if strings.HasPrefix(p, prefix) {
+			return true
+		}
+	}
+	return strings.Contains(p, "[hq-spawn:") || strings.Contains(p, "[hq-trigger:")
+}
+
+// EvaluateDreamLiveness computes nightly consolidation liveness cheaply and lock-free
+// over dream_cursor.json, memory/dream/run.json, and untainted interactive journals (OBS-3).
+func EvaluateDreamLiveness(vaultDir string, now time.Time) DreamLivenessReport {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	run, hasRun := LoadDreamRun(vaultDir)
+	cur := LoadDreamCursor(vaultDir)
+
+	lastCommittedAt := strings.TrimSpace(cur.LastCommittedAt)
+	if lastCommittedAt == "" && hasRun && run.State == DreamRunStateCommitted {
+		lastCommittedAt = strings.TrimSpace(run.CommittedAt)
+	}
+
+	staleActiveRun := false
+	if hasRun && run.State == DreamRunStateActive {
+		if hb, ok := parseAnyTimestamp(run.HeartbeatAt); ok {
+			staleActiveRun = now.Sub(hb) > DefaultDreamRunStaleTTL
+		} else if st, ok := parseAnyTimestamp(run.StartedAt); ok {
+			staleActiveRun = now.Sub(st) > DefaultDreamRunStaleTTL
+		} else {
+			staleActiveRun = true
+		}
+	}
+
+	cursorTS, hasCursor := parseAnyTimestamp(lastCommittedAt)
+	walkSince := time.Time{}
+	if hasCursor {
+		walkSince = cursorTS.Truncate(time.Second)
+	}
+
+	loc := now.Location()
+	activeDates := make(map[string]bool)
+	taintCache := make(map[string]bool)
+	_ = WalkJournals(vaultDir, walkSince, false, func(_ string, rec JournalRecord) bool {
+		if rec.TaintedSession {
+			return true
+		}
+		if strings.TrimSpace(rec.ParentConvID) != "" {
+			return true
+		}
+		if isAutomatedJournalPrompt(rec.UserPrompt) {
+			return true
+		}
+		ts, ok := parseAnyTimestamp(rec.Timestamp)
+		if !ok {
+			return true
+		}
+		if hasCursor && !ts.After(cursorTS) {
+			return true
+		}
+		if cid := strings.TrimSpace(rec.ConversationID); cid != "" {
+			tainted, seen := taintCache[cid]
+			if !seen {
+				_, tainted = taint.Check(vaultDir, cid)
+				taintCache[cid] = tainted
+			}
+			if tainted {
+				return true
+			}
+		}
+		activeDates[ts.In(loc).Format("2006-01-02")] = true
+		return true
+	})
+
+	hasDelta := len(activeDates) > 0
+	if !hasDelta {
+		if countHotJournalDaysOlderThan(vaultDir, now.AddDate(0, 0, -DefaultHotArchiveDays)) > 0 {
+			hasDelta = true
+		} else if _, pendingRSI := collectDreamConstraintsAndRSI(vaultDir, now.AddDate(0, 0, -30), now, 1); pendingRSI > 0 {
+			hasDelta = true
+		} else if audit, _, err := auditMemoryInternal(vaultDir, nil, now); err == nil && audit != nil {
+			hasDelta = audit.OverdueTTLFactCount > 0 ||
+				audit.OverBudget ||
+				len(audit.StaleReferences) > 0 ||
+				len(audit.InvalidTopicHeaders) > 0 ||
+				len(audit.BrokenTopicLinks) > 0 ||
+				len(audit.DuplicatePlaybookOwners) > 0 ||
+				len(audit.SkillPlaybookCollisions) > 0 ||
+				len(audit.NearDuplicateTopics) > 0
+		}
+	}
+
+	rep := DreamLivenessReport{
+		HasRun:                       hasRun,
+		LastCommittedAt:              lastCommittedAt,
+		StaleActiveRun:               staleActiveRun,
+		ActiveJournalDaysSinceCommit: len(activeDates),
+		HasDelta:                     hasDelta,
+	}
+	if hasRun {
+		rep.RunState = run.State
+		rep.CommittedAt = strings.TrimSpace(run.CommittedAt)
+		rep.HeartbeatAt = strings.TrimSpace(run.HeartbeatAt)
+		rep.ConsecutiveSkippedVerifications = run.ConsecutiveSkippedVerifications
+		rep.SalientCount = run.SalientCount
+		rep.LastNote = strings.TrimSpace(run.Note)
+	}
+	return rep
 }

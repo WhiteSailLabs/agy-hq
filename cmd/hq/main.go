@@ -466,6 +466,8 @@ func main() {
 		runRadarCLI(vaultDir, os.Args[2:])
 	case "rules":
 		runRulesCLI(vaultDir, os.Args[2:])
+	case "research":
+		cmdResearch(vaultDir, os.Args[2:])
 	case "tz":
 		runTimezoneCLI(vaultDir, os.Args[2:])
 	case "monitor":
@@ -515,6 +517,7 @@ Commands:
   delegate <list|show|validate|configure|test|ack-nudge|audit>  Manage declarative scoped peer delegates (RFC-0026)
   connector <list|lint|migrate|doctor|test>  Manage modular JSON-RPC/CLI connectors & fixtures
   watch <precheck|read|query|ack>     Proactive watcher precheck, tainted read/query, and event ack
+  research <verb-id> [-- <args...>]   Daemon-brokered read-only CLI research (ProfileBackgroundReadOnly)
   reader <open|mint-token>            Open a dedicated quarantined reader or mint a host-only offline token
   offer stage --connector=...         Stage taint-safe outbound offers with participant_lock & /dev/fd/3
   brief <collect|commit|format-quarantined>  Lease-based Morning Brief packet assembly & commit

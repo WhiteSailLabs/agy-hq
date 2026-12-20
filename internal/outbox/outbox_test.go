@@ -33,7 +33,8 @@ func TestAttentionQuietHoursCooldownAndIdeasLifecycle(t *testing.T) {
 		t.Fatalf("unexpected parsed AttentionConfig: %+v", cfg)
 	}
 
-	// 1. Non-critical interrupt at 23:15 UTC (inside quiet hours) -> downgraded to brief_rollup
+	// 1. Non-critical interrupt at 23:15 UTC (inside quiet hours): RFC-0041 D2=2A preserves TierInterrupt + StatusPending
+	//    on ingest while DispatchPendingInterruptsUnified suppresses overnight delivery until morning.
 	nightTime := time.Date(2026, 11, 12, 23, 15, 0, 0, time.UTC)
 	it1, cooled, err := Add(vaultDir, OutboxItem{
 		ID:          "item-1",
@@ -46,11 +47,11 @@ func TestAttentionQuietHoursCooldownAndIdeasLifecycle(t *testing.T) {
 	if err != nil || cooled {
 		t.Fatalf("Add item-1 failed: err=%v cooled=%v", err, cooled)
 	}
-	if it1.Tier != TierBriefRollup || it1.DowngradedBy != "quiet_hours" {
-		t.Fatalf("expected quiet_hours downgrade to brief_rollup, got: %+v", it1)
+	if it1.Tier != TierInterrupt || it1.Status != StatusPending || it1.DowngradedBy != "" {
+		t.Fatalf("expected D2=2A non-destructive quiet-hours hold (TierInterrupt + StatusPending), got: %+v", it1)
 	}
 
-	// 2. Critical breach at 23:20 UTC -> allowed to remain TierInterrupt
+	// 2. Critical breach at 23:20 UTC -> allowed to remain TierInterrupt and deliver immediately during quiet hours
 	itCrit, _, err := Add(vaultDir, OutboxItem{
 		ID:          "item-crit",
 		SourceSkill: "thesis-check",
@@ -62,6 +63,28 @@ func TestAttentionQuietHoursCooldownAndIdeasLifecycle(t *testing.T) {
 	}, nightTime.Add(5*time.Minute))
 	if err != nil || itCrit.Tier != TierInterrupt {
 		t.Fatalf("expected critical breach to bypass quiet hours, got: %+v (err=%v)", itCrit, err)
+	}
+
+	// Verify DispatchPendingInterruptsUnified suppresses non-critical item-1 during quiet hours
+	// (even past 15m coalesce window) while delivering item-crit, then delivers item-1 in the morning.
+	nightDelivered, err := DispatchPendingInterruptsUnified(vaultDir, nightTime.Add(25*time.Minute), func(OutboxItem, string) (DispatchSurfaceOutcome, error) {
+		return DispatchSurfaceOutcome{ConsoleSurfaced: true, FrontDeskDelivered: true}, nil
+	})
+	if err != nil || len(nightDelivered) != 1 || nightDelivered[0].ID != "item-crit" {
+		t.Fatalf("expected only critical item delivered during quiet hours, got %+v (err=%v)", nightDelivered, err)
+	}
+	it1AfterNight, _ := GetByID(vaultDir, "item-1")
+	if it1AfterNight.Tier != TierInterrupt || it1AfterNight.Status != StatusPending {
+		t.Fatalf("expected item-1 held as TierInterrupt+StatusPending overnight, got %+v", it1AfterNight)
+	}
+
+	// Next morning at 08:00 UTC (outside 22:00-07:30 quiet hours): item-1 delivers cleanly to DECIDE!
+	morningTime := time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC)
+	morningDelivered, err := DispatchPendingInterruptsUnified(vaultDir, morningTime, func(OutboxItem, string) (DispatchSurfaceOutcome, error) {
+		return DispatchSurfaceOutcome{ConsoleSurfaced: true, FrontDeskDelivered: true}, nil
+	})
+	if err != nil || len(morningDelivered) != 1 || morningDelivered[0].ID != "item-1" {
+		t.Fatalf("expected held overnight item-1 delivered after quiet hours, got %+v (err=%v)", morningDelivered, err)
 	}
 
 	// 3. Duplicate topic within 4h cooldown -> suppressed to silent_ledger
@@ -77,21 +100,31 @@ func TestAttentionQuietHoursCooldownAndIdeasLifecycle(t *testing.T) {
 		t.Fatalf("expected duplicate topic within 4h to hit cooldown, got cooled=%v item=%+v err=%v", cooledDup, itDup, err)
 	}
 
-	// 4. PeekBriefItems -> LeaseBriefItems -> CommitBriefLease returns item-1 once, marks it delivered, and logs to reported.jsonl
+	// 4. PeekBriefItems -> LeaseBriefItems -> CommitBriefLease returns brief_rollup once, marks delivered, and logs to reported.jsonl
+	if _, _, err := Add(vaultDir, OutboxItem{
+		ID:          "item-rollup-1",
+		SourceSkill: "thesis-check",
+		Scope:       "ACME",
+		Tier:        TierBriefRollup,
+		Title:       "ACME Weekly Summary Digest",
+		Summary:     "Routine summary for Morning Brief.",
+	}, nightTime.Add(35*time.Minute)); err != nil {
+		t.Fatalf("Add item-rollup-1: %v", err)
+	}
 	briefAt := nightTime.Add(8 * time.Hour)
 	peeked, err := PeekBriefItems(vaultDir, briefAt)
-	if err != nil || len(peeked) != 1 || peeked[0].ID != "item-1" {
+	if err != nil || len(peeked) != 1 || peeked[0].ID != "item-rollup-1" {
 		t.Fatalf("expected 1 brief_rollup peeked, got %+v (err=%v)", peeked, err)
 	}
 	tok, _, leased, err := LeaseBriefItems(vaultDir, "conv-brief-1", 20*time.Minute, briefAt)
-	if err != nil || tok == "" || len(leased) != 1 || leased[0].ID != "item-1" {
+	if err != nil || tok == "" || len(leased) != 1 || leased[0].ID != "item-rollup-1" {
 		t.Fatalf("expected 1 brief_rollup leased, got tok=%q items=%+v (err=%v)", tok, leased, err)
 	}
 	committed, err := CommitBriefLease(vaultDir, tok, "conv-brief-1", briefAt)
-	if err != nil || len(committed) != 1 || committed[0].ID != "item-1" {
+	if err != nil || len(committed) != 1 || committed[0].ID != "item-rollup-1" {
 		t.Fatalf("expected 1 brief_rollup committed, got %+v (err=%v)", committed, err)
 	}
-	if digest := FormatReportedDigest(vaultDir, briefAt, 10); !strings.Contains(digest, "ACME 8-K Minor Update") {
+	if digest := FormatReportedDigest(vaultDir, briefAt, 10); !strings.Contains(digest, "ACME Weekly Summary Digest") {
 		t.Fatalf("expected committed brief_rollup in FormatReportedDigest, got:\n%s", digest)
 	}
 	peekAgain, err := PeekBriefItems(vaultDir, nightTime.Add(9*time.Hour))

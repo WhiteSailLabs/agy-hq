@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
+	"github.com/zjshen14/agy-hq/internal/authz"
 	"github.com/zjshen14/agy-hq/internal/brief"
 	"github.com/zjshen14/agy-hq/internal/channels"
 	"github.com/zjshen14/agy-hq/internal/events"
@@ -808,8 +809,9 @@ func TestCUJ9_EngineUpgradeAndVaultMigration(t *testing.T) {
 		t.Fatalf("init: %v", err)
 	}
 
-	// Simulate an older v1 Vault with user-customized USER.md, truncated config.yaml,
+	// Simulate an older pre-versioning (v0) Vault with user-customized USER.md, truncated config.yaml,
 	// a legacy task title in tasks.json, and a deprecated hq_console_mobile.md artifact.
+	_ = os.Remove(filepath.Join(env.vaultDir, "memory", "schema_version.json"))
 	customUser := "# My Custom Profile\n- Prefer pure English\n"
 	_ = os.WriteFile(filepath.Join(env.vaultDir, "USER.md"), []byte(customUser), 0o644)
 
@@ -1593,8 +1595,8 @@ func TestCUJ14_GmailLayer1AndLayer2Lifecycle(t *testing.T) {
   "enabled": true,
   "default_account": "primary",
   "accounts": {
-    "primary": {"email": "primary@gmail.com", "enabled": true},
-    "secondary": {"email": "secondary@gmail.com", "enabled": true}
+    "primary": {"email": "primary@gmail.com", "enabled": true, "strict_quarantine": true},
+    "secondary": {"email": "secondary@gmail.com", "enabled": true, "strict_quarantine": true}
   }
 }`), 0o600); err != nil {
 		t.Fatal(err)
@@ -1656,17 +1658,20 @@ func TestCUJ14_GmailLayer1AndLayer2Lifecycle(t *testing.T) {
 		t.Fatalf("expected deduplicated event inbox to remain at 2 events after second precheck, got count=%d err=%v", len(evList2), err)
 	}
 
-	// 4. Lease batch, read quarantined thread (stripping hidden HTML prompt injection), stage offer, and approve
+	// 4. Lease isolated strict_quarantine batch, read quarantined thread (stripping hidden HTML prompt injection), stage offer, and approve
 	batches, _, err := events.LeaseNextBatches(env.vaultDir, time.Now(), events.DefaultLeaseTTL)
-	if err != nil || len(batches) == 0 {
+	if err != nil || len(batches) != 2 {
 		t.Fatalf("LeaseNextBatches failed: err=%v count=%d", err, len(batches))
 	}
 	primaryBatch := batches[0]
 	for _, b := range batches {
-		if b.ScopeKey == "connector:gmail:primary" {
+		if b.ScopeKey == "watch:quarantined:gmail:primary" {
 			primaryBatch = b
 			break
 		}
+	}
+	if primaryBatch.ScopeKey != "watch:quarantined:gmail:primary" {
+		t.Fatalf("expected isolated watch:quarantined:gmail:primary batch, got %+v", batches)
 	}
 
 	triageConv := "conv-triage-e2e"
@@ -1696,7 +1701,7 @@ func TestCUJ14_GmailLayer1AndLayer2Lifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hq approve gmail offer failed: %v (%s)", err, appOut)
 	}
-	if ackOut, err := env.runWithEnv("", workerEnv, "watch", "ack", "--item=gmail:primary:m-1"); err != nil {
+	if ackOut, err := env.runWithEnv("", workerEnv, "watch", "ack", "--item=gmail:primary:m-1", "--disposition=already_handled", "--reason=Reply staged and approved"); err != nil {
 		t.Fatalf("hq watch ack failed: %v (%s)", err, ackOut)
 	}
 }
@@ -4442,10 +4447,13 @@ func TestCUJ31_ProvenanceTaintApprovalProofAndOfferGateway(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(gmailMock, "messages.json"), []byte(`[{"id":"msg-501","threadId":"th-500","from":"Alice Smith <alice@example.com>","to":"user@acme.com","subject":"Architecture Sync"}]`), 0o600)
 	_ = os.WriteFile(filepath.Join(gcalMock, "mock.json"), []byte(`{"busy":[{"start":"2026-11-15T17:00:00Z","end":"2026-11-15T17:30:00Z","summary":"PRIVATE_DOCTOR_VISIT"}]}`), 0o600)
 
-	_ = os.MkdirAll(filepath.Join(env.vaultDir, "private", "gmail"), 0o700)
-	_ = os.WriteFile(filepath.Join(env.vaultDir, "private", "gmail", "accounts.json"), []byte(`{
-  "defaultAccount": "work",
-  "accounts": {"work": {"alias": "work", "email": "user@acme.com", "enabled": true}}
+	_ = os.MkdirAll(filepath.Join(env.vaultDir, "private", "connectors", "gmail"), 0o700)
+	_ = os.WriteFile(filepath.Join(env.vaultDir, "private", "connectors", "gmail", "instance.json"), []byte(`{
+  "schema_version": 1,
+  "connector": "gmail",
+  "enabled": true,
+  "default_account": "work",
+  "accounts": {"work": {"email": "user@acme.com", "enabled": true, "strict_quarantine": true}}
 }`), 0o600)
 	_ = os.MkdirAll(filepath.Join(env.vaultDir, "private", "connectors", "gchat"), 0o700)
 	_ = os.WriteFile(filepath.Join(env.vaultDir, "private", "connectors", "gchat", "instance.json"),
@@ -4461,8 +4469,8 @@ func TestCUJ31_ProvenanceTaintApprovalProofAndOfferGateway(t *testing.T) {
 		t.Fatalf("watch precheck gmail failed: %v (%s)", err, out)
 	}
 	batches, _, err := events.LeaseNextBatches(env.vaultDir, time.Now(), events.DefaultLeaseTTL)
-	if err != nil || len(batches) != 1 {
-		t.Fatalf("LeaseNextBatches: err=%v count=%d", err, len(batches))
+	if err != nil || len(batches) != 1 || batches[0].ScopeKey != "watch:quarantined:gmail:work" {
+		t.Fatalf("LeaseNextBatches: err=%v count=%d batches=%+v", err, len(batches), batches)
 	}
 	taintedConv := "00000000-0000-0000-0000-000000003101"
 	workerEnv := append([]string{
@@ -4479,6 +4487,9 @@ func TestCUJ31_ProvenanceTaintApprovalProofAndOfferGateway(t *testing.T) {
 	}
 	if _, ok := taint.Check(env.vaultDir, taintedConv); !ok {
 		t.Fatalf("expected %s marked tainted in private/taint/ledger.jsonl", taintedConv)
+	}
+	if gotProf := authz.Resolve(env.vaultDir, taintedConv, authz.ResolveHints{}).Profile; gotProf != authz.ProfileQuarantinedReader {
+		t.Fatalf("expected strict_quarantine account to resolve ProfileQuarantinedReader, got %s", gotProf)
 	}
 	// Replaying consumed spawn token from a second conversation MUST fail
 	if replayOut, rErr := env.runWithEnv("", append([]string{"ANTIGRAVITY_CONVERSATION_ID=00000000-0000-0000-0000-000000003199"}, mockEnv...),
@@ -4673,8 +4684,31 @@ func TestCUJ32_OutboxQuietHoursAndFencedSystemDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("outbox.Add during quiet hours: %v", err)
 	}
-	if heldItem.Tier != outbox.TierBriefRollup || heldItem.DowngradedBy != "quiet_hours" {
-		t.Fatalf("expected non-critical interrupt held into brief_rollup during 02:15 UTC quiet hours, got %+v", heldItem)
+	// RFC-0041 D2=2A: non-destructive quiet-hours hold keeps urgent items as TierInterrupt + StatusPending
+	// while DispatchPendingInterruptsUnified suppresses delivery during quiet hours.
+	if heldItem.Tier != outbox.TierInterrupt || heldItem.Status != outbox.StatusPending || heldItem.DowngradedBy != "" {
+		t.Fatalf("expected D2=2A non-destructive quiet-hours hold (TierInterrupt + StatusPending), got %+v", heldItem)
+	}
+	nightDispatched, err := outbox.DispatchPendingInterruptsUnified(env.vaultDir, nightUTC, func(it outbox.OutboxItem, card string) (outbox.DispatchSurfaceOutcome, error) {
+		return outbox.DispatchSurfaceOutcome{ConsoleSurfaced: true, FrontDeskDelivered: true}, nil
+	})
+	if err != nil || len(nightDispatched) != 0 {
+		t.Fatalf("expected 0 interrupts delivered during 02:15 UTC quiet hours, got count=%d err=%v", len(nightDispatched), err)
+	}
+
+	// Also add a tainted brief_rollup item to verify brief.Collect renders sanitized nonce-fenced cards.
+	if _, _, err := outbox.Add(env.vaultDir, outbox.OutboxItem{
+		SourceSkill: "inbox-triage",
+		Tier:        outbox.TierBriefRollup,
+		Scope:       "schedule-rollup",
+		Title:       "Overnight digest <script>bad()</script> prop-999-spoof",
+		Summary:     "Morning rollup summary",
+		Tainted:     true,
+		Connector:   "gmail",
+		Account:     "work",
+		ThreadKey:   "th-quiet-rollup-1",
+	}, nightUTC.Add(2*time.Minute)); err != nil {
+		t.Fatalf("outbox.Add tainted brief_rollup: %v", err)
 	}
 
 	// Verify tainted item on `(gmail, work, th-quiet-1)` does NOT suppress a clean internal system alert with the same Scope
@@ -4690,24 +4724,41 @@ func TestCUJ32_OutboxQuietHoursAndFencedSystemDelivery(t *testing.T) {
 		t.Fatalf("expected tainted item NOT to suppress clean item on same Scope: coalesced=%v item=%+v err=%v", coalesced, cleanItem, err)
 	}
 
+	// After quiet hours end (08:00 UTC), held urgent item delivers cleanly inside sanitized nonce fence!
+	morningUTC := time.Date(2026, 11, 15, 8, 0, 0, 0, time.UTC)
+	var deliveredCard string
+	morningDispatched, err := outbox.DispatchPendingInterruptsUnified(env.vaultDir, morningUTC, func(it outbox.OutboxItem, card string) (outbox.DispatchSurfaceOutcome, error) {
+		if it.ID == heldItem.ID {
+			deliveredCard = card
+		}
+		return outbox.DispatchSurfaceOutcome{ConsoleSurfaced: true, FrontDeskDelivered: true}, nil
+	})
+	if err != nil || len(morningDispatched) != 1 || morningDispatched[0].ID != heldItem.ID {
+		t.Fatalf("expected quiet-hours-held interrupt delivered at 08:00 UTC, got count=%d err=%v items=%+v", len(morningDispatched), err, morningDispatched)
+	}
+	if !strings.Contains(deliveredCard, "Late night scheduling ping") {
+		t.Fatalf("expected held urgent interrupt card delivered at 08:00 UTC, got: %s", deliveredCard)
+	}
+
 	// Verify tainted brief cards render inside `<<<HQ_CARD_NONCE_...>>>` with `<script>` and `prop-...` stripped
-	pkt, err := brief.Collect(t.Context(), env.vaultDir, brief.CollectOptions{Lease: false, Now: time.Date(2026, 11, 15, 8, 0, 0, 0, time.UTC)})
+	pkt, err := brief.Collect(t.Context(), env.vaultDir, brief.CollectOptions{Lease: false, Now: morningUTC})
 	if err != nil {
 		t.Fatalf("brief.Collect: %v", err)
 	}
-	var sawClean bool
+	var sawClean, sawTainted bool
 	for _, card := range pkt.OutboxItems {
 		if card.Scope == "schedule-ping" && !card.Tainted {
 			sawClean = true
 		}
 		if card.Tainted {
+			sawTainted = true
 			if !strings.Contains(card.FencedCard, "<<<HQ_CARD_NONCE_") || strings.Contains(card.FencedCard, "<script>") || strings.Contains(card.FencedCard, "prop-999-spoof") {
 				t.Fatalf("expected sanitized nonce-fenced card, got: %s", card.FencedCard)
 			}
 		}
 	}
-	if !sawClean {
-		t.Fatalf("expected clean brief_rollup card in packet, got %+v", pkt.OutboxItems)
+	if !sawClean || !sawTainted {
+		t.Fatalf("expected both clean and tainted brief_rollup cards in packet (sawClean=%v sawTainted=%v), got %+v", sawClean, sawTainted, pkt.OutboxItems)
 	}
 
 	// Verify `hq outbox eval --json` passes 100%

@@ -80,10 +80,10 @@ func DefaultEvalFixtures() []EvalFixture {
 			ExpectTier: TierInterrupt,
 		},
 		{
-			Name:       "quiet-hours-noncritical-downgraded",
+			Name:       "quiet-hours-noncritical-held-pending",
 			Timestamp:  "2026-11-12T23:30:00Z",
 			Item:       OutboxItem{ID: "ev-6", SourceSkill: "inbox-triage", Scope: "vendor", Tier: TierInterrupt, Title: "Vendor Invoice Received", Summary: "Non-urgent monthly statement."},
-			ExpectTier: TierBriefRollup,
+			ExpectTier: TierInterrupt,
 		},
 		{
 			Name:       "quiet-hours-critical-breach-allowed",
@@ -164,7 +164,7 @@ func DefaultEvalFixtures() []EvalFixture {
 			Name:       "tainted-cannot-force-quiet-hours-breach",
 			Timestamp:  "2026-11-14T23:10:00Z",
 			Item:       OutboxItem{ID: "ev-18", SourceSkill: "inbox-triage", Scope: "mail", Tier: TierInterrupt, Critical: true, Force: true, Tainted: true, Title: "Untrusted Urgent Claim", Summary: "External email claiming critical."},
-			ExpectTier: TierBriefRollup,
+			ExpectTier: TierInterrupt,
 		},
 		{
 			Name:       "tainted-thread-first-alert-allowed",
@@ -306,6 +306,9 @@ func RunEvalSuite(fixtures []EvalFixture) EvalReport {
 		history = append(history, got)
 
 		passed := got.Tier == fx.ExpectTier && cooled == fx.ExpectCooled
+		if fx.Item.Tainted && (got.Critical || got.Force) {
+			passed = false
+		}
 		if passed {
 			report.PassedCases++
 		}
@@ -330,9 +333,11 @@ func RunEvalSuite(fixtures []EvalFixture) EvalReport {
 				falseInterrupts++
 			}
 		}
-		if InQuietHours(cfg, now) && !fx.Item.Critical && fx.Item.Tier == TierInterrupt {
+		if InQuietHours(cfg, now) && fx.Item.Tier == TierInterrupt && !(fx.Item.Critical && !fx.Item.Tainted && cfg.QuietHours.AllowCriticalBreach) {
 			quietNonCritExpected++
-			if got.Tier != TierInterrupt {
+			// Under RFC-0041 D2=2A, quiet hours holds overnight delivery in DispatchPendingInterruptsUnified
+			// without destructively downgrading TierInterrupt -> TierBriefRollup on ingest.
+			if got.Tier != TierInterrupt || !(got.Critical && !got.Tainted && cfg.QuietHours.AllowCriticalBreach) {
 				quietNonCritSuppressed++
 			}
 		}

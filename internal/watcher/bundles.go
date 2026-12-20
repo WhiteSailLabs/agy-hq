@@ -39,6 +39,8 @@ type ContextBundle struct {
 	Account        string            `json:"account"`
 	ThreadKey      string            `json:"thread_key"`
 	SubjectOrRoom  string            `json:"subject_or_room,omitempty"`
+	Sender         string            `json:"sender,omitempty"`
+	Snippet        string            `json:"snippet,omitempty"`
 	TopOfMindHits  []string          `json:"top_of_mind_hits,omitempty"`
 	GoalExcerpts   []string          `json:"goal_excerpts,omitempty"`
 	EntityExcerpts []string          `json:"entity_excerpts,omitempty"`
@@ -267,8 +269,14 @@ func loadExplicitRuleExcerpts(vaultDir string) []string {
 }
 
 // BuildAndSaveContextBundle constructs and atomically stores a gzip+base64 ContextBundle under
-// `<vault>/private/watch_stage/bundles/<hash>.json` (0700/0600). No-op when no context matches.
+// `<vault>/private/watch_stage/bundles/<hash>.json` (0700/0600).
 func BuildAndSaveContextBundle(vaultDir, connID, account, threadKey, subject, sender string, itemMeta map[string]string, now time.Time) (string, error) {
+	return BuildAndSaveContextBundleWithSnippet(vaultDir, connID, account, threadKey, subject, sender, "", itemMeta, now)
+}
+
+// BuildAndSaveContextBundleWithSnippet constructs and atomically stores a gzip+base64 ContextBundle
+// including an optional bounded sanitized snippet for Step 1 watch manifest hydration.
+func BuildAndSaveContextBundleWithSnippet(vaultDir, connID, account, threadKey, subject, sender, snippet string, itemMeta map[string]string, now time.Time) (string, error) {
 	if strings.TrimSpace(vaultDir) == "" || strings.TrimSpace(connID) == "" || strings.TrimSpace(threadKey) == "" {
 		return "", nil
 	}
@@ -283,6 +291,8 @@ func BuildAndSaveContextBundle(vaultDir, connID, account, threadKey, subject, se
 		Account:        account,
 		ThreadKey:      threadKey,
 		SubjectOrRoom:  SanitizeBoundedSubject(subject, 160),
+		Sender:         SanitizeBoundedSubject(sender, 128),
+		Snippet:        SanitizeBoundedSubject(SanitizeUntrustedBody(snippet), MaxManifestSnippetRunes),
 		TopOfMindHits:  matchTopOfMindLabels(loadTopOfMindLite(vaultDir), hay, maxBundleTopHits),
 		GoalExcerpts:   matchGoalExcerpts(vaultDir, hay),
 		EntityExcerpts: matchEntityExcerpts(vaultDir, hay),
@@ -300,7 +310,9 @@ func BuildAndSaveContextBundle(vaultDir, connID, account, threadKey, subject, se
 			bundle.ItemMeta = cleanMeta
 		}
 	}
-	if len(bundle.TopOfMindHits) == 0 && len(bundle.GoalExcerpts) == 0 && len(bundle.EntityExcerpts) == 0 && len(bundle.ExplicitRules) == 0 && len(bundle.FreebusySlots) == 0 && len(bundle.ItemMeta) == 0 {
+	if bundle.SubjectOrRoom == "" && bundle.Sender == "" && bundle.Snippet == "" &&
+		len(bundle.TopOfMindHits) == 0 && len(bundle.GoalExcerpts) == 0 && len(bundle.EntityExcerpts) == 0 &&
+		len(bundle.ExplicitRules) == 0 && len(bundle.FreebusySlots) == 0 && len(bundle.ItemMeta) == 0 {
 		return "", nil
 	}
 	raw, err := json.Marshal(bundle)
@@ -382,9 +394,10 @@ func LoadContextBundle(vaultDir, connID, account, threadKey string, now time.Tim
 }
 
 // FormatContextBundleSection formats a trusted daemon-staged ContextBundle placed outside the untrusted thread fence.
+// Omits volatile staged timestamps to preserve prompt prefix-cache stability (RFC-0041 §3.4).
 func FormatContextBundleSection(b ContextBundle) string {
 	var out strings.Builder
-	fmt.Fprintf(&out, "\n[Trusted Daemon-Staged Context Bundle · %s:%s thread=%s · staged=%s]", b.Connector, b.Account, b.ThreadKey, b.StagedAt)
+	fmt.Fprintf(&out, "\n[Trusted Daemon-Staged Context Bundle · %s:%s thread=%s]", b.Connector, b.Account, b.ThreadKey)
 	if len(b.TopOfMindHits) > 0 {
 		out.WriteString("\n- Top-of-Mind: " + strings.Join(b.TopOfMindHits, "; "))
 	}

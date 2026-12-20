@@ -36,6 +36,7 @@ type MonitorHealthSummary struct {
 	HeartbeatStale       bool                  `json:"heartbeatStale,omitempty"`
 	Connectors           []ConnectorHealthItem `json:"connectors,omitempty"`
 	NightlyConsolidation string                `json:"nightlyConsolidation,omitempty"`
+	PipelineHealth       PipelineHealthReport  `json:"pipelineHealth"`
 }
 
 const daemonHeartbeatStaleThreshold = 30 * time.Minute
@@ -176,6 +177,7 @@ func BuildMonitorHealthSummary(vaultDir string, now time.Time) MonitorHealthSumm
 	if RegisteredDreamHealthSummary != nil {
 		sum.NightlyConsolidation = RegisteredDreamHealthSummary(vaultDir, now)
 	}
+	sum.PipelineHealth = EvaluatePipelineHealth(vaultDir, now)
 	return sum
 }
 
@@ -242,6 +244,9 @@ func (s MonitorHealthSummary) FormatLine(now time.Time) string {
 	}
 	if strings.TrimSpace(s.NightlyConsolidation) != "" {
 		tail = append(tail, strings.TrimSpace(s.NightlyConsolidation))
+	}
+	if s.PipelineHealth.HasBreaches() && strings.TrimSpace(s.PipelineHealth.SummaryLine) != "" {
+		tail = append(tail, "pipeline: "+strings.TrimSpace(s.PipelineHealth.SummaryLine))
 	}
 	if len(tail) == 0 {
 		return daemonPart

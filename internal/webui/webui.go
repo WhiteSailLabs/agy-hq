@@ -82,6 +82,7 @@ type DashboardState struct {
 	Delegates      delegates.DashboardSummary     `json:"delegates,omitempty"`
 	TodayTurns     []hooks.JournalEntry           `json:"todayTurns"`
 	Health         []doctor.CheckResult           `json:"health"`
+	PipelineHealth kernel.PipelineHealthReport    `json:"pipelineHealth"`
 	ProactiveV3    ProactiveV3State               `json:"proactiveV3,omitempty"`
 	NeedsMe        *NeedsMeClientPayload          `json:"needsMe,omitempty"`
 	NeedsMeHTML    string                         `json:"needsMeHTML,omitempty"`
@@ -567,6 +568,8 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 	registerProactiveV3Routes(mux, vaultDir, csrfToken)
 	registerMemoryRoutes(mux, vaultDir, csrfToken)
 	registerVoiceCallRoutes(mux, vaultDir, csrfToken)
+	mux.HandleFunc("/api/watch/poll", handleWatchPoll(vaultDir, csrfToken))
+	mux.HandleFunc("/api/prepared/research", handlePreparedResearch(vaultDir, csrfToken))
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		state := loadStateCached(vaultDir)
@@ -797,6 +800,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 	fd, hasFD := kernel.GetFrontDesk(vaultDir)
 	schedules := buildScheduleSummaries(vaultDir, tasks, fd, hasFD)
 	bridgeSummaries, _ := channels.ListBridgeSummaries(vaultDir)
+	pipelineHealth := kernel.EvaluatePipelineHealth(vaultDir, now)
 	st := DashboardState{
 		VaultDir:       vaultDir,
 		UpdatedAt:      now.Format("15:04:05"),
@@ -818,7 +822,8 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		Delegates:      delegates.LoadDashboardSummary(vaultDir),
 		TodayTurns:     turns,
 		Health:         health,
-		NeedsMe:        buildNeedsMePayload(nmView),
+		PipelineHealth: pipelineHealth,
+		NeedsMe:        buildNeedsMePayload(nmView, pipelineHealth),
 		NeedsMeView:    nmView,
 		FlashResult:    flashMsg,
 		TaskSelection:  sel,
@@ -837,28 +842,6 @@ func buildScheduleSummaries(vaultDir string, allTasks []kernel.ActiveTask, fd ke
 	cfg, _ := kernel.LoadEffectiveTriggers(vaultDir)
 	cursors := kernel.LoadTriggerCursors(vaultDir)
 	daemonActive := kernel.IsDaemonActiveFast(vaultDir)
-
-	findLatestConv := func(schedID, mode string) string {
-		var bestConv, bestTS string
-		gkPrefix := "auto-gatekeeper-" + schedID + "-"
-		for _, t := range allTasks {
-			if strings.TrimSpace(t.ConversationID) == "" {
-				continue
-			}
-			matched := strings.HasPrefix(t.TaskSlug, gkPrefix)
-			if !matched && schedID == "gmail-inbox-watch" && strings.HasPrefix(t.TaskSlug, "auto-watch-gmail-") {
-				matched = true
-			}
-			if matched && (bestConv == "" || t.LastUpdatedAt > bestTS) {
-				bestConv = t.ConversationID
-				bestTS = t.LastUpdatedAt
-			}
-		}
-		if bestConv == "" && mode == "front_desk_cron" && hasFD {
-			return fd.ConversationID
-		}
-		return bestConv
-	}
 
 	watchRep, _ := watcher.InspectStatus(context.Background(), vaultDir, "", "", time.Now())
 	watcherWarnByConn := make(map[string]string)
@@ -881,10 +864,8 @@ func buildScheduleSummaries(vaultDir string, allTasks []kernel.ActiveTask, fd ke
 				runner = fmt.Sprintf("hq daemon (%s)", mode)
 			}
 			lastStatus := cur.LastStatus
-			if s.ID == "gmail-inbox-watch" {
-				if wWarn := watcherWarnByConn["gmail"]; wWarn != "" {
-					lastStatus = wWarn
-				}
+			if wWarn := watcherWarningForSchedule(s, watcherWarnByConn); wWarn != "" {
+				lastStatus = wWarn
 			}
 			rows = append(rows, ScheduleSummaryRow{
 				ID:              s.ID,
@@ -899,7 +880,7 @@ func buildScheduleSummaries(vaultDir string, allTasks []kernel.ActiveTask, fd ke
 				LastStatus:      lastStatus,
 				SkipsCount:      cur.SkipsCount,
 				LastError:       cur.LastError,
-				LatestConvID:    findLatestConv(s.ID, mode),
+				LatestConvID:    findScheduleLatestConv(s, allTasks, fd, hasFD),
 			})
 		}
 	}
@@ -1021,6 +1002,7 @@ var pageTmpl = template.Must(template.Must(template.New("console").Funcs(console
 
 func renderHTML(w http.ResponseWriter, state DashboardState) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", consolePageCSP)
 	w.Header().Set("Cache-Control", "no-store")
 	_ = pageTmpl.Execute(w, state)
 }

@@ -42,6 +42,17 @@ func effectiveEvidence(it outbox.OutboxItem) []outbox.EvidenceRef {
 	return ev
 }
 
+func deepResearchAction(itemID, slot string) CardAction {
+	return CardAction{
+		Verb:      "deep_research",
+		Label:     "Deep Research",
+		Slot:      slot,
+		Class:     "mutate",
+		Origin:    "builtin",
+		TargetKey: itemID,
+	}
+}
+
 func buildItemEntry(it outbox.OutboxItem, res outbox.ClassifyResult, now time.Time) ItemEntry {
 	rev := it.Revision
 	if rev < 1 {
@@ -73,19 +84,29 @@ func buildItemEntry(it outbox.OutboxItem, res outbox.ClassifyResult, now time.Ti
 		tag = "local"
 	}
 	inNextBrief := it.Tier == outbox.TierBriefRollup && (it.Status == outbox.StatusPending || res.DueWake)
+	recommendation := store.TruncateRunesWithSuffix(strings.TrimSpace(it.PrepSummary), 160, "...")
+	// Closed Ring-0 deep_research verb on LATER cards only; strictly excluded from SIGN donors (RT-9).
+	var actions []CardAction
+	switch res.Disposition {
+	case outbox.DispFYI, outbox.DispNotice, outbox.DispIdea, outbox.DispSnoozed:
+		actions = []CardAction{deepResearchAction(it.ID, "quiet")}
+	}
 	return ItemEntry{
-		Item:           it,
-		Result:         res,
-		Rev:            fmt.Sprintf("%d", rev),
-		CleanWhyNow:    StripPrecheckWhyNow(it.WhyNow),
-		SignalLabels:   mapSignalFlags(it.SignalFlags),
-		SourceTag:      tag,
-		AgeAt:          ageAt,
-		AgeFallback:    ageFallback,
-		HasBrief:       strings.TrimSpace(it.BriefRelPath) != "",
-		InNextBrief:    inNextBrief,
-		InlineEvidence: inlineEv,
-		ExtraEvidence:  extraEv,
+		Item:              it,
+		Result:            res,
+		Rev:               fmt.Sprintf("%d", rev),
+		Recommendation:    recommendation,
+		LikelyHandledHint: it.LikelyHandledHint,
+		CleanWhyNow:       StripPrecheckWhyNow(it.WhyNow),
+		SignalLabels:      mapSignalFlags(it.SignalFlags),
+		SourceTag:         tag,
+		AgeAt:             ageAt,
+		AgeFallback:       ageFallback,
+		HasBrief:          strings.TrimSpace(it.BriefRelPath) != "",
+		InNextBrief:       inNextBrief,
+		InlineEvidence:    inlineEv,
+		ExtraEvidence:     extraEv,
+		Actions:           actions,
 	}
 }
 
@@ -413,6 +434,7 @@ func buildTimedOutCards(vaultDir string, recs []approvals.InterventionRecord, do
 
 func buildAskCard(entry ItemEntry, now time.Time) Card {
 	it := entry.Item
+	recommendation := store.TruncateRunesWithSuffix(strings.TrimSpace(it.PrepSummary), 160, "...")
 	body := strings.TrimSpace(it.InShort)
 	if body == "" {
 		body = strings.TrimSpace(it.PrepSummary)
@@ -466,44 +488,46 @@ func buildAskCard(entry ItemEntry, now time.Time) Card {
 	freshTS, _ := outbox.FreshClock(it)
 	cpItem := it
 	return Card{
-		ID:             it.ID,
-		Kind:           "ask",
-		Rev:            entry.Rev,
-		ItemRev:        it.Revision,
-		Title:          strings.TrimSpace(it.Title),
-		Body:           body,
-		WhyNow:         entry.CleanWhyNow,
-		SourceTag:      entry.SourceTag,
-		Tainted:        it.Tainted,
-		Critical:       it.Critical,
-		RailTone:       railTone,
-		Overdue:        overdue,
-		DueSoon:        dueSoon,
-		Urgent:         urgent,
-		DeadlineAt:     dlAt,
-		DeadlineText:   dlText,
-		DeadlineChip:   dlChip,
-		MootHint:       entry.Result.MootHint,
-		DraftDiscarded: entry.Result.DraftDiscarded,
-		AgeAt:          entry.AgeAt,
-		AgeFallback:    entry.AgeFallback,
-		HasBrief:       entry.HasBrief,
-		BriefItemID:    it.ID,
-		SignalLabels:   entry.SignalLabels,
-		InlineEvidence: entry.InlineEvidence,
-		ExtraEvidence:  entry.ExtraEvidence,
-		Updates:        it.Updates,
-		Status:         it.Status,
-		Mutable:        mutable,
-		MuteKey:        muteKey,
-		Item:           &cpItem,
-		Actions:        actions,
-		sortOverdue:    overdue,
-		sortDueSoon:    dueSoon,
-		sortDeadline:   dlTS,
-		sortCritTrust:  it.Critical && !it.Tainted,
-		sortFresh:      freshTS,
-		sortRelevance:  it.RelevanceScore,
+		ID:                it.ID,
+		Kind:              "ask",
+		Rev:               entry.Rev,
+		ItemRev:           it.Revision,
+		Title:             strings.TrimSpace(it.Title),
+		Recommendation:    recommendation,
+		Body:              body,
+		WhyNow:            entry.CleanWhyNow,
+		SourceTag:         entry.SourceTag,
+		Tainted:           it.Tainted,
+		Critical:          it.Critical,
+		RailTone:          railTone,
+		Overdue:           overdue,
+		DueSoon:           dueSoon,
+		Urgent:            urgent,
+		DeadlineAt:        dlAt,
+		DeadlineText:      dlText,
+		DeadlineChip:      dlChip,
+		MootHint:          entry.Result.MootHint,
+		LikelyHandledHint: it.LikelyHandledHint,
+		DraftDiscarded:    entry.Result.DraftDiscarded,
+		AgeAt:             entry.AgeAt,
+		AgeFallback:       entry.AgeFallback,
+		HasBrief:          entry.HasBrief,
+		BriefItemID:       it.ID,
+		SignalLabels:      entry.SignalLabels,
+		InlineEvidence:    entry.InlineEvidence,
+		ExtraEvidence:     entry.ExtraEvidence,
+		Updates:           it.Updates,
+		Status:            it.Status,
+		Mutable:           mutable,
+		MuteKey:           muteKey,
+		Item:              &cpItem,
+		Actions:           actions,
+		sortOverdue:       overdue,
+		sortDueSoon:       dueSoon,
+		sortDeadline:      dlTS,
+		sortCritTrust:     it.Critical && !it.Tainted,
+		sortFresh:         freshTS,
+		sortRelevance:     it.RelevanceScore,
 	}
 }
 
@@ -590,14 +614,17 @@ func buildAskActions(it outbox.OutboxItem, liveDecs []outbox.DecisionOption, ext
 			// StaticCLI intentionally omitted per §5.3 (no mute-creating CLI; field retained for CLI JSON compatibility).
 		})
 	}
-	actions = append(actions, CardAction{
-		Verb:      "copy_id",
-		Label:     "Copy item ID",
-		Slot:      "overflow",
-		Class:     "nav",
-		Origin:    "builtin",
-		TargetKey: it.ID,
-	})
+	actions = append(actions,
+		deepResearchAction(it.ID, "overflow"),
+		CardAction{
+			Verb:      "copy_id",
+			Label:     "Copy item ID",
+			Slot:      "overflow",
+			Class:     "nav",
+			Origin:    "builtin",
+			TargetKey: it.ID,
+		},
+	)
 	return actions
 }
 
@@ -707,15 +734,22 @@ func buildWaitCard(ow kernel.OverdueWaitingSummary, donor *ItemEntry, now time.T
 			TargetKey: cardID,
 		},
 	)
+	var recommendation string
+	var likelyHandled bool
 	if donor != nil {
-		actions = append(actions, CardAction{
-			Verb:      "open_in_work",
-			Label:     "Open goal in Work",
-			Slot:      "overflow",
-			Class:     "nav",
-			Origin:    "builtin",
-			TargetKey: "goal:" + ow.GoalSlug,
-		})
+		recommendation = store.TruncateRunesWithSuffix(strings.TrimSpace(donor.Item.PrepSummary), 160, "...")
+		likelyHandled = donor.Item.LikelyHandledHint
+		actions = append(actions,
+			CardAction{
+				Verb:      "open_in_work",
+				Label:     "Open goal in Work",
+				Slot:      "overflow",
+				Class:     "nav",
+				Origin:    "builtin",
+				TargetKey: "goal:" + ow.GoalSlug,
+			},
+			deepResearchAction(donor.Item.ID, "overflow"),
+		)
 	}
 	title := fmt.Sprintf("Waiting on %s", strings.TrimSpace(w.Counterparty))
 	if strings.TrimSpace(w.Summary) != "" {
@@ -744,30 +778,32 @@ func buildWaitCard(ow kernel.OverdueWaitingSummary, donor *ItemEntry, now time.T
 	}
 	cpOW := ow
 	return Card{
-		ID:            cardID,
-		Kind:          "wait",
-		Rev:           rev,
-		Title:         title,
-		Body:          body,
-		SourceTag:     "goal · waiting",
-		RailTone:      "danger",
-		Overdue:       overdue,
-		Urgent:        overdue,
-		DeadlineAt:    w.FollowUpAfter,
-		DeadlineText:  dlText,
-		DeadlineChip:  "overdue",
-		AgeAt:         ageAt,
-		AgeFallback:   ageFallback,
-		Mutable:       true,
-		MuteKey:       muteKey,
-		AbsorbKey:     absorbKey,
-		Wait:          &cpOW,
-		Donor:         donor,
-		Actions:       actions,
-		sortOverdue:   overdue,
-		sortDeadline:  dlTS,
-		sortCritTrust: w.Priority,
-		sortFresh:     dlTS,
+		ID:                cardID,
+		Kind:              "wait",
+		Rev:               rev,
+		Title:             title,
+		Recommendation:    recommendation,
+		Body:              body,
+		SourceTag:         "goal · waiting",
+		RailTone:          "danger",
+		Overdue:           overdue,
+		Urgent:            overdue,
+		DeadlineAt:        w.FollowUpAfter,
+		DeadlineText:      dlText,
+		DeadlineChip:      "overdue",
+		LikelyHandledHint: likelyHandled,
+		AgeAt:             ageAt,
+		AgeFallback:       ageFallback,
+		Mutable:           true,
+		MuteKey:           muteKey,
+		AbsorbKey:         absorbKey,
+		Wait:              &cpOW,
+		Donor:             donor,
+		Actions:           actions,
+		sortOverdue:       overdue,
+		sortDeadline:      dlTS,
+		sortCritTrust:     w.Priority,
+		sortFresh:         dlTS,
 	}
 }
 

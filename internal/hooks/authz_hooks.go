@@ -135,13 +135,17 @@ func matchCorePluginSkillPath(vaultDir string, roots hostpaths.Roots, rawPath st
 }
 
 // renderAuthzTaintedSessionBanner formats the SessionStart banner and hard byte cap
-// for all tainted profiles (fail_closed, classifier, quarantined_reader, scoped_delegate).
-func renderAuthzTaintedSessionBanner(pol authz.SessionPolicy, existingZone2 []string) (string, int) {
+// for all tainted profiles (fail_closed, classifier, quarantined_reader, scoped_delegate, background_read_only).
+func renderAuthzTaintedSessionBanner(vaultDir string, pol authz.SessionPolicy, existingZone2 []string) (string, int) {
 	switch pol.Profile {
+	case authz.ProfileBackgroundReadOnly:
+		return renderBackgroundReadOnlySessionBanner(vaultDir)
+
 	case authz.ProfileFailClosed:
+		reason := stripTrailingTaintTimestamp(pol.TaintReason)
 		body := "[agy-hq Session Context Loaded]\n\n" +
 			"## ⛔ Fail-Closed Session (TAINTED)\n" +
-			fmt.Sprintf("- **Profile:** `fail_closed` (%s)\n", pol.TaintReason) +
+			fmt.Sprintf("- **Profile:** `fail_closed` (%s)\n", reason) +
 			"- **Restrictions:** All tools are denied in this session because its authorization grant expired, could not be verified, or failed closed. Stop immediately without attempting tool calls."
 		return capSessionEnvelope(body, vault.MaxSessionTaintBytes), vault.MaxSessionTaintBytes
 
@@ -164,7 +168,7 @@ func renderAuthzTaintedSessionBanner(pol authz.SessionPolicy, existingZone2 []st
 	case authz.ProfileScopedDelegate:
 		g := pol.Grant
 		if g == nil {
-			return renderAuthzTaintedSessionBanner(authz.SessionPolicy{
+			return renderAuthzTaintedSessionBanner(vaultDir, authz.SessionPolicy{
 				Profile:     authz.ProfileFailClosed,
 				Tainted:     true,
 				TaintReason: "missing_delegate_grant",

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
@@ -33,8 +34,10 @@ const (
 	DefaultMaxAttempts      = 5
 	DefaultLeaseTTL         = 15 * time.Minute
 	DedupArchiveWindow      = 7 * 24 * time.Hour
-	MaxBatchEvents          = 8
-	MaxCoalescedWatchEvents = 40
+	MaxBatchEvents          = 25
+	MaxUnifiedBatchThreads  = MaxBatchEvents
+	MaxCoalescedWatchEvents = 60
+	MaxUnifiedBatchEvents   = MaxCoalescedWatchEvents
 )
 
 // Event models a single trigger or continuation row in local/memory/events.json.
@@ -359,6 +362,16 @@ func Enqueue(vaultDir string, ev Event, now time.Time) (Event, bool, error) {
 
 // EnqueueBatch atomically validates, deduplicates, and persists multiple Events in a single RankEvents lock + atomic write.
 func EnqueueBatch(vaultDir string, evs []Event, now time.Time) (stored []Event, dedupCount int, err error) {
+	return enqueueBatchInternal(vaultDir, evs, now, true)
+}
+
+// EnqueueBatchNoWake atomically validates, deduplicates, and persists multiple Events without signaling
+// the daemon wake channel so callers can commit cursors and pre-stage payloads before calling TriggerWake().
+func EnqueueBatchNoWake(vaultDir string, evs []Event, now time.Time) (stored []Event, dedupCount int, err error) {
+	return enqueueBatchInternal(vaultDir, evs, now, false)
+}
+
+func enqueueBatchInternal(vaultDir string, evs []Event, now time.Time, wake bool) (stored []Event, dedupCount int, err error) {
 	if len(evs) == 0 {
 		return nil, 0, nil
 	}
@@ -437,7 +450,7 @@ func EnqueueBatch(vaultDir string, evs []Event, now time.Time) (stored []Event, 
 		}
 		return saveActiveUnlocked(vaultDir, active)
 	})
-	if err == nil && len(stored) > dedupCount {
+	if wake && err == nil && len(stored) > dedupCount {
 		signalWake()
 	}
 	return stored, dedupCount, err
@@ -584,6 +597,8 @@ func LeaseNextBatchesWithReaped(vaultDir string, now time.Time, leaseTTL time.Du
 	var batches []LeasedBatch
 	var dropped []Event
 	var reaped []ReapedLease
+	requeuedMetricCount := 0
+	poisonedMetricCount := 0
 
 	err := withEventsLock(vaultDir, func() error {
 		active, err := loadActiveUnlocked(vaultDir)
@@ -599,9 +614,49 @@ func LeaseNextBatchesWithReaped(vaultDir string, now time.Time, leaseTTL time.Du
 		var kept []Event
 		var completedAcked []Event
 
-		// 1. Reap expired or max_runtime-exceeded leases first.
-		for _, ev := range active {
+		// 1a. Identify expired / max_runtime-exceeded leases and aggregate per-batch binary-split stats.
+		reapReasonByIdx := make(map[int]string)
+		reapGroups := make(map[string]*splitBatchGroupStats)
+		for i, ev := range active {
 			if reapReason, shouldReap := shouldReapLeasedEvent(ev, now); shouldReap {
+				reapReasonByIdx[i] = reapReason
+				if ev.Metadata != nil && ev.Metadata["requires_ack"] == "1" {
+					gk := splitGroupKeyForEvent(ev)
+					grp := reapGroups[gk]
+					if grp == nil {
+						grp = &splitBatchGroupStats{
+							uniqueUnackedThreads: make(map[string]bool),
+							reapReason:           reapReason,
+						}
+						reapGroups[gk] = grp
+					} else if reapReason == "max_runtime" {
+						grp.reapReason = "max_runtime"
+					}
+					if ev.Metadata["acked"] == "1" {
+						grp.ackedCount++
+					} else {
+						grp.uniqueUnackedThreads[splitThreadKeyForEvent(ev)] = true
+					}
+				}
+			}
+		}
+		// Include any still-active sibling acked events in the same lease in ackedCount.
+		if len(reapGroups) > 0 {
+			for i, ev := range active {
+				if _, isReaped := reapReasonByIdx[i]; isReaped {
+					continue
+				}
+				if ev.Status == StatusLeased && ev.Metadata != nil && ev.Metadata["requires_ack"] == "1" && ev.Metadata["acked"] == "1" {
+					if grp := reapGroups[splitGroupKeyForEvent(ev)]; grp != nil {
+						grp.ackedCount++
+					}
+				}
+			}
+		}
+
+		// 1b. Reap expired or max_runtime-exceeded leases first (dual-path binary-split for requires_ack batches).
+		for i, ev := range active {
+			if reapReason, shouldReap := reapReasonByIdx[i]; shouldReap {
 				dirty = true
 				if ev.Metadata != nil && ev.Metadata["acked"] == "1" {
 					prevLeaseID := ev.LeaseID
@@ -626,8 +681,6 @@ func LeaseNextBatchesWithReaped(vaultDir string, now time.Time, leaseTTL time.Du
 				}
 				prevLeaseID := ev.LeaseID
 				prevConvID := ev.LeaseConvID
-				ev.AttemptCount++
-				ev.UpdatedAt = nowStr
 				if ev.Metadata == nil {
 					ev.Metadata = make(map[string]string)
 				}
@@ -638,6 +691,49 @@ func LeaseNextBatchesWithReaped(vaultDir string, now time.Time, leaseTTL time.Du
 					reapedConv = prevConvID
 					recordReapedConvMeta(ev.Metadata, prevConvID)
 				}
+
+				if ev.Metadata["requires_ack"] == "1" {
+					grp := reapGroups[splitGroupKeyForEvent(ev)]
+					uniqueT := 1
+					ackedCnt := 0
+					groupReason := reapReason
+					if grp != nil {
+						uniqueT = len(grp.uniqueUnackedThreads)
+						ackedCnt = grp.ackedCount
+						if grp.reapReason != "" {
+							groupReason = grp.reapReason
+						}
+					}
+					updated, isDropped, isRequeued := applyBinarySplitToUnacked(ev, uniqueT, ackedCnt, groupReason, false, now, nowStr)
+					if isDropped {
+						reaped = append(reaped, ReapedLease{
+							EventID:  updated.ID,
+							LeaseID:  prevLeaseID,
+							ConvID:   reapedConv,
+							ScopeKey: updated.ScopeKey,
+							Reason:   groupReason,
+							Dropped:  true,
+						})
+						dropped = append(dropped, updated)
+						poisonedMetricCount++
+						continue
+					}
+					if isRequeued {
+						requeuedMetricCount++
+					}
+					reaped = append(reaped, ReapedLease{
+						EventID:  updated.ID,
+						LeaseID:  prevLeaseID,
+						ConvID:   reapedConv,
+						ScopeKey: updated.ScopeKey,
+						Reason:   groupReason,
+					})
+					kept = append(kept, updated)
+					continue
+				}
+
+				ev.AttemptCount++
+				ev.UpdatedAt = nowStr
 				maxAtt := ev.MaxAttempts
 				if maxAtt <= 0 {
 					maxAtt = DefaultMaxAttempts
@@ -686,26 +782,10 @@ func LeaseNextBatchesWithReaped(vaultDir string, now time.Time, leaseTTL time.Du
 			}
 		}
 
-		watcherThreadKey := func(ev Event) string {
-			if ev.Metadata == nil {
-				return ""
-			}
-			if !strings.HasPrefix(ev.Source, "connector:") && ev.Metadata["requires_ack"] != "1" {
-				return ""
-			}
-			return strings.TrimSpace(ev.Metadata["thread_key"])
-		}
-
-		// 3. Group ready pending events by ScopeKey (and matching SessionID of the head event in that scope).
-		type groupAcc struct {
-			scopeKey      string
-			sessionID     string
-			indices       []int
-			uniqueThreads map[string]bool
-		}
-		var groupOrder []string
-		groups := make(map[string]*groupAcc)
-
+		// 3. Collect ready pending events per ScopeKey, enforcing mixed-cap isolation,
+		//    composite ThreadRef uniqueness, and P0/P1/P2 priority overflow leasing on "watch:triage".
+		var scopeOrder []string
+		readyByScope := make(map[string][]int)
 		for i, ev := range active {
 			if ev.Status != StatusPending {
 				continue
@@ -718,33 +798,119 @@ func LeaseNextBatchesWithReaped(vaultDir string, now time.Time, leaseTTL time.Du
 					continue
 				}
 			}
-			tk := watcherThreadKey(ev)
-			g, exists := groups[ev.ScopeKey]
-			if !exists {
-				ut := make(map[string]bool)
-				if tk != "" {
-					ut[tk] = true
+			if _, exists := readyByScope[ev.ScopeKey]; !exists {
+				scopeOrder = append(scopeOrder, ev.ScopeKey)
+			}
+			readyByScope[ev.ScopeKey] = append(readyByScope[ev.ScopeKey], i)
+		}
+
+		type groupAcc struct {
+			scopeKey      string
+			sessionID     string
+			indices       []int
+			uniqueThreads map[string]bool
+		}
+		var groupOrder []string
+		groups := make(map[string]*groupAcc)
+
+		compareWatchTriage := func(idxA, idxB int) bool {
+			rA := watchEventPriorityRank(active[idxA])
+			rB := watchEventPriorityRank(active[idxB])
+			if rA != rB {
+				return rA < rB
+			}
+			tA, eA := parseEventTime(active[idxA].CreatedAt)
+			tB, eB := parseEventTime(active[idxB].CreatedAt)
+			if eA == nil && eB == nil {
+				if !tA.Equal(tB) {
+					return tA.After(tB) // newest CreatedAt first
 				}
-				g = &groupAcc{
-					scopeKey:      ev.ScopeKey,
-					sessionID:     ev.SessionID,
-					indices:       []int{i},
-					uniqueThreads: ut,
+			} else if active[idxA].CreatedAt != active[idxB].CreatedAt {
+				return active[idxA].CreatedAt > active[idxB].CreatedAt
+			}
+			return idxA < idxB
+		}
+
+		for _, sk := range scopeOrder {
+			cands := readyByScope[sk]
+			if len(cands) == 0 {
+				continue
+			}
+			var splitCands []int
+			var freshCands []int
+			for _, idx := range cands {
+				if resolveSplitBatchCap(active[idx]) > 0 {
+					splitCands = append(splitCands, idx)
+				} else {
+					freshCands = append(freshCands, idx)
 				}
-				groups[ev.ScopeKey] = g
-				groupOrder = append(groupOrder, ev.ScopeKey)
-			} else if g.sessionID == ev.SessionID {
+			}
+
+			var ordered []int
+			batchCap := MaxBatchEvents
+			targetSplitCap := 0
+			if len(splitCands) > 0 {
+				sort.Slice(splitCands, func(i, j int) bool {
+					a, b := splitCands[i], splitCands[j]
+					cA, cB := resolveSplitBatchCap(active[a]), resolveSplitBatchCap(active[b])
+					if cA != cB {
+						return cA < cB // isolate smallest narrowed split cohort first
+					}
+					if sk == "watch:triage" {
+						return compareWatchTriage(a, b)
+					}
+					return a < b
+				})
+				targetSplitCap = resolveSplitBatchCap(active[splitCands[0]])
+				if targetSplitCap > 0 && targetSplitCap < batchCap {
+					batchCap = targetSplitCap
+				}
+				ordered = splitCands
+			} else {
+				if sk == "watch:triage" {
+					sort.Slice(freshCands, func(i, j int) bool {
+						return compareWatchTriage(freshCands[i], freshCands[j])
+					})
+				}
+				ordered = freshCands
+			}
+
+			var g *groupAcc
+			for _, idx := range ordered {
+				ev := active[idx]
+				if targetSplitCap > 0 && resolveSplitBatchCap(ev) != targetSplitCap {
+					continue
+				}
+				tk := watcherThreadRef(ev)
+				if g == nil {
+					ut := make(map[string]bool)
+					if tk != "" {
+						ut[tk] = true
+					}
+					g = &groupAcc{
+						scopeKey:      sk,
+						sessionID:     ev.SessionID,
+						indices:       []int{idx},
+						uniqueThreads: ut,
+					}
+					groups[sk] = g
+					groupOrder = append(groupOrder, sk)
+					continue
+				}
+				if g.sessionID != ev.SessionID {
+					continue
+				}
 				if tk != "" && len(g.uniqueThreads) > 0 {
 					if g.uniqueThreads[tk] {
 						if len(g.indices) < MaxCoalescedWatchEvents {
-							g.indices = append(g.indices, i)
+							g.indices = append(g.indices, idx)
 						}
-					} else if len(g.uniqueThreads) < MaxBatchEvents && len(g.indices) < MaxCoalescedWatchEvents {
+					} else if len(g.uniqueThreads) < batchCap && len(g.indices) < MaxCoalescedWatchEvents {
 						g.uniqueThreads[tk] = true
-						g.indices = append(g.indices, i)
+						g.indices = append(g.indices, idx)
 					}
-				} else if len(g.indices) < MaxBatchEvents {
-					g.indices = append(g.indices, i)
+				} else if len(g.indices) < batchCap {
+					g.indices = append(g.indices, idx)
 				}
 			}
 		}
@@ -753,7 +919,6 @@ func LeaseNextBatchesWithReaped(vaultDir string, now time.Time, leaseTTL time.Du
 			return nil
 		}
 
-		expStr := now.Add(leaseTTL).UTC().Format(time.RFC3339)
 		for _, sk := range groupOrder {
 			g := groups[sk]
 			leaseID := fmt.Sprintf("lease-%s-%s", now.UTC().Format("150405"), store.RandomHex(3))
@@ -767,10 +932,11 @@ func LeaseNextBatchesWithReaped(vaultDir string, now time.Time, leaseTTL time.Du
 			taintBatch := false
 			batchEvents := make([]Event, 0, len(g.indices))
 			for _, idx := range g.indices {
+				evTTL := resolveEventLeaseTTL(active[idx], leaseTTL)
 				active[idx].Status = StatusLeased
 				active[idx].LeaseID = leaseID
 				active[idx].LeasedAt = nowStr
-				active[idx].LeaseExpiresAt = expStr
+				active[idx].LeaseExpiresAt = now.Add(evTTL).UTC().Format(time.RFC3339)
 				active[idx].UpdatedAt = nowStr
 				if spawnTokenHash != "" {
 					active[idx].SpawnTokenHash = spawnTokenHash
@@ -810,6 +976,15 @@ func LeaseNextBatchesWithReaped(vaultDir string, now time.Time, leaseTTL time.Du
 		}
 		return nil
 	})
+
+	if err == nil {
+		if requeuedMetricCount > 0 {
+			metrics.Count(vaultDir, "proactive.funnel.batch_requeued", float64(requeuedMetricCount), metrics.Attr("source", "reap"))
+		}
+		if poisonedMetricCount > 0 {
+			metrics.Count(vaultDir, "proactive.funnel.poisoned", float64(poisonedMetricCount), metrics.Attr("source", "reap"))
+		}
+	}
 
 	return batches, dropped, reaped, err
 }
@@ -896,8 +1071,12 @@ func formatBatchPrompt(evs []Event) string {
 		sb.WriteString("Quarantined strict-argv mode: invoke single canonical `hq` commands ONLY — never use shell `for` loops, `;`, `&&`, `||`, or pipes.\n")
 		sb.WriteString(fmt.Sprintf("- Read all %d unique thread(s) in one canonical call: `hq watch read --connector=%s%s --thread=%s`\n",
 			len(threadOrder), conn, acctFlag, strings.Join(threadOrder, ",")))
-		sb.WriteString("- Emit `hq outbox add` (and optional `hq offer stage`) once per noteworthy thread.\n")
-		sb.WriteString("- Acknowledge completion before ending the turn via `hq watch ack --all` (or incrementally via `hq watch ack --item=...`).\n\n")
+		if len(threadOrder) == 1 {
+			sb.WriteString("- Emit `hq outbox add` (and optional `hq offer stage`, permitted only on single-thread batches per D1=1A) once for this thread.\n")
+		} else {
+			sb.WriteString("- Emit `hq outbox add` once per noteworthy thread (`hq offer stage` is disabled on multi-thread batches per D1=1A; only single-thread batches may stage inline offers).\n")
+		}
+		sb.WriteString("- Acknowledge each item explicitly before ending the turn via `--ack-items=<conn>:<acct>:<id>` on `hq outbox add` or per-item `hq watch ack --item=<conn>:<acct>:<id> --disposition=noise|fyi|already_handled --reason=\"...\"` (never pass `--all` on multi-item batches).\n\n")
 
 		if len(threadOrder) < len(evs) {
 			for i, tk := range threadOrder {
@@ -938,15 +1117,15 @@ func BindBatchConversation(vaultDir string, eventIDs []string, convID string, no
 		}
 		changed := false
 		nowStr := now.UTC().Format(time.RFC3339)
-		expStr := now.Add(leaseTTL).UTC().Format(time.RFC3339)
 		for i := range active {
 			if idSet[active[i].ID] && active[i].Status == StatusLeased {
 				if active[i].LeaseConvID != "" && !strings.EqualFold(strings.TrimSpace(active[i].LeaseConvID), convID) {
 					return fmt.Errorf("events: batch event %s already bound to conversation %s", active[i].ID, active[i].LeaseConvID)
 				}
 				if !strings.EqualFold(strings.TrimSpace(active[i].LeaseConvID), convID) {
+					evTTL := resolveEventLeaseTTL(active[i], leaseTTL)
 					active[i].LeaseConvID = convID
-					active[i].LeaseExpiresAt = expStr
+					active[i].LeaseExpiresAt = now.Add(evTTL).UTC().Format(time.RFC3339)
 					active[i].UpdatedAt = nowStr
 					changed = true
 				}
@@ -985,7 +1164,6 @@ func BindBatchByToken(vaultDir, rawToken, convID string, now time.Time, leaseTTL
 		}
 		changed := false
 		nowStr := now.UTC().Format(time.RFC3339)
-		expStr := now.Add(leaseTTL).UTC().Format(time.RFC3339)
 		for i := range active {
 			if active[i].Status != StatusLeased || len(active[i].SpawnTokenHash) != len(wantHash) {
 				continue
@@ -999,8 +1177,9 @@ func BindBatchByToken(vaultDir, rawToken, convID string, now time.Time, leaseTTL
 			}
 			matched = true
 			if !strings.EqualFold(strings.TrimSpace(active[i].LeaseConvID), convID) {
+				evTTL := resolveEventLeaseTTL(active[i], leaseTTL)
 				active[i].LeaseConvID = convID
-				active[i].LeaseExpiresAt = expStr
+				active[i].LeaseExpiresAt = now.Add(evTTL).UTC().Format(time.RFC3339)
 				active[i].UpdatedAt = nowStr
 				changed = true
 			}
@@ -1064,23 +1243,8 @@ func AckWatcherEvents(vaultDir, convID string, itemKeys []string, now time.Time)
 			if active[i].Status != StatusLeased || !strings.EqualFold(strings.TrimSpace(active[i].LeaseConvID), convID) {
 				continue
 			}
-			if len(keySet) > 0 {
-				matchedKey := keySet[active[i].ID]
-				if !matchedKey && active[i].Metadata != nil {
-					if keySet[active[i].Metadata["item_key"]] || keySet[active[i].Metadata["item_id"]] || keySet[active[i].Metadata["thread_key"]] {
-						matchedKey = true
-					} else {
-						for _, cid := range strings.Split(active[i].Metadata["coalesced_item_ids"], ",") {
-							if keySet[strings.TrimSpace(cid)] {
-								matchedKey = true
-								break
-							}
-						}
-					}
-				}
-				if !matchedKey {
-					continue
-				}
+			if len(keySet) > 0 && !eventMatchesWatcherKey(active[i], keySet) {
+				continue
 			}
 			if active[i].Metadata == nil {
 				active[i].Metadata = make(map[string]string)
@@ -1096,6 +1260,179 @@ func AckWatcherEvents(vaultDir, convID string, itemKeys []string, now time.Time)
 		return saveActiveUnlocked(vaultDir, active)
 	})
 	return acked, err
+}
+
+// DeferWatcherEvents transitions matched leased watcher events bound to convID back to StatusPending
+// at AvailableAt = now + delay without incrementing AttemptCount, dead-lettering only if event age > maxAge.
+// Emits proactive.funnel.batch_deferred strictly after releasing RankEvents (RFC-0041 §3.3).
+func DeferWatcherEvents(vaultDir, convID string, itemIDs []string, reason string, delay time.Duration, maxAge time.Duration, now time.Time) (int, []Event, error) {
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return 0, nil, fmt.Errorf("convID is required")
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if delay <= 0 {
+		delay = 5 * time.Minute
+	}
+	keySet := make(map[string]bool, len(itemIDs))
+	for _, k := range itemIDs {
+		k = strings.TrimSpace(k)
+		if k != "" {
+			keySet[k] = true
+		}
+	}
+	if len(keySet) == 0 {
+		return 0, nil, fmt.Errorf("itemIDs is required")
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "watcher item deferred"
+	}
+
+	matched := 0
+	deferredCount := 0
+	var dropped []Event
+	err := withEventsLock(vaultDir, func() error {
+		active, lErr := loadActiveUnlocked(vaultDir)
+		if lErr != nil || len(active) == 0 {
+			return lErr
+		}
+		nowStr := now.UTC().Format(time.RFC3339)
+		var kept []Event
+		changed := false
+		for _, ev := range active {
+			if ev.Status != StatusLeased || !strings.EqualFold(strings.TrimSpace(ev.LeaseConvID), convID) || !eventMatchesWatcherKey(ev, keySet) {
+				kept = append(kept, ev)
+				continue
+			}
+			changed = true
+			matched++
+			ev.UpdatedAt = nowStr
+			ev.LastError = reason
+			ev.LeaseID = ""
+			ev.LeaseConvID = ""
+			ev.LeasedAt = ""
+			ev.LeaseExpiresAt = ""
+			ev.SpawnTokenHash = ""
+			if maxAge > 0 {
+				if createdAt, pErr := parseEventTime(strings.TrimSpace(ev.CreatedAt)); pErr == nil && now.Sub(createdAt) > maxAge {
+					ev.Status = StatusDropped
+					ev.LastError = fmt.Sprintf("%s (exceeded max deferral age %s)", reason, maxAge)
+					dropped = append(dropped, ev)
+					continue
+				}
+			}
+			ev.Status = StatusPending
+			ev.AvailableAt = now.Add(delay).UTC().Format(time.RFC3339)
+			deferredCount++
+			kept = append(kept, ev)
+		}
+		if !changed {
+			return nil
+		}
+		if len(dropped) > 0 {
+			if aErr := appendArchiveUnlocked(vaultDir, dropped); aErr != nil {
+				return aErr
+			}
+		}
+		return saveActiveUnlocked(vaultDir, kept)
+	})
+	if err == nil && deferredCount > 0 {
+		metrics.Count(vaultDir, "proactive.funnel.batch_deferred", float64(deferredCount))
+	}
+	return matched, dropped, err
+}
+
+// FailWatcherEvents explicitly fails matched leased watcher events bound to convID:
+// increments AttemptCount strictly on the matched items (never sibling events) and dead-letters
+// at AttemptCount >= MaxAttempts (RFC-0041 §3.3).
+func FailWatcherEvents(vaultDir, convID string, itemIDs []string, reason string, now time.Time) (int, []Event, error) {
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return 0, nil, fmt.Errorf("convID is required")
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	keySet := make(map[string]bool, len(itemIDs))
+	for _, k := range itemIDs {
+		k = strings.TrimSpace(k)
+		if k != "" {
+			keySet[k] = true
+		}
+	}
+	if len(keySet) == 0 {
+		return 0, nil, fmt.Errorf("itemIDs is required")
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "watcher item failed"
+	}
+
+	failed := 0
+	requeuedCount := 0
+	var dropped []Event
+	err := withEventsLock(vaultDir, func() error {
+		active, lErr := loadActiveUnlocked(vaultDir)
+		if lErr != nil || len(active) == 0 {
+			return lErr
+		}
+		nowStr := now.UTC().Format(time.RFC3339)
+		var kept []Event
+		changed := false
+		for _, ev := range active {
+			if ev.Status != StatusLeased || !strings.EqualFold(strings.TrimSpace(ev.LeaseConvID), convID) || !eventMatchesWatcherKey(ev, keySet) {
+				kept = append(kept, ev)
+				continue
+			}
+			changed = true
+			failed++
+			ev.UpdatedAt = nowStr
+			ev.LastError = reason
+			ev.LeaseID = ""
+			ev.LeaseConvID = ""
+			ev.LeasedAt = ""
+			ev.LeaseExpiresAt = ""
+			ev.SpawnTokenHash = ""
+			if ev.Metadata != nil {
+				delete(ev.Metadata, "split_batch_cap")
+			}
+			ev.AttemptCount++
+			maxAtt := ev.MaxAttempts
+			if maxAtt <= 0 {
+				maxAtt = DefaultMaxAttempts
+			}
+			if ev.AttemptCount >= maxAtt {
+				ev.Status = StatusDropped
+				dropped = append(dropped, ev)
+				continue
+			}
+			ev.Status = StatusPending
+			ev.AvailableAt = now.Add(retryBackoff(ev.AttemptCount)).UTC().Format(time.RFC3339)
+			requeuedCount++
+			kept = append(kept, ev)
+		}
+		if !changed {
+			return nil
+		}
+		if len(dropped) > 0 {
+			if aErr := appendArchiveUnlocked(vaultDir, dropped); aErr != nil {
+				return aErr
+			}
+		}
+		return saveActiveUnlocked(vaultDir, kept)
+	})
+	if err == nil {
+		if len(dropped) > 0 {
+			metrics.Count(vaultDir, "proactive.funnel.poisoned", float64(len(dropped)), metrics.Attr("source", "explicit_fail"))
+		}
+		if requeuedCount > 0 {
+			metrics.Count(vaultDir, "proactive.funnel.batch_requeued", float64(requeuedCount), metrics.Attr("source", "explicit_fail"))
+		}
+	}
+	return failed, dropped, err
 }
 
 // AckDelegateEvents marks Metadata["acked"]="1" on leased delegate_action events matching requestID
@@ -1165,11 +1502,11 @@ func TryRenewLeaseByConversation(vaultDir, convID string, now time.Time, leaseTT
 			return err
 		}
 		changed := false
-		expStr := now.Add(leaseTTL).UTC().Format(time.RFC3339)
 		nowStr := now.UTC().Format(time.RFC3339)
 		for i := range active {
 			if active[i].Status == StatusLeased && strings.EqualFold(strings.TrimSpace(active[i].LeaseConvID), convID) {
-				active[i].LeaseExpiresAt = expStr
+				evTTL := resolveEventLeaseTTL(active[i], leaseTTL)
+				active[i].LeaseExpiresAt = now.Add(evTTL).UTC().Format(time.RFC3339)
 				active[i].UpdatedAt = nowStr
 				changed = true
 			}
@@ -1406,8 +1743,9 @@ func CompleteIDs(vaultDir string, eventIDs []string, now time.Time) ([]Event, er
 }
 
 // FinalizeByConversation atomically finalizes leased events bound to convID under a single RankEvents lock:
-// events with Metadata["requires_ack"]=="1" and Metadata["acked"]!="1" are requeued with AttemptCount++
-// (or transitioned to StatusDropped once AttemptCount >= MaxAttempts); all other leased events move to StatusDone.
+// events with Metadata["requires_ack"]=="1" and Metadata["acked"]!="1" undergo unique-thread binary-split
+// poison isolation (halving multi-thread batches via split_batch_cap without burning AttemptCount until solo
+// or safety cap); all other leased events move to StatusDone.
 func FinalizeByConversation(vaultDir, convID string, now time.Time) (completed []Event, requeued []Event, dropped []Event, err error) {
 	convID = strings.TrimSpace(convID)
 	if convID == "" {
@@ -1416,12 +1754,37 @@ func FinalizeByConversation(vaultDir, convID string, now time.Time) (completed [
 	if now.IsZero() {
 		now = time.Now()
 	}
+	requeuedMetricCount := 0
+	poisonedMetricCount := 0
 	err = withEventsLock(vaultDir, func() error {
 		active, lErr := loadActiveUnlocked(vaultDir)
 		if lErr != nil || len(active) == 0 {
 			return lErr
 		}
 		nowStr := now.UTC().Format(time.RFC3339)
+
+		// Pass 1: compute unique un-acked composite threads and acked counts per lease group for convID.
+		stopGroups := make(map[string]*splitBatchGroupStats)
+		for _, ev := range active {
+			if ev.Status != StatusLeased || !strings.EqualFold(strings.TrimSpace(ev.LeaseConvID), convID) {
+				continue
+			}
+			if ev.Metadata != nil && ev.Metadata["requires_ack"] == "1" {
+				gk := splitGroupKeyForEvent(ev)
+				grp := stopGroups[gk]
+				if grp == nil {
+					grp = &splitBatchGroupStats{uniqueUnackedThreads: make(map[string]bool)}
+					stopGroups[gk] = grp
+				}
+				if ev.Metadata["acked"] == "1" {
+					grp.ackedCount++
+				} else {
+					grp.uniqueUnackedThreads[splitThreadKeyForEvent(ev)] = true
+				}
+			}
+		}
+
+		// Pass 2: finalize or binary-split requeue.
 		var kept []Event
 		changed := false
 		for _, ev := range active {
@@ -1430,27 +1793,23 @@ func FinalizeByConversation(vaultDir, convID string, now time.Time) (completed [
 				requiresAck := ev.Metadata != nil && ev.Metadata["requires_ack"] == "1"
 				acked := ev.Metadata != nil && ev.Metadata["acked"] == "1"
 				if requiresAck && !acked {
-					ev.AttemptCount++
-					ev.UpdatedAt = nowStr
-					ev.LeaseID = ""
-					ev.LeaseConvID = ""
-					ev.LeasedAt = ""
-					ev.LeaseExpiresAt = ""
-					ev.SpawnTokenHash = ""
-					maxAtt := ev.MaxAttempts
-					if maxAtt <= 0 {
-						maxAtt = DefaultMaxAttempts
+					grp := stopGroups[splitGroupKeyForEvent(ev)]
+					uniqueT := 1
+					ackedCnt := 0
+					if grp != nil {
+						uniqueT = len(grp.uniqueUnackedThreads)
+						ackedCnt = grp.ackedCount
 					}
-					if ev.AttemptCount >= maxAtt {
-						ev.Status = StatusDropped
-						ev.LastError = "worker exited without acknowledging item (`hq watch ack`)"
-						dropped = append(dropped, ev)
+					updated, isDropped, isRequeued := applyBinarySplitToUnacked(ev, uniqueT, ackedCnt, "", true, now, nowStr)
+					if isDropped {
+						dropped = append(dropped, updated)
+						poisonedMetricCount++
 					} else {
-						ev.Status = StatusPending
-						ev.AvailableAt = now.Add(retryBackoff(ev.AttemptCount)).UTC().Format(time.RFC3339)
-						ev.LastError = "unacknowledged on Stop; requeued for retry"
-						kept = append(kept, ev)
-						requeued = append(requeued, ev)
+						kept = append(kept, updated)
+						requeued = append(requeued, updated)
+						if isRequeued {
+							requeuedMetricCount++
+						}
 					}
 					continue
 				}
@@ -1475,6 +1834,14 @@ func FinalizeByConversation(vaultDir, convID string, now time.Time) (completed [
 		}
 		return saveActiveUnlocked(vaultDir, kept)
 	})
+	if err == nil {
+		if requeuedMetricCount > 0 {
+			metrics.Count(vaultDir, "proactive.funnel.batch_requeued", float64(requeuedMetricCount), metrics.Attr("source", "stop"))
+		}
+		if poisonedMetricCount > 0 {
+			metrics.Count(vaultDir, "proactive.funnel.poisoned", float64(poisonedMetricCount), metrics.Attr("source", "stop"))
+		}
+	}
 	return completed, requeued, dropped, err
 }
 
@@ -1712,12 +2079,39 @@ func Drop(vaultDir, id, reason string, now time.Time) (Event, error) {
 	return dropped, err
 }
 
-// SummaryStats summarizes Event Inbox health for `hq status` and `hq doctor`.
+// SummaryStats summarizes Event Inbox health for `hq status`, `hq doctor`, and OBS-2/OBS-4 pipeline health.
 type SummaryStats struct {
-	PendingCount int      `json:"pendingCount"`
-	LeasedCount  int      `json:"leasedCount"`
-	Dropped24h   int      `json:"dropped24h"`
-	BusyScopes   []string `json:"busyScopes,omitempty"`
+	PendingCount                  int      `json:"pendingCount"`
+	LeasedCount                   int      `json:"leasedCount"`
+	Dropped24h                    int      `json:"dropped24h"`
+	BusyScopes                    []string `json:"busyScopes,omitempty"`
+	OldestWatcherPendingCreatedAt string   `json:"oldestWatcherPendingCreatedAt,omitempty"`
+	PendingWatcherCount           int      `json:"pendingWatcherCount,omitempty"`
+	QuotaDeferredCount            int      `json:"quotaDeferredCount,omitempty"`
+	DesktopDeferredCount          int      `json:"desktopDeferredCount,omitempty"`
+	WatcherDropped24h             int      `json:"watcherDropped24h,omitempty"`
+}
+
+func isQuotaDeferredEvent(ev Event) bool {
+	low := strings.ToLower(strings.TrimSpace(ev.LastError))
+	if strings.Contains(low, "quota") || strings.Contains(low, "circuit") || strings.Contains(low, "daily spawn") {
+		return true
+	}
+	return ev.Metadata != nil && strings.EqualFold(strings.TrimSpace(ev.Metadata["deferred_reason"]), "quota")
+}
+
+func isDesktopDeferredEvent(ev Event) bool {
+	low := strings.ToLower(strings.TrimSpace(ev.LastError))
+	if strings.Contains(low, "desktop") {
+		return true
+	}
+	if ev.Metadata != nil {
+		if strings.EqualFold(strings.TrimSpace(ev.Metadata["watch_stage_status"]), "desktop_deferred") ||
+			strings.EqualFold(strings.TrimSpace(ev.Metadata["deferred_reason"]), "desktop_offline") {
+			return true
+		}
+	}
+	return false
 }
 
 // GetSummaryStats computes current Event Inbox queue counts.
@@ -1730,10 +2124,32 @@ func GetSummaryStats(vaultDir string, now time.Time) SummaryStats {
 		active, err := loadActiveUnlocked(vaultDir)
 		if err == nil {
 			scopeSet := make(map[string]bool)
+			var oldestWatchTS time.Time
 			for _, ev := range active {
 				switch ev.Status {
 				case StatusPending:
 					st.PendingCount++
+					quotaDef := isQuotaDeferredEvent(ev)
+					desktopDef := isDesktopDeferredEvent(ev)
+					if quotaDef {
+						st.QuotaDeferredCount++
+					}
+					if desktopDef {
+						st.DesktopDeferredCount++
+					}
+					if isWatcherEvent(ev) {
+						st.PendingWatcherCount++
+						if !desktopDef {
+							if ts, pErr := parseEventTime(ev.CreatedAt); pErr == nil {
+								if oldestWatchTS.IsZero() || ts.Before(oldestWatchTS) {
+									oldestWatchTS = ts
+									st.OldestWatcherPendingCreatedAt = ev.CreatedAt
+								}
+							} else if st.OldestWatcherPendingCreatedAt == "" || (ev.CreatedAt != "" && ev.CreatedAt < st.OldestWatcherPendingCreatedAt) {
+								st.OldestWatcherPendingCreatedAt = ev.CreatedAt
+							}
+						}
+					}
 				case StatusLeased:
 					st.LeasedCount++
 					scopeSet[ev.ScopeKey] = true
@@ -1745,12 +2161,15 @@ func GetSummaryStats(vaultDir string, now time.Time) SummaryStats {
 			sort.Strings(st.BusyScopes)
 		}
 		cutoff := now.Add(-24 * time.Hour)
-		for _, arch := range readArchivedTailUnlocked(vaultDir, 200) {
+		for _, arch := range readArchivedTailUnlocked(vaultDir, 500) {
 			if arch.Status != StatusDropped {
 				continue
 			}
 			if ts, pErr := parseEventTime(arch.UpdatedAt); pErr == nil && ts.After(cutoff) {
 				st.Dropped24h++
+				if isWatcherEvent(arch) {
+					st.WatcherDropped24h++
+				}
 			}
 		}
 		return nil

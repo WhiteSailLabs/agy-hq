@@ -368,6 +368,8 @@ func ResolveArtifactDir(convID string) string {
 // and initializes an independent private git repository.
 func Init(vaultDir, templateDir string) ([]string, error) {
 	var created []string
+	_, userErr := os.Stat(filepath.Join(vaultDir, "USER.md"))
+	hadExistingUserMD := userErr == nil
 
 	dirs := []string{
 		vaultDir,
@@ -381,6 +383,9 @@ func Init(vaultDir, templateDir string) ([]string, error) {
 		filepath.Join(vaultDir, "repos"),
 		filepath.Join(vaultDir, "private", "ledger"),
 		filepath.Join(vaultDir, "private", "taxes"),
+		filepath.Join(vaultDir, "private", "research_rpc", "req"),
+		filepath.Join(vaultDir, "private", "research_rpc", "inflight"),
+		filepath.Join(vaultDir, "private", "research_rpc", "resp"),
 		filepath.Join(vaultDir, "memory", "topics"),
 		filepath.Join(vaultDir, "memory", "entities"),
 		filepath.Join(vaultDir, "memory", "journal"),
@@ -397,6 +402,14 @@ func Init(vaultDir, templateDir string) ([]string, error) {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return created, fmt.Errorf("mkdir %s: %w", d, err)
 		}
+	}
+
+	rpcIgnorePath := filepath.Join(vaultDir, "private", "research_rpc", ".gitignore")
+	if _, err := os.Stat(rpcIgnorePath); os.IsNotExist(err) {
+		if err := store.WriteAtomic(rpcIgnorePath, []byte("*\n"), 0o600); err != nil {
+			return created, fmt.Errorf("write %s: %w", rpcIgnorePath, err)
+		}
+		created = append(created, filepath.Join("private", "research_rpc", ".gitignore"))
 	}
 
 	fileMappings := map[string]string{
@@ -438,6 +451,26 @@ func Init(vaultDir, templateDir string) ([]string, error) {
 
 	if ensureStarterTopicPage(vaultDir) {
 		created = append(created, filepath.Join("memory", "topics", "agy-hq-architecture.md"))
+	}
+
+	// Stamp fresh vaults at CurrentSchemaVersion so Layer B research_rpc works immediately after `hq init`.
+	schemaPath := schemaFilePath(vaultDir)
+	if !hadExistingUserMD {
+		if _, err := os.Stat(schemaPath); os.IsNotExist(err) {
+			initState := SchemaState{
+				Version:           CurrentSchemaVersion,
+				UpdatedAt:         time.Now().UTC().Format(time.RFC3339),
+				AppliedMigrations: []string{},
+			}
+			b, mErr := json.MarshalIndent(initState, "", "  ")
+			if mErr != nil {
+				return created, fmt.Errorf("marshal %s: %w", schemaPath, mErr)
+			}
+			if wErr := store.WriteAtomic(schemaPath, append(b, '\n'), 0o644); wErr != nil {
+				return created, fmt.Errorf("write %s: %w", schemaPath, wErr)
+			}
+			created = append(created, filepath.Join("memory", "schema_version.json"))
+		}
 	}
 
 	// Initialize independent git repository inside the private Vault if not already present

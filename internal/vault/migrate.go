@@ -17,7 +17,7 @@ import (
 )
 
 // CurrentSchemaVersion is the monotonic schema version for the private local/ Vault.
-const CurrentSchemaVersion = 15
+const CurrentSchemaVersion = 16
 
 // SchemaState is persisted at local/memory/schema_version.json.
 type SchemaState struct {
@@ -249,6 +249,19 @@ func Migrate(vaultDir, templateDir string) (*MigrationReport, error) {
 		seedRuleFile("learned.md", "# Learned Calibration Rules (Tighten-Only)\n# Lines: `Suppress: ...`, `Downrank: ...`, or `Cooldown: ...` (<= 2,500 bytes)\n")
 		mergedIgnore := mergeGitignoreAdditiveFromTemplate(templateDir, "gitignore.tmpl", filepath.Join(vaultDir, ".gitignore"))
 		recordStep("v15_live_radar_and_prep_dirs", fmt.Sprintf("Merged %d gitignore rule(s) and ensured memory/{radar,outbox/briefs,rules} and private/{watch_stage/bundles,runtime/internal_gates}", mergedIgnore))
+	}
+
+	// Migration v15 -> v16: Layer B Daemon Research Broker File Spool (RFC-0041) —
+	// non-destructively create private/research_rpc/{req,inflight,resp} (0700) with a
+	// self-contained .gitignore (*\n, 0600) and merge private/research_rpc/ into <vault>/.gitignore.
+	if prev.Version < 16 {
+		rpcRoot := filepath.Join(vaultDir, "private", "research_rpc")
+		for _, sub := range []string{"req", "inflight", "resp"} {
+			_ = os.MkdirAll(filepath.Join(rpcRoot, sub), 0o700)
+		}
+		_ = store.WriteAtomic(filepath.Join(rpcRoot, ".gitignore"), []byte("*\n"), 0o600)
+		mergedIgnore := mergeGitignoreAdditiveFromTemplate(templateDir, "gitignore.tmpl", filepath.Join(vaultDir, ".gitignore"))
+		recordStep("v16_research_rpc_spool", fmt.Sprintf("Merged %d gitignore rule(s) and ensured private/research_rpc/{req,inflight,resp}", mergedIgnore))
 	}
 
 	// 3. Synchronize unedited installed starter templates (dpkg-style, preserving RSI rule blocks)

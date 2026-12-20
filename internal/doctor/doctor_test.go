@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/vault"
 )
@@ -108,5 +110,119 @@ func TestRunWithObs_ConnectorContractCheckAndCoreDiagnostics(t *testing.T) {
 	}
 	if !foundContractWarn {
 		t.Fatalf("expected legacy gcalendar verbs to emit Connector Contract WARN, got %+v", resultsWarn)
+	}
+}
+
+func TestRunWithObs_PipelineLivenessAndPrecheckScheduleCoverage(t *testing.T) {
+	t.Setenv("HQ_VAULT_DIR", "")
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	t.Setenv("HQ_TELEMETRY", "0")
+
+	root := t.TempDir()
+	vaultDir := filepath.Join(root, "local")
+	if _, err := vault.Init(vaultDir, ""); err != nil {
+		t.Fatalf("vault.Init: %v", err)
+	}
+
+	// 1. Custom watch schedule IDs (not "gmail-inbox-watch") matched via precheck_cmd for Check #21,
+	//    plus stopped daemon + 3 consecutive sleep-consolidate errors for Check #25 WARN.
+	triggersYAML := `schedules:
+  - id: custom-unified-watch
+    cron: "*/15 * * * *"
+    tz_mode: fixed
+    enabled: true
+    mode: daemon_gatekeeper
+    skill: inbox-triage
+    precheck_cmd: ["hq", "watch", "precheck", "--json"]
+  - id: custom-gchat-watch
+    cron: "*/15 * * * *"
+    tz_mode: fixed
+    enabled: true
+    mode: daemon_gatekeeper
+    skill: inbox-triage
+    precheck_cmd: ["hq", "watch", "precheck", "--connector=gchat", "--json"]
+  - id: sleep-consolidate
+    cron: "30 2 * * *"
+    tz_mode: fixed
+    enabled: true
+    mode: daemon_gatekeeper
+    skill: sleep-consolidate
+    precheck_cmd: ["hq", "memory", "dream", "precheck"]
+`
+	if err := os.WriteFile(filepath.Join(vaultDir, "triggers.yaml"), []byte(triggersYAML), 0o600); err != nil {
+		t.Fatalf("write triggers.yaml: %v", err)
+	}
+	now := time.Now().UTC()
+	for i := 0; i < 3; i++ {
+		kernel.RecordGatekeeperWorkerOutcome(vaultDir, "sleep-consolidate", false, "synthetic dream timeout 42", now)
+	}
+
+	results := RunWithObs(vaultDir, &obs.DashboardSummary{})
+	var tzCheck, pipeCheck *CheckResult
+	for i := range results {
+		switch results[i].Name {
+		case "Active TZ, Live Monitors & Corroboration":
+			tzCheck = &results[i]
+		case "Pipeline Liveness":
+			pipeCheck = &results[i]
+		}
+	}
+	if tzCheck == nil || tzCheck.Status != "WARN" {
+		t.Fatalf("expected Active TZ WARN for fixed-TZ watch schedules, got %+v", tzCheck)
+	}
+	if !strings.Contains(tzCheck.Detail, "custom-unified-watch") || !strings.Contains(tzCheck.Detail, "custom-gchat-watch") {
+		t.Fatalf("expected precheck_cmd watch schedules flagged in Check #21, got: %s", tzCheck.Detail)
+	}
+	if strings.Contains(tzCheck.Detail, "sleep-consolidate") {
+		t.Fatalf("expected non-watch sleep-consolidate not flagged as fixed-TZ watch schedule, got: %s", tzCheck.Detail)
+	}
+
+	if pipeCheck == nil || pipeCheck.Status != "WARN" {
+		t.Fatalf("expected Check #25 Pipeline Liveness WARN when breached, got %+v", pipeCheck)
+	}
+	for _, want := range []string{"DAEMON_STOPPED(daemon)", "DREAM_STALLED(sleep-consolidate)", "synthetic dream timeout 42"} {
+		if !strings.Contains(pipeCheck.Detail, want) {
+			t.Fatalf("expected Pipeline Liveness WARN detail to include %q, got: %s", want, pipeCheck.Detail)
+		}
+	}
+
+	// 2. Healthy state: pause gatekeeper schedules and clear sleep-consolidate errors -> Check #25 PASS.
+	pausedYAML := `schedules:
+  - id: custom-unified-watch
+    cron: "*/15 * * * *"
+    tz_mode: active
+    enabled: false
+    mode: daemon_gatekeeper
+    skill: inbox-triage
+    precheck_cmd: ["hq", "watch", "precheck", "--json"]
+  - id: sleep-consolidate
+    cron: "30 2 * * *"
+    tz_mode: active
+    enabled: false
+    mode: daemon_gatekeeper
+    skill: sleep-consolidate
+    precheck_cmd: ["hq", "memory", "dream", "precheck"]
+`
+	if err := os.WriteFile(filepath.Join(vaultDir, "triggers.yaml"), []byte(pausedYAML), 0o600); err != nil {
+		t.Fatalf("write paused triggers.yaml: %v", err)
+	}
+	kernel.RecordGatekeeperWorkerOutcome(vaultDir, "sleep-consolidate", true, "", now)
+
+	resultsOK := RunWithObs(vaultDir, &obs.DashboardSummary{})
+	var pipeOK *CheckResult
+	for i := range resultsOK {
+		if resultsOK[i].Name == "Pipeline Liveness" {
+			pipeOK = &resultsOK[i]
+			break
+		}
+	}
+	if pipeOK == nil || pipeOK.Status != "PASS" {
+		t.Fatalf("expected Check #25 Pipeline Liveness PASS when healthy, got %+v", pipeOK)
+	}
+	for _, want := range []string{"daemon=", "connectors=", "funnel", "dream="} {
+		if !strings.Contains(pipeOK.Detail, want) {
+			t.Fatalf("expected healthy Pipeline Liveness detail to include %q, got: %s", want, pipeOK.Detail)
+		}
 	}
 }

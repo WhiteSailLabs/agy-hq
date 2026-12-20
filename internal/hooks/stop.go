@@ -448,8 +448,12 @@ func HandleStop(r io.Reader, w io.Writer, vaultDir string) error {
 				}
 			}
 
+			stopErrMsg := strings.TrimSpace(payload.Error)
+			if stopErrMsg == "" && (termReason == "ERROR" || strings.Contains(termReason, "ERROR")) {
+				stopErrMsg = "stop termination: " + strings.TrimSpace(payload.TerminationReason)
+			}
 			if !awaitingBackgroundTurn && !attemptSuperseded {
-				_, _ = kernel.CompleteConversationEvents(vaultDir, payload.ConversationID, time.Now())
+				_, _ = kernel.CompleteConversationEventsWithError(vaultDir, payload.ConversationID, stopErrMsg, time.Now())
 			}
 			_, _ = approvals.ReconcileAskRejections(vaultDir, payload.ConversationID, payload.TranscriptPath, time.Now())
 			_, _ = approvals.ReconcileLocalGitProposals(vaultDir, time.Now())

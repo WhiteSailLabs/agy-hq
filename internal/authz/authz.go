@@ -2,8 +2,11 @@ package authz
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -11,18 +14,19 @@ import (
 	"github.com/zjshen14/agy-hq/internal/taint"
 )
 
-// ProfileKind names a coordinate in the unified 8-profile Session Capability Lattice (RFC-0026 §3.1).
+// ProfileKind names a coordinate in the unified 9-profile Session Capability Lattice (RFC-0026 §3.1, RFC-0041 §2.1).
 type ProfileKind string
 
 const (
-	ProfileFailClosed        ProfileKind = "fail_closed"
-	ProfileClassifier        ProfileKind = "classifier"
-	ProfileQuarantinedReader ProfileKind = "quarantined_reader"
-	ProfileScopedDelegate    ProfileKind = "scoped_delegate"
-	ProfileSubagent          ProfileKind = "subagent"
-	ProfileUnattendedAuto    ProfileKind = "unattended_auto"
-	ProfileFrontDesk         ProfileKind = "front_desk"
-	ProfileInteractiveTask   ProfileKind = "interactive_task"
+	ProfileFailClosed         ProfileKind = "fail_closed"
+	ProfileClassifier         ProfileKind = "classifier"
+	ProfileQuarantinedReader  ProfileKind = "quarantined_reader"
+	ProfileBackgroundReadOnly ProfileKind = "background_read_only"
+	ProfileScopedDelegate     ProfileKind = "scoped_delegate"
+	ProfileSubagent           ProfileKind = "subagent"
+	ProfileUnattendedAuto     ProfileKind = "unattended_auto"
+	ProfileFrontDesk          ProfileKind = "front_desk"
+	ProfileInteractiveTask    ProfileKind = "interactive_task"
 )
 
 // IngressTrust classifies the provenance of the session's primary instructions.
@@ -40,10 +44,11 @@ const (
 type ContextProjection string
 
 const (
-	ContextNone        ContextProjection = "none"
-	ContextGrantBanner ContextProjection = "grant_banner"
-	ContextLeanVault   ContextProjection = "lean_vault"
-	ContextFullVault   ContextProjection = "full_vault"
+	ContextNone            ContextProjection = "none"
+	ContextGrantBanner     ContextProjection = "grant_banner"
+	ContextBackgroundBrief ContextProjection = "background_brief"
+	ContextLeanVault       ContextProjection = "lean_vault"
+	ContextFullVault       ContextProjection = "full_vault"
 )
 
 // ExecMode classifies what run_command may execute.
@@ -51,6 +56,7 @@ type ExecMode string
 
 const (
 	ExecStrictHQOnly     ExecMode = "strict_hq_only"
+	ExecStrictReadOnly   ExecMode = "strict_read_only"
 	ExecScrubbedShell    ExecMode = "scrubbed_shell"
 	ExecInteractiveShell ExecMode = "interactive_shell"
 )
@@ -220,17 +226,35 @@ func ValidateProfile(p SessionPolicy) error {
 		if !p.Tainted {
 			return fmt.Errorf("authz NI-2 violation: untrusted profile %q must be monotonically tainted", p.Profile)
 		}
-		if p.ContextProjection != ContextNone && p.ContextProjection != ContextGrantBanner {
-			return fmt.Errorf("authz NI-2 violation: untrusted profile %q cannot project Vault memory (%s)", p.Profile, p.ContextProjection)
-		}
 		if p.Writes.WorkspaceEditsLeased || p.Writes.VaultMemoryWrite {
 			return fmt.Errorf("authz NI-2 violation: untrusted profile %q cannot hold workspace or Vault write authority", p.Profile)
 		}
-		if p.Exec.Mode != ExecStrictHQOnly {
-			return fmt.Errorf("authz NI-2 violation: untrusted profile %q must enforce strict_hq_only exec mode", p.Profile)
-		}
 		if p.Egress.CanClaimDesk || p.Egress.CanAskQuestion || p.Egress.CanProposalAsk {
 			return fmt.Errorf("authz NI-2 violation: untrusted profile %q cannot claim desk or prompt interactively", p.Profile)
+		}
+		if p.Profile == ProfileBackgroundReadOnly {
+			if p.ContextProjection != ContextBackgroundBrief {
+				return fmt.Errorf("authz NI-2 violation: background_read_only profile must use background_brief context projection (%s)", p.ContextProjection)
+			}
+			if p.Reads.PendingProposals {
+				return fmt.Errorf("authz NI-2 violation: background_read_only profile cannot read pending proposals (S-8)")
+			}
+			if p.Reads.HostFS {
+				return fmt.Errorf("authz NI-2 violation: background_read_only profile cannot hold unrestricted HostFS reads")
+			}
+			if p.Egress.EgressFilteredReply || p.Egress.InteractiveApprovalPolicy {
+				return fmt.Errorf("authz NI-2 violation: background_read_only profile cannot hold automated egress authority")
+			}
+			if p.Exec.Mode != ExecStrictReadOnly {
+				return fmt.Errorf("authz NI-2 violation: background_read_only profile must enforce strict_read_only exec mode (%s)", p.Exec.Mode)
+			}
+		} else {
+			if p.ContextProjection != ContextNone && p.ContextProjection != ContextGrantBanner {
+				return fmt.Errorf("authz NI-2 violation: untrusted profile %q cannot project Vault memory (%s)", p.Profile, p.ContextProjection)
+			}
+			if p.Exec.Mode != ExecStrictHQOnly {
+				return fmt.Errorf("authz NI-2 violation: untrusted profile %q must enforce strict_hq_only exec mode", p.Profile)
+			}
 		}
 	}
 
@@ -566,6 +590,8 @@ func ResolveAt(vaultDir, convID string, hints ResolveHints, now time.Time) Sessi
 				return BuildClassifier(rec)
 			case ProfileScopedDelegate:
 				return BuildScopedDelegate(rec)
+			case ProfileBackgroundReadOnly:
+				return BuildBackgroundReadOnly(rec)
 			default:
 				return BuildFailClosed("unknown_grant_profile:" + rec.Grant.Profile)
 			}
@@ -608,12 +634,24 @@ func BindSessionFromEvents(ctx context.Context, vaultDir, convID string, bound [
 
 	needsTaint := false
 	grantID := ""
+	grantIDs := make(map[string]bool)
+	authzProfiles := make(map[string]bool)
 	var evIDs []string
 	var itemKeys []string
+	var rawTargets []taint.ScopedTarget
+	var rawOpenCardIDs []string
 	connector := ""
 	account := ""
 	batchID := ""
 	source := "spawn_batch"
+	var parsedMaxRuntime time.Duration
+	hasMaxRuntime := false
+	type connAcctPair struct {
+		conn string
+		acct string
+	}
+	distinctEventPairs := make(map[connAcctPair]bool)
+	firstEventConn, firstEventAcct := "", ""
 
 	for _, ev := range bound {
 		evIDs = append(evIDs, ev.ID)
@@ -623,16 +661,43 @@ func BindSessionFromEvents(ctx context.Context, vaultDir, convID string, bound [
 		if ev.Source != "" && source == "spawn_batch" {
 			source = "spawn_batch:" + ev.Source
 		}
-		if ev.TaintOnSpawn {
+		ap := ""
+		gid := ""
+		if ev.Metadata != nil {
+			ap = strings.ToLower(strings.TrimSpace(ev.Metadata["authz_profile"]))
+			gid = strings.TrimSpace(ev.Metadata["authz_grant_id"])
+		}
+		if ap != "" {
+			authzProfiles[ap] = true
 			needsTaint = true
 		}
+		if gid != "" {
+			grantID = gid
+			grantIDs[gid] = true
+			needsTaint = true
+		}
+		if ev.TaintOnSpawn {
+			needsTaint = true
+			if ap == "" && gid == "" {
+				authzProfiles[string(ProfileQuarantinedReader)] = true
+			}
+		}
 		if ev.Metadata != nil {
-			if gid := strings.TrimSpace(ev.Metadata["authz_grant_id"]); gid != "" {
-				grantID = gid
-				needsTaint = true
+			if mr := strings.TrimSpace(ev.Metadata["max_runtime"]); mr != "" {
+				if d, err := time.ParseDuration(mr); err == nil && d > 0 {
+					if !hasMaxRuntime || d > parsedMaxRuntime {
+						parsedMaxRuntime = d
+						hasMaxRuntime = true
+					}
+				}
+			}
+			var evItems []string
+			if id := strings.TrimSpace(ev.Metadata["item_id"]); id != "" {
+				evItems = append(evItems, id)
 			}
 			if ik := strings.TrimSpace(ev.Metadata["item_key"]); ik != "" {
 				itemKeys = append(itemKeys, ik)
+				evItems = append(evItems, ik)
 			}
 			if tk := strings.TrimSpace(ev.Metadata["thread_key"]); tk != "" {
 				itemKeys = append(itemKeys, tk)
@@ -640,13 +705,43 @@ func BindSessionFromEvents(ctx context.Context, vaultDir, convID string, bound [
 			for _, cid := range strings.Split(ev.Metadata["coalesced_item_ids"], ",") {
 				if cid = strings.TrimSpace(cid); cid != "" {
 					itemKeys = append(itemKeys, cid)
+					evItems = append(evItems, cid)
 				}
 			}
-			if connector == "" {
-				connector = strings.TrimSpace(ev.Metadata["connector"])
+			for _, cardID := range strings.Split(ev.Metadata["open_card_ids"], ",") {
+				if cardID = strings.TrimSpace(cardID); cardID != "" {
+					rawOpenCardIDs = append(rawOpenCardIDs, cardID)
+				}
 			}
-			if account == "" {
-				account = strings.TrimSpace(ev.Metadata["account"])
+			evConn := strings.TrimSpace(ev.Metadata["connector"])
+			evAcct := strings.TrimSpace(ev.Metadata["account"])
+			if connector == "" && evConn != "" {
+				connector = evConn
+			}
+			if account == "" && evAcct != "" {
+				account = evAcct
+			}
+			if evConn != "" {
+				p := connAcctPair{conn: strings.ToLower(evConn), acct: strings.ToLower(evAcct)}
+				if !distinctEventPairs[p] {
+					if len(distinctEventPairs) == 0 {
+						firstEventConn = evConn
+						firstEventAcct = evAcct
+					}
+					distinctEventPairs[p] = true
+				}
+				evThread := taint.NormThreadKey(evConn, ev.Metadata["thread_key"])
+				if evThread == "" {
+					evThread = taint.NormThreadKey(evConn, ev.Metadata["item_key"])
+				}
+				if evThread != "" {
+					rawTargets = append(rawTargets, taint.ScopedTarget{
+						Connector: evConn,
+						Account:   evAcct,
+						ThreadKey: evThread,
+						ItemIDs:   evItems,
+					})
+				}
 			}
 		}
 	}
@@ -655,16 +750,40 @@ func BindSessionFromEvents(ctx context.Context, vaultDir, convID string, bound [
 		return taint.Record{}, false, nil
 	}
 
+	// Mixed-Profile Fail-Closed Guard (RFC-0041 §2.1): distinct authz profiles or mixed grant IDs
+	// in a single batch clamp immediately to ProfileFailClosed.
+	mixedProfiles := len(authzProfiles) > 1 || len(grantIDs) > 1 ||
+		(len(grantIDs) > 0 && (authzProfiles[taint.ProfileBackgroundReadOnly] || authzProfiles[string(ProfileQuarantinedReader)]))
+	if mixedProfiles {
+		failRec := taint.Record{
+			ConvID:   convID,
+			Source:   "fail_closed:mixed_authz_profiles",
+			BatchID:  batchID,
+			EventIDs: evIDs,
+			Grant:    &taint.SessionGrant{Profile: taint.ProfileFailClosed},
+		}
+		persisted, err := taint.Mark(ctx, vaultDir, failRec)
+		return persisted, true, err
+	}
+
 	// If already bound with a grant, preserve immutably (idempotent across OnCascadeCreated + SessionStart).
 	if existing, ok := taint.Check(vaultDir, convID); ok && existing.Grant != nil {
 		return existing, true, nil
 	}
 
+	singleProfile := ""
+	for p := range authzProfiles {
+		singleProfile = p
+	}
+
+	scopedTargets := normalizeScopedTargets(rawTargets)
+
 	rec := taint.Record{
-		ConvID:   convID,
-		Source:   source,
-		BatchID:  batchID,
-		EventIDs: evIDs,
+		ConvID:        convID,
+		Source:        source,
+		BatchID:       batchID,
+		EventIDs:      evIDs,
+		ScopedTargets: scopedTargets,
 	}
 	if grantID != "" {
 		g, found, err := taint.ConsumePendingGrant(ctx, vaultDir, grantID)
@@ -681,7 +800,7 @@ func BindSessionFromEvents(ctx context.Context, vaultDir, convID string, bound [
 				g.AllowedHQVerbs = CompileDelegateVerbs(g)
 			}
 			rec.Grant = &g
-			// Verify NI-1..NI-4 before persisting; clamp to fail_closed on any violation.
+			// Verify NI-1..NI-5 before persisting; clamp to fail_closed on any violation.
 			var compiled SessionPolicy
 			if ProfileKind(g.Profile) == ProfileClassifier {
 				compiled = BuildClassifier(rec)
@@ -697,6 +816,52 @@ func BindSessionFromEvents(ctx context.Context, vaultDir, convID string, bound [
 				rec.Grant = &failGrant
 			}
 		}
+	} else if singleProfile == taint.ProfileBackgroundReadOnly {
+		openCardIDs := normalizeOpenCardIDs(rawOpenCardIDs)
+
+		gidSuffix := strings.TrimSpace(batchID)
+		if gidSuffix == "" {
+			sortedIDs := append([]string(nil), evIDs...)
+			sort.Strings(sortedIDs)
+			sum := sha256.Sum256([]byte(strings.Join(sortedIDs, "\x00")))
+			gidSuffix = hex.EncodeToString(sum[:12])
+		}
+		bgGrantID := "bgro-" + gidSuffix
+		maxRuntime := 10 * time.Minute
+		if hasMaxRuntime && parsedMaxRuntime > 0 {
+			maxRuntime = parsedMaxRuntime
+		}
+		expiresAt := time.Now().UTC().Add(maxRuntime + 2*time.Minute).Format(time.RFC3339)
+
+		g := taint.SessionGrant{
+			GrantID:        bgGrantID,
+			Profile:        taint.ProfileBackgroundReadOnly,
+			ExpiresAt:      expiresAt,
+			ScopedTargets:  scopedTargets,
+			OpenCardIDs:    openCardIDs,
+			AllowedHQVerbs: backgroundReadOnlyVerbsCopy(),
+		}
+		scalarConn, scalarAcct := singleConnectorAccount(scopedTargets)
+		if len(scopedTargets) == 0 && len(distinctEventPairs) == 1 {
+			scalarConn, scalarAcct = firstEventConn, firstEventAcct
+		}
+		rec.Connector = scalarConn
+		rec.Account = scalarAcct
+		if scalarConn != "" {
+			rec.ItemKeys = itemKeys
+		}
+		rec.OpenCardIDs = openCardIDs
+		rec.Grant = &g
+		if BuildBackgroundReadOnly(rec).Profile == ProfileFailClosed {
+			rec.Source = "fail_closed:invalid_background_read_only_policy"
+			rec.Grant = &taint.SessionGrant{
+				GrantID: bgGrantID,
+				Profile: taint.ProfileFailClosed,
+			}
+		}
+	} else if singleProfile != "" && singleProfile != string(ProfileQuarantinedReader) {
+		rec.Source = "fail_closed:unknown_authz_profile"
+		rec.Grant = &taint.SessionGrant{Profile: taint.ProfileFailClosed}
 	} else {
 		rec.Connector = connector
 		rec.Account = account
@@ -705,4 +870,78 @@ func BindSessionFromEvents(ctx context.Context, vaultDir, convID string, bound [
 
 	persisted, err := taint.Mark(ctx, vaultDir, rec)
 	return persisted, true, err
+}
+
+// BindBackgroundReadOnlySession directly binds convID to a deterministic v2 ProfileBackgroundReadOnly
+// SessionGrant (keeping all taint.Mark writes inside internal/authz/authz.go per CI Gate H5-H).
+func BindBackgroundReadOnlySession(ctx context.Context, vaultDir, convID, batchID string, targets []taint.ScopedTarget, openCardIDs []string, ttl time.Duration) (taint.Record, error) {
+	convID = strings.TrimSpace(convID)
+	if strings.TrimSpace(vaultDir) == "" {
+		return taint.Record{}, fmt.Errorf("authz: vaultDir is required")
+	}
+	if convID == "" {
+		return taint.Record{}, fmt.Errorf("authz: convID is required")
+	}
+	if ttl <= 0 {
+		ttl = 12 * time.Minute
+	}
+	normTargets := normalizeScopedTargets(targets)
+	normCards := normalizeOpenCardIDs(openCardIDs)
+
+	gidSuffix := strings.TrimSpace(batchID)
+	if gidSuffix == "" {
+		var sb strings.Builder
+		sb.WriteString(convID)
+		for _, t := range normTargets {
+			sb.WriteByte('\x00')
+			sb.WriteString(t.Connector)
+			sb.WriteByte(':')
+			sb.WriteString(t.Account)
+			sb.WriteByte(':')
+			sb.WriteString(t.ThreadKey)
+		}
+		for _, cid := range normCards {
+			sb.WriteByte('\x00')
+			sb.WriteString(cid)
+		}
+		sum := sha256.Sum256([]byte(sb.String()))
+		gidSuffix = hex.EncodeToString(sum[:12])
+	}
+	grantID := "bgro-" + gidSuffix
+	expiresAt := time.Now().UTC().Add(ttl).Format(time.RFC3339)
+	g := taint.SessionGrant{
+		GrantID:        grantID,
+		Profile:        taint.ProfileBackgroundReadOnly,
+		ExpiresAt:      expiresAt,
+		ScopedTargets:  normTargets,
+		OpenCardIDs:    normCards,
+		AllowedHQVerbs: backgroundReadOnlyVerbsCopy(),
+	}
+	scalarConn, scalarAcct := singleConnectorAccount(normTargets)
+	var itemKeys []string
+	if scalarConn != "" {
+		for _, t := range normTargets {
+			itemKeys = append(itemKeys, t.ThreadKey)
+			itemKeys = append(itemKeys, t.ItemIDs...)
+		}
+	}
+	rec := taint.Record{
+		ConvID:        convID,
+		Source:        "background_read_only",
+		Connector:     scalarConn,
+		Account:       scalarAcct,
+		BatchID:       strings.TrimSpace(batchID),
+		ItemKeys:      itemKeys,
+		ScopedTargets: normTargets,
+		OpenCardIDs:   normCards,
+		Grant:         &g,
+	}
+	if BuildBackgroundReadOnly(rec).Profile == ProfileFailClosed {
+		rec.Source = "fail_closed:invalid_background_read_only_policy"
+		rec.Grant = &taint.SessionGrant{
+			GrantID: grantID,
+			Profile: taint.ProfileFailClosed,
+		}
+	}
+	return taint.Mark(ctx, vaultDir, rec)
 }

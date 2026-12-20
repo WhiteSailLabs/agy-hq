@@ -303,6 +303,8 @@ type PackComponents struct {
 	WorkspaceProviders []WorkspaceProviderSpec      `json:"workspace_providers,omitempty"`
 	DelegateTransports []DelegateTransportSpec      `json:"delegate_transports,omitempty"`
 	MonitorProviders   []MonitorProviderSpec        `json:"monitor_providers,omitempty"`
+	ReadOnlyCLIVerbs   []ReadOnlyCLIVerbSpec        `json:"read_only_cli_verbs,omitempty"`
+	ReadOnlyMCPTools   []ReadOnlyMCPToolSpec        `json:"read_only_mcp_tools,omitempty"`
 }
 
 // PackManifest represents <plugin>/hq-extension.json.
@@ -566,6 +568,27 @@ func LintPack(packDir string) ([]string, error) {
 			return nil, fmt.Errorf("duplicate monitor_providers id %q in hq-extension.json", mp.ID)
 		}
 		seenMonitorProviderIDs[mp.ID] = true
+	}
+	seenReadOnlyVerbIDs := make(map[string]bool)
+	for _, rv := range m.Components.ReadOnlyCLIVerbs {
+		if err := ValidateReadOnlyCLIVerbSpec(rv); err != nil {
+			return nil, err
+		}
+		if seenReadOnlyVerbIDs[rv.ID] {
+			return nil, fmt.Errorf("duplicate read_only_cli_verbs id %q in hq-extension.json", rv.ID)
+		}
+		seenReadOnlyVerbIDs[rv.ID] = true
+	}
+	seenReadOnlyMCPTools := make(map[string]bool)
+	for _, mt := range m.Components.ReadOnlyMCPTools {
+		if err := ValidateReadOnlyMCPToolSpec(mt); err != nil {
+			return nil, err
+		}
+		key := strings.ToLower(mt.Server) + "/" + strings.ToLower(mt.Tool)
+		if seenReadOnlyMCPTools[key] {
+			return nil, fmt.Errorf("duplicate read_only_mcp_tools entry %q in hq-extension.json", key)
+		}
+		seenReadOnlyMCPTools[key] = true
 	}
 
 	return warnings, nil

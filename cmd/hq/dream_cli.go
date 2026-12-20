@@ -27,6 +27,25 @@ const (
 	exitCodeDreamStalePlan    = 5
 )
 
+func init() {
+	kernel.RegisteredDreamLivenessEvaluator = func(vaultDir string, now time.Time) kernel.DreamLivenessSnapshot {
+		rep := vault.EvaluateDreamLiveness(vaultDir, now)
+		return kernel.DreamLivenessSnapshot{
+			HasRun:                          rep.HasRun,
+			RunState:                        rep.RunState,
+			LastCommittedAt:                 rep.LastCommittedAt,
+			CommittedAt:                     rep.CommittedAt,
+			HeartbeatAt:                     rep.HeartbeatAt,
+			StaleActiveRun:                  rep.StaleActiveRun,
+			ConsecutiveSkippedVerifications: rep.ConsecutiveSkippedVerifications,
+			SalientCount:                    rep.SalientCount,
+			ActiveJournalDaysSinceCommit:    rep.ActiveJournalDaysSinceCommit,
+			HasDelta:                        rep.HasDelta,
+			LastNote:                        rep.LastNote,
+		}
+	}
+}
+
 // registerDreamKernelHooks wires in-process Dream Packet staging and health formatting
 // into internal/kernel without creating a kernel -> vault import cycle.
 func registerDreamKernelHooks(rootDir string) {
@@ -229,8 +248,11 @@ func runMemoryDreamCLI(vaultDir string, args []string) {
 		fmt.Printf("Dream Run %s: state=%s epoch=%d holder=%s verification=%s attempts=%d silentViolations=%d cursor=%q\n",
 			run.RunID, run.State, run.Epoch, run.HolderConvID, run.Verification, run.Attempts, run.SilentViolations, cur.LastCommittedAt)
 
+	case "commit":
+		runMemoryCommitCLI(vaultDir, rest)
+
 	default:
-		fmt.Fprintf(os.Stderr, "unknown memory dream subcommand: %s (expected begin, status)\n", sub)
+		fmt.Fprintf(os.Stderr, "unknown memory dream subcommand: %s (expected begin, status, commit)\n", sub)
 		os.Exit(1)
 	}
 }
@@ -275,6 +297,7 @@ func runMemoryCommitCLI(vaultDir string, rest []string) {
 		committed = didCommit
 		dreamRun = &run
 		cursorAdvanced = true
+		kernel.RecordGatekeeperWorkerOutcome(vaultDir, "sleep-consolidate", true, "", now)
 	} else if isAuto {
 		fmt.Fprintf(os.Stderr, "hq memory commit refused (DREAM_NOT_HOLDER): unattended [Auto] worker %s does not hold the active dream run\n", callerConv)
 		os.Exit(exitCodeDreamNotHolder)

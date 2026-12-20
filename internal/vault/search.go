@@ -17,6 +17,10 @@ import (
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
+// BackgroundReadOnlySearchLayers is the strict allowlist of Vault search layers
+// permitted for ProfileBackgroundReadOnly (excluding raw memory/journal and progress).
+var BackgroundReadOnlySearchLayers = []string{"facts", "topics", "entities", "notes"}
+
 // SearchOptions configures a lock-free BM25 search across safe Vault memory layers.
 type SearchOptions struct {
 	Query          string
@@ -437,6 +441,9 @@ func collectFactSearchDocs(vaultDir string, includeArchive bool) []bm25Doc {
 }
 
 func collectMarkdownSearchDocs(vaultDir, rootDir, layer string, includeArchive bool) []bm25Doc {
+	if !isRegularNonSymlinkDir(rootDir) {
+		return nil
+	}
 	var docs []bm25Doc
 	_ = filepath.WalkDir(rootDir, func(p string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -450,6 +457,9 @@ func collectMarkdownSearchDocs(vaultDir, rootDir, layer string, includeArchive b
 		}
 		name := d.Name()
 		if d.IsDir() {
+			if !isRegularNonSymlinkDir(p) {
+				return filepath.SkipDir
+			}
 			if strings.HasPrefix(name, ".") {
 				return filepath.SkipDir
 			}

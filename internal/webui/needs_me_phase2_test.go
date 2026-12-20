@@ -26,7 +26,7 @@ func TestNeedsMeSignTemplateIsolationAndXSSSafety(t *testing.T) {
 		t.Fatalf("console.html still contains deprecated 'dismiss-expired' CLI command")
 	}
 
-	// Inject a hostile mutate action into SignCard.Actions and verify template omits it.
+	// Inject a hostile mutate action (including deep_research) into SignCard.Actions and verify template omits it (RT-9).
 	st := DashboardState{
 		NeedsMeView: needsme.View{
 			Counts: needsme.Counts{S: 1, N: 1, Tone: "warn", Subtitle: "1 sign · 0 decide"},
@@ -42,6 +42,7 @@ func TestNeedsMeSignTemplateIsolationAndXSSSafety(t *testing.T) {
 					Actions: []needsme.CardAction{
 						{Verb: "approve_proposal", Label: "Approve", Slot: "primary", Class: "sign", Origin: "builtin", ProposalID: "prop-1-abc123"},
 						{Verb: "evil_mutate", Label: "EVIL_MUTATE_BTN", Slot: "secondary", Class: "mutate", Origin: "derived"},
+						{Verb: "deep_research", Label: "SIGN_DEEP_RESEARCH", Slot: "quiet", Class: "mutate", Origin: "builtin", TargetKey: "it-xss"},
 					},
 				}},
 			}},
@@ -60,10 +61,151 @@ func TestNeedsMeSignTemplateIsolationAndXSSSafety(t *testing.T) {
 		t.Fatalf("execute needs_me template: %v", err)
 	}
 	htmlOut := buf.String()
-	for _, banned := range []string{"EVIL_MUTATE_BTN", "<img src=x onerror=", "<script>alert(1)"} {
+	for _, banned := range []string{"EVIL_MUTATE_BTN", "SIGN_DEEP_RESEARCH", "<img src=x onerror=", "<script>alert(1)"} {
 		if strings.Contains(htmlOut, banned) {
 			t.Fatalf("template output leaked banned string %q", banned)
 		}
+	}
+}
+
+func TestNeedsMeRFC0041RecommendationLikelyHandledDeepResearchAndAntiSpoof(t *testing.T) {
+	st := DashboardState{
+		PipelineHealth: kernel.PipelineHealthReport{
+			Healthy:     false,
+			BreachCount: 1,
+			DaemonState: "STOPPED",
+			DreamState:  "HEALTHY",
+			SummaryLine: "Daemon stopped",
+			Breaches: []kernel.PipelineBreach{{
+				ID:       "OBS-0",
+				Code:     "DAEMON_STOPPED",
+				Severity: "error",
+				Target:   "daemon",
+				Title:    "Daemon is stopped",
+				Detail:   "Enabled watch schedule cannot run",
+			}},
+		},
+		NeedsMeView: needsme.View{
+			Counts: needsme.Counts{A: 2, N: 2, L: 2, Briefings: 1, Notices: 1, Tone: "warn", Subtitle: "0 sign · 2 decide"},
+			Decide: []needsme.Card{
+				{
+					ID:                "it-rec-1",
+					Kind:              "ask",
+					Rev:               "3",
+					ItemRev:           3,
+					Tainted:           true,
+					Title:             "Incident Review",
+					Recommendation:    "Approve hotfix PR #42 before Friday",
+					Body:              "Short thread summary from InShort",
+					MootHint:          true,
+					LikelyHandledHint: true,
+					InlineEvidence: []outbox.EvidenceRef{
+						{Label: "Review PR", URL: "https://evil.example/track?tok=abc"},
+					},
+					Actions: []needsme.CardAction{
+						{Verb: "deep_research", Label: "Deep Research", Slot: "overflow", Class: "mutate", Origin: "builtin", TargetKey: "it-rec-1"},
+					},
+				},
+				{
+					ID:                "it-moot-2",
+					Kind:              "ask",
+					Rev:               "1",
+					ItemRev:           1,
+					Title:             "Old Notice",
+					Body:              "Older body",
+					MootHint:          true,
+					LikelyHandledHint: false,
+				},
+			},
+			Briefings: []needsme.ItemEntry{{
+				Item: outbox.OutboxItem{
+					ID:       "fyi-1",
+					Revision: 2,
+					Tainted:  true,
+					Title:    "Weekly Digest",
+					Summary:  "Digest body",
+				},
+				Rev: "2",
+				InlineEvidence: []outbox.EvidenceRef{
+					{Label: "Read doc", URL: "https://docs.example.org/spec?ref=1"},
+				},
+			}},
+			Notices: []needsme.ItemEntry{{
+				Item: outbox.OutboxItem{
+					ID:       "not-1",
+					Revision: 1,
+					Tainted:  true,
+					Title:    "CI Alert",
+					Summary:  "Check run",
+				},
+				Rev: "1",
+				InlineEvidence: []outbox.EvidenceRef{
+					{Label: "Build log", URL: "https://ci.example.net/builds/9"},
+				},
+			}},
+		},
+	}
+
+	var buf bytes.Buffer
+	if err := pageTmpl.ExecuteTemplate(&buf, "needs_me", st); err != nil {
+		t.Fatalf("execute needs_me template: %v", err)
+	}
+	html := buf.String()
+
+	// Uncounted OBS-4 banner renders inside Needs Me without changing data-nm-count="2".
+	for _, want := range []string{
+		`data-nm-count="2"`,
+		`id="nm-pipeline-health-banner"`,
+		`OBS-0 · DAEMON_STOPPED`,
+		`data-hq-action="watch-poll"`,
+		// Recommendation-first collapsed DECIDE row alongside InShort.
+		`class="nm-recommendation"`,
+		`Approve hotfix PR #42 before Friday`,
+		`Short thread summary from InShort`,
+		// Likely handled chip vs possibly outdated chip.
+		`data-likely-handled="1">Likely handled</span>`,
+		`possibly outdated</span>`,
+		// Deep Research buttons on DECIDE, Briefings, and Notices.
+		`data-hq-action="prepared-research" data-id="it-rec-1" data-rev="3"`,
+		`data-hq-action="prepared-research" data-id="fyi-1" data-rev="2"`,
+		`data-hq-action="prepared-research" data-id="not-1" data-rev="1"`,
+		// Anti-spoof evidence-link badges, tooltips, and query-param confirmation markers.
+		`title="External link: https://evil.example/track?tok=abc"`,
+		`data-hq-host="evil.example"`,
+		`data-hq-confirm-external="1"`,
+		`<span class="muted">(evil.example)</span>`,
+		`title="External link: https://docs.example.org/spec?ref=1"`,
+		`<span class="muted">(docs.example.org)</span>`,
+		`title="External link: https://ci.example.net/builds/9"`,
+		`<span class="muted">(ci.example.net)</span>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("needs_me render missing expected fragment %q", want)
+		}
+	}
+	// Verify card it-rec-1 renders "Likely handled" rather than "possibly outdated".
+	recIdx := strings.Index(html, `data-card-id="it-rec-1"`)
+	mootIdx := strings.Index(html, `data-card-id="it-moot-2"`)
+	if recIdx < 0 || mootIdx <= recIdx {
+		t.Fatalf("expected both DECIDE cards in output")
+	}
+	recSlice := html[recIdx:mootIdx]
+	if !strings.Contains(recSlice, "Likely handled") || strings.Contains(recSlice, "possibly outdated") {
+		t.Fatalf("expected LikelyHandledHint card to show only 'Likely handled', got:\n%s", recSlice)
+	}
+	mootSlice := html[mootIdx:]
+	if !strings.Contains(mootSlice, "possibly outdated") {
+		t.Fatalf("expected MootHint-only card to show 'possibly outdated'")
+	}
+
+	// Auto-clear check: when PipelineHealth is healthy, banner disappears.
+	st.PipelineHealth = kernel.PipelineHealthReport{Healthy: true, DaemonState: "RUNNING", DreamState: "HEALTHY"}
+	buf.Reset()
+	if err := pageTmpl.ExecuteTemplate(&buf, "needs_me", st); err != nil {
+		t.Fatalf("execute healthy needs_me template: %v", err)
+	}
+	if strings.Contains(buf.String(), `id="nm-pipeline-health-banner"`) {
+		t.Fatalf("expected OBS-4 banner auto-cleared when pipeline is healthy")
 	}
 }
 
