@@ -1447,7 +1447,7 @@
 
 <script id="hq-bootstrap-state" type="application/json">{{stateJSON .}}</script>
 <script>
-const CSRF_TOKEN = ((document.querySelector('meta[name="hq-csrf-token"]') || {}).content) || '';
+let CSRF_TOKEN = ((document.querySelector('meta[name="hq-csrf-token"]') || {}).content) || '';
 let latestState = null;
 let activeTokenWindow = 'today';
 let memSearchQuery = '';
@@ -2189,14 +2189,65 @@ function setText(id, v) {
   if (el) el.textContent = v;
 }
 
-async function hqPost(url, payload, fallbackMsg, extractMsg) {
+async function parseJSONSafe(res) {
+  const txt = await res.text();
+  if (!txt) return { ok: res.ok };
   try {
+    const parsed = JSON.parse(txt);
+    return (parsed && typeof parsed === 'object') ? parsed : { ok: res.ok, message: String(parsed) };
+  } catch (e) {
+    return { ok: false, error: txt.trim() || ('HTTP ' + res.status) };
+  }
+}
+
+let csrfRefreshPromise = null;
+async function refreshCSRFToken() {
+  if (csrfRefreshPromise) return csrfRefreshPromise;
+  csrfRefreshPromise = (async () => {
+    try {
+      const res = await hqFetch('/', { headers: { 'Accept': 'text/html' }, cache: 'no-store' });
+      if (!res.ok) return false;
+      const html = await res.text();
+      const m = html.match(/<meta\s+name="hq-csrf-token"\s+content="([^"]+)"/i);
+      const next = m && m[1] ? m[1].trim() : '';
+      if (!next || next === CSRF_TOKEN) return false;
+      CSRF_TOKEN = next;
+      const metaEl = document.querySelector('meta[name="hq-csrf-token"]');
+      if (metaEl) metaEl.setAttribute('content', next);
+      return true;
+    } catch (e) {
+      return false;
+    } finally {
+      csrfRefreshPromise = null;
+    }
+  })();
+  return csrfRefreshPromise;
+}
+
+async function hqPostJSON(url, payload) {
+  const send = async () => {
     const res = await hqFetch(url, {
       method: 'POST',
       headers: postHeaders(),
       body: JSON.stringify(Object.assign({}, payload || {}, { csrf_token: CSRF_TOKEN }))
     });
-    const data = await res.json();
+    const data = await parseJSONSafe(res);
+    return { res: res, status: res.status, data: data };
+  };
+  let out = await send();
+  if (out.status === 403 && out.data && (out.data.code === 'csrf_invalid' || /csrf token/i.test(String(out.data.error || '')))) {
+    if (await refreshCSRFToken()) {
+      out = await send();
+    }
+  }
+  return out;
+}
+
+async function hqPost(url, payload, fallbackMsg, extractMsg) {
+  try {
+    const out = await hqPostJSON(url, payload);
+    const res = out.res;
+    const data = out.data || { ok: false };
     const isConflict = res.status === 409 || Boolean(data && data.conflict);
     const msg = isConflict
       ? ('Card updated since last view — refreshed (' + (data.error || '409 conflict') + ')')
@@ -2320,25 +2371,16 @@ function showReaderUnavailablePopover(anchorBtn, data) {
 }
 
 async function postRouteJSON(payload) {
-  const res = await hqFetch('/api/needs-me/route', {
-    method: 'POST',
-    headers: postHeaders(),
-    body: JSON.stringify(Object.assign({}, payload || {}, { csrf_token: CSRF_TOKEN }))
-  });
-  let data = null;
-  try { data = await res.json(); } catch (e) { data = { ok: false, error: 'Invalid response' }; }
-  return { status: res.status, data: data || { ok: false } };
+  const out = await hqPostJSON('/api/needs-me/route', payload);
+  return { status: out.status, data: out.data || { ok: false } };
 }
 
 async function openPreparedOpenThread(anchorBtn, id) {
   closeInlinePopover();
   try {
-    const res = await hqFetch('/api/prepared/open-thread', {
-      method: 'POST',
-      headers: postHeaders(),
-      body: JSON.stringify({ id: id, csrf_token: CSRF_TOKEN })
-    });
-    const data = await res.json();
+    const out = await hqPostJSON('/api/prepared/open-thread', { id: id });
+    const res = out.res;
+    const data = out.data || { ok: false };
     if (res.status === 503 && data && data.code === 'reader_unavailable') {
       showReaderUnavailablePopover(anchorBtn, data);
       return;
@@ -3034,13 +3076,9 @@ function renderPipelineHealth(ph) {
 async function triggerWatchPoll(btn, connector) {
   if (btn) btn.disabled = true;
   try {
-    const res = await hqFetch('/api/watch/poll', {
-      method: 'POST',
-      headers: postHeaders(),
-      body: JSON.stringify({ connector: connector || '', csrf_token: CSRF_TOKEN })
-    });
-    let data = {};
-    try { data = await res.json(); } catch (e) {}
+    const out = await hqPostJSON('/api/watch/poll', { connector: connector || '' });
+    const res = out.res;
+    const data = out.data || {};
     if (res.status === 409) {
       showFlash((data && data.error) || 'Watch poll already in flight', true);
     } else if (res.status === 429) {
@@ -3062,13 +3100,9 @@ async function triggerPreparedResearch(btn, id, rev) {
   closeInlinePopover();
   if (btn) btn.disabled = true;
   try {
-    const res = await hqFetch('/api/prepared/research', {
-      method: 'POST',
-      headers: postHeaders(),
-      body: JSON.stringify({ id: id, itemRevision: rev || 1, csrf_token: CSRF_TOKEN })
-    });
-    let data = {};
-    try { data = await res.json(); } catch (e) {}
+    const out = await hqPostJSON('/api/prepared/research', { id: id, itemRevision: rev || 1 });
+    const res = out.res;
+    const data = out.data || {};
     const msg = (data && (data.message || data.error)) || (res.ok ? ('Queued deep research for ' + id) : 'Deep research failed');
     showFlash(msg, !data.ok);
     await refreshState();

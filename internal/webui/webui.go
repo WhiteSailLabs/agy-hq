@@ -156,6 +156,18 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
+func writeForbidden(w http.ResponseWriter, r *http.Request, code, msg string) {
+	if wantsJSONResponse(r) || strings.HasPrefix(r.URL.Path, "/api/") {
+		resp := map[string]interface{}{"ok": false, "error": msg}
+		if code != "" {
+			resp["code"] = code
+		}
+		writeJSON(w, http.StatusForbidden, resp)
+		return
+	}
+	http.Error(w, msg, http.StatusForbidden)
+}
+
 type postActionPayload struct {
 	ID         string `json:"id"`
 	SHA256     string `json:"sha256"`
@@ -177,7 +189,7 @@ func decodeCSRFPostAction(w http.ResponseWriter, r *http.Request, csrfToken stri
 		return p, false
 	}
 	if !isAllowedSameOriginRequest(r) {
-		http.Error(w, "forbidden cross-origin request", http.StatusForbidden)
+		writeForbidden(w, r, "cross_origin", "forbidden cross-origin request")
 		return p, false
 	}
 	if strings.Contains(r.Header.Get("Content-Type"), "application/json") {
@@ -209,7 +221,7 @@ func decodeCSRFPostAction(w http.ResponseWriter, r *http.Request, csrfToken stri
 		p.CSRFToken = hdr
 	}
 	if !validCSRFToken(csrfToken, p.CSRFToken) {
-		http.Error(w, "forbidden: missing or invalid CSRF token", http.StatusForbidden)
+		writeForbidden(w, r, "csrf_invalid", "forbidden: missing or invalid CSRF token")
 		return p, false
 	}
 	return p, true

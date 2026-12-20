@@ -736,3 +736,99 @@ func TestConsoleAntiSpoofLinkContractsInJS(t *testing.T) {
 		}
 	}
 }
+
+func TestPreparedDecisionForbiddenReturnsJSONAndRecoversAfterRestart(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Now().UTC()
+	it, _, err := outbox.AddWithOptions(vaultDir, outbox.OutboxItem{
+		ID:            "prep-csrf-1",
+		Tier:          outbox.TierInterrupt,
+		Title:         "Decision card for CSRF recovery test",
+		Summary:       "Needs user confirmation",
+		PrepCompleted: true,
+	}, outbox.AddOptions{}, now)
+	if err != nil {
+		t.Fatalf("AddWithOptions: %v", err)
+	}
+
+	// 1. Initial daemon handler issues CSRF token #1.
+	h1 := NewHandler(vaultDir)
+	reqRoot1 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/", nil)
+	recRoot1 := httptest.NewRecorder()
+	h1.ServeHTTP(recRoot1, reqRoot1)
+	if recRoot1.Code != http.StatusOK {
+		t.Fatalf("GET / #1 status = %d", recRoot1.Code)
+	}
+	csrf1 := extractCSRFFromHTML(t, recRoot1.Body.String())
+
+	// 2. Simulate daemon restart (new handler instance -> rotated CSRF token #2).
+	h2 := NewHandler(vaultDir)
+
+	// 3. Decision Done POST with stale CSRF token #1 must return 403 JSON (never plain text).
+	postResolve := func(h http.Handler, csrf, origin string) *httptest.ResponseRecorder {
+		body := `{"id":"` + it.ID + `","csrf_token":"` + csrf + `"}`
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4242/api/prepared/resolve", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("X-HQ-CSRF-Token", csrf)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	recStale := postResolve(h2, csrf1, "http://127.0.0.1:4242")
+	if recStale.Code != http.StatusForbidden {
+		t.Fatalf("stale CSRF POST status = %d, want 403", recStale.Code)
+	}
+	if ct := recStale.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("stale CSRF POST Content-Type = %q, want application/json", ct)
+	}
+	var stalePayload map[string]interface{}
+	if err := json.Unmarshal(recStale.Body.Bytes(), &stalePayload); err != nil {
+		t.Fatalf("stale CSRF 403 body is not valid JSON (%v): %q", err, recStale.Body.String())
+	}
+	if stalePayload["ok"] != false || stalePayload["code"] != "csrf_invalid" {
+		t.Fatalf("unexpected stale CSRF payload: %#v", stalePayload)
+	}
+
+	// 4. Cross-origin POST must also return 403 JSON with code=cross_origin.
+	recCross := postResolve(h2, csrf1, "https://evil.example.com")
+	if recCross.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin POST status = %d, want 403", recCross.Code)
+	}
+	var crossPayload map[string]interface{}
+	if err := json.Unmarshal(recCross.Body.Bytes(), &crossPayload); err != nil {
+		t.Fatalf("cross-origin 403 body is not valid JSON (%v): %q", err, recCross.Body.String())
+	}
+	if crossPayload["ok"] != false || crossPayload["code"] != "cross_origin" {
+		t.Fatalf("unexpected cross-origin payload: %#v", crossPayload)
+	}
+
+	// 5. Re-fetching GET / yields rotated CSRF token #2, and retry succeeds with 200 OK.
+	reqRoot2 := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/", nil)
+	recRoot2 := httptest.NewRecorder()
+	h2.ServeHTTP(recRoot2, reqRoot2)
+	csrf2 := extractCSRFFromHTML(t, recRoot2.Body.String())
+	if csrf2 == "" || csrf2 == csrf1 {
+		t.Fatalf("expected rotated CSRF token after restart, got %q (prev %q)", csrf2, csrf1)
+	}
+	recRetry := postResolve(h2, csrf2, "http://127.0.0.1:4242")
+	if recRetry.Code != http.StatusOK {
+		t.Fatalf("retry with refreshed CSRF status = %d, body=%s", recRetry.Code, recRetry.Body.String())
+	}
+
+	// 6. Frontend contract: console.html includes safe JSON parsing and automatic CSRF refresh.
+	for _, want := range []string{
+		`let CSRF_TOKEN =`,
+		`async function parseJSONSafe(res)`,
+		`async function refreshCSRFToken()`,
+		`async function hqPostJSON(url, payload)`,
+	} {
+		if !strings.Contains(consoleHTML, want) {
+			t.Fatalf("console.html missing CSRF recovery contract %q", want)
+		}
+	}
+}

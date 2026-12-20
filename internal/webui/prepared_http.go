@@ -55,7 +55,7 @@ func decodePreparedJSONPost(w http.ResponseWriter, r *http.Request, csrfToken st
 		return false
 	}
 	if !isAllowedSameOriginRequest(r) {
-		http.Error(w, "forbidden cross-origin request", http.StatusForbidden)
+		writeForbidden(w, r, "cross_origin", "forbidden cross-origin request")
 		return false
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 32*1024)
@@ -73,7 +73,7 @@ func decodePreparedJSONPost(w http.ResponseWriter, r *http.Request, csrfToken st
 		cand = hdr
 	}
 	if !validCSRFToken(csrfToken, cand) {
-		http.Error(w, "forbidden: missing or invalid CSRF token", http.StatusForbidden)
+		writeForbidden(w, r, "csrf_invalid", "forbidden: missing or invalid CSRF token")
 		return false
 	}
 	if dst != nil && len(strings.TrimSpace(string(raw))) > 0 {
