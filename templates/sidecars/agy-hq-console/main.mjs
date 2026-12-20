@@ -248,18 +248,27 @@ const listenPort = process.env.ANTIGRAVITY_SIDECAR_WEB_PORT
   : (process.env.PORT ? parseInt(process.env.PORT, 10) : 0);
 
 if (listenPort > 0 && listenPort <= 65535 && (socketPath || listenPort !== TARGET_PORT)) {
-  const server = http.createServer((req, res) => {
-    if (!isAllowedHost(req.headers.host)) {
-      res.writeHead(403, { 'Content-Type': 'text/plain' });
-      res.end('forbidden: host not allowlisted');
+  const writeForbidden = (req, res, pathname, code, msg) => {
+    const accept = String(req.headers.accept || '').toLowerCase();
+    if ((pathname && pathname.startsWith('/api/')) || accept.includes('application/json')) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, code, error: msg }));
       return;
     }
+    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.end(msg);
+  };
+  const server = http.createServer((req, res) => {
     let parsedUrl;
     try {
       parsedUrl = new URL(req.url || '/', `http://localhost:${listenPort}`);
     } catch {
       res.writeHead(400, { 'Content-Type': 'text/plain' });
       res.end('bad request');
+      return;
+    }
+    if (!isAllowedHost(req.headers.host)) {
+      writeForbidden(req, res, parsedUrl.pathname, 'host_forbidden', 'forbidden: host not allowlisted');
       return;
     }
     const isReadOnly = req.method === 'GET' || req.method === 'HEAD';
@@ -279,8 +288,7 @@ if (listenPort > 0 && listenPort <= 65535 && (socketPath || listenPort !== TARGE
       let ou;
       try { ou = new URL(rawOrigin); } catch {}
       if (!ou || (ou.protocol !== 'http:' && ou.protocol !== 'https:') || !isAllowedHost(ou.host)) {
-        res.writeHead(403, { 'Content-Type': 'text/plain' });
-        res.end('forbidden: origin not allowlisted');
+        writeForbidden(req, res, parsedUrl.pathname, 'origin_forbidden', 'forbidden: origin not allowlisted');
         return;
       }
       originAllowlisted = true;

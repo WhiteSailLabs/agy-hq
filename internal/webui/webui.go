@@ -156,16 +156,20 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
-func writeForbidden(w http.ResponseWriter, r *http.Request, code, msg string) {
+func writeAPIError(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
 	if wantsJSONResponse(r) || strings.HasPrefix(r.URL.Path, "/api/") {
 		resp := map[string]interface{}{"ok": false, "error": msg}
 		if code != "" {
 			resp["code"] = code
 		}
-		writeJSON(w, http.StatusForbidden, resp)
+		writeJSON(w, status, resp)
 		return
 	}
-	http.Error(w, msg, http.StatusForbidden)
+	http.Error(w, msg, status)
+}
+
+func writeForbidden(w http.ResponseWriter, r *http.Request, code, msg string) {
+	writeAPIError(w, r, http.StatusForbidden, code, msg)
 }
 
 type postActionPayload struct {
@@ -185,7 +189,7 @@ type postActionPayload struct {
 func decodeCSRFPostAction(w http.ResponseWriter, r *http.Request, csrfToken string) (postActionPayload, bool) {
 	var p postActionPayload
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 		return p, false
 	}
 	if !isAllowedSameOriginRequest(r) {
@@ -313,7 +317,7 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 
 	mux.HandleFunc("/api/state", observeHTTPHandler(vaultDir, "api_state", func(w http.ResponseWriter, r *http.Request) {
 		if !isAllowedSameOriginRequest(r) {
-			http.Error(w, "forbidden cross-origin request", http.StatusForbidden)
+			writeForbidden(w, r, "cross_origin", "forbidden cross-origin request")
 			return
 		}
 		state := loadStateCached(vaultDir)
@@ -324,7 +328,7 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 
 	mux.HandleFunc("/api/obs", observeHTTPHandler(vaultDir, "api_obs", func(w http.ResponseWriter, r *http.Request) {
 		if !isAllowedSameOriginRequest(r) {
-			http.Error(w, "forbidden cross-origin request", http.StatusForbidden)
+			writeForbidden(w, r, "cross_origin", "forbidden cross-origin request")
 			return
 		}
 		writeJSON(w, http.StatusOK, obs.BuildDashboardSummaryCachedWithMetrics(vaultDir, time.Now(), 15*time.Second, false))
@@ -333,7 +337,7 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 
 	requireDaemonBearer := func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 			return false
 		}
 		authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
@@ -348,7 +352,7 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 		switch r.Method {
 		case http.MethodGet:
 			if !isAllowedSameOriginRequest(r) {
-				http.Error(w, "forbidden cross-origin request", http.StatusForbidden)
+				writeForbidden(w, r, "cross_origin", "forbidden cross-origin request")
 				return
 			}
 			now := time.Now()
@@ -415,17 +419,17 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 				"event":        ev,
 			})
 		default:
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 		}
 	})
 
 	mux.HandleFunc("/api/timers", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 			return
 		}
 		if !isAllowedSameOriginRequest(r) {
-			http.Error(w, "forbidden cross-origin request", http.StatusForbidden)
+			writeForbidden(w, r, "cross_origin", "forbidden cross-origin request")
 			return
 		}
 		incAll := r.URL.Query().Get("all") == "1" || r.URL.Query().Get("all") == "true"
@@ -591,15 +595,11 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isLoopbackHostHeader(r.Host) || HasForwardedProxyHeaders(r) {
-			http.Error(w, "forbidden: non-loopback Host or forwarded proxy header rejected on :4242 (VC-10)", http.StatusForbidden)
+			writeForbidden(w, r, "host_forbidden", "forbidden: non-loopback Host or forwarded proxy header rejected on :4242 (VC-10)")
 			return
 		}
 		if opts.ReadOnly && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
-			if wantsJSONResponse(r) || strings.HasPrefix(r.URL.Path, "/api/") {
-				writeJSONError(w, http.StatusForbidden, "forbidden: HQ Console is running in read-only mode")
-			} else {
-				http.Error(w, "forbidden: HQ Console is running in read-only mode", http.StatusForbidden)
-			}
+			writeForbidden(w, r, "read_only", "forbidden: HQ Console is running in read-only mode")
 			return
 		}
 		mux.ServeHTTP(w, r)

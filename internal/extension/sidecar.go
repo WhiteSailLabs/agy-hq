@@ -448,9 +448,18 @@ func NewConsoleSidecarHandler(opts ConsoleSidecarOptions) (http.Handler, error) 
 			_, _ = w.Write([]byte(preload))
 		}
 	})
+	writeSidecarForbidden := func(w http.ResponseWriter, r *http.Request, code, msg string) {
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprintf(w, `{"ok":false,"code":%q,"error":%q}`, code, msg)
+			return
+		}
+		http.Error(w, msg, http.StatusForbidden)
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if !allowedHosts.allows(r.Host) {
-			http.Error(w, "forbidden: host not allowlisted", http.StatusForbidden)
+			writeSidecarForbidden(w, r, "host_forbidden", "forbidden: host not allowlisted")
 			return
 		}
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
@@ -458,7 +467,7 @@ func NewConsoleSidecarHandler(opts ConsoleSidecarOptions) (http.Handler, error) 
 		if origin != "" {
 			ou, oErr := url.Parse(origin)
 			if oErr != nil || (ou.Scheme != "http" && ou.Scheme != "https") || !allowedHosts.allows(ou.Host) {
-				http.Error(w, "forbidden: origin not allowlisted", http.StatusForbidden)
+				writeSidecarForbidden(w, r, "origin_forbidden", "forbidden: origin not allowlisted")
 				return
 			}
 			originAllowlisted = true

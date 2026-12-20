@@ -51,7 +51,7 @@ var (
 
 func decodePreparedJSONPost(w http.ResponseWriter, r *http.Request, csrfToken string, dst interface{}) bool {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 		return false
 	}
 	if !isAllowedSameOriginRequest(r) {
@@ -94,11 +94,11 @@ func finishPreparedMutation(vaultDir string, now time.Time) {
 func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 	mux.HandleFunc("/api/prepared", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 			return
 		}
 		if !isAllowedSameOriginRequest(r) {
-			http.Error(w, "forbidden cross-origin request", http.StatusForbidden)
+			writeForbidden(w, r, "cross_origin", "forbidden cross-origin request")
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -112,16 +112,16 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 	// or raw Markdown JSON (`?format=json` / `Accept: application/json`) for themed escape-by-default DOM rendering.
 	mux.HandleFunc("/api/briefs/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 			return
 		}
 		if !isAllowedSameOriginRequest(r) {
-			http.Error(w, "forbidden cross-origin request", http.StatusForbidden)
+			writeForbidden(w, r, "cross_origin", "forbidden cross-origin request")
 			return
 		}
 		id := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/briefs/"))
 		if !reSafeBriefID.MatchString(id) || strings.Contains(id, "..") {
-			http.Error(w, "invalid brief id", http.StatusBadRequest)
+			writeAPIError(w, r, http.StatusBadRequest, "invalid_brief_id", "invalid brief id")
 			return
 		}
 		briefDir := outbox.BriefDir(vaultDir)
@@ -183,13 +183,13 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 					return
 				}
 			}
-			http.Error(w, msg, code)
+			writeJSON(w, code, map[string]interface{}{"ok": false, "error": msg})
 			return
 		}
 
 		data, code, msg := readBriefFile(filepath.Join(briefDir, id+".html"))
 		if code != http.StatusOK {
-			http.Error(w, msg, code)
+			writeJSON(w, code, map[string]interface{}{"ok": false, "error": msg})
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

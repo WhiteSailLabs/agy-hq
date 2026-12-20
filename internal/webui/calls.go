@@ -28,11 +28,11 @@ func HasForwardedProxyHeaders(r *http.Request) bool {
 func registerVoiceCallRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 	mux.HandleFunc("/api/calls", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
 			return
 		}
 		if !isAllowedSameOriginRequest(r) {
-			http.Error(w, "forbidden cross-origin request", http.StatusForbidden)
+			writeForbidden(w, r, "cross_origin", "forbidden cross-origin request")
 			return
 		}
 		calls, _ := voice.ListCallRecords(vaultDir)

@@ -2581,27 +2581,35 @@ async function togglePreparedBrief(btn, id, rev) {
   if (btn) btn.setAttribute('aria-expanded', 'true');
   if (chev) chev.textContent = '▾';
   const key = id + ':' + (rev || '1');
-  if (!preparedBriefCache.has(key)) {
+  let entry = preparedBriefCache.get(key) || null;
+  if (!entry) {
     try {
       const res = await hqFetch('/api/briefs/' + encodeURIComponent(id) + '?format=json', { headers: { 'Accept': 'application/json' } });
       if (res.ok) {
-        const data = await res.json();
+        const data = await parseJSONSafe(res);
         if (data && typeof data.markdown === 'string') {
-          preparedBriefCache.set(key, { kind: 'md', markdown: data.markdown, tainted: data.tainted !== false, evidence: Array.isArray(data.evidence) ? data.evidence : [] });
+          entry = { kind: 'md', markdown: data.markdown, tainted: data.tainted !== false, evidence: Array.isArray(data.evidence) ? data.evidence : [] };
+          preparedBriefCache.set(key, entry);
         } else if (data && data.htmlFallback) {
           const hRes = await hqFetch('/api/briefs/' + encodeURIComponent(id), { headers: { 'Accept': 'text/html' } });
-          preparedBriefCache.set(key, { kind: 'html', html: hRes.ok ? await hRes.text() : '<p>Brief unavailable.</p>' });
+          if (hRes.ok) {
+            entry = { kind: 'html', html: await hRes.text() };
+            preparedBriefCache.set(key, entry);
+          } else {
+            entry = { kind: 'md', markdown: 'Brief unavailable (HTTP ' + hRes.status + ').', tainted: true, evidence: [] };
+          }
         } else {
-          preparedBriefCache.set(key, { kind: 'md', markdown: 'Brief unavailable.', tainted: true, evidence: [] });
+          entry = { kind: 'md', markdown: (data && data.error) || 'Brief unavailable.', tainted: true, evidence: [] };
         }
       } else {
-        preparedBriefCache.set(key, { kind: 'md', markdown: 'Brief unavailable (HTTP ' + res.status + ').', tainted: true, evidence: [] });
+        const errData = await parseJSONSafe(res);
+        entry = { kind: 'md', markdown: (errData && errData.error) || ('Brief unavailable (HTTP ' + res.status + ').'), tainted: true, evidence: [] };
       }
     } catch (e) {
-      preparedBriefCache.set(key, { kind: 'md', markdown: 'Brief fetch failed.', tainted: true, evidence: [] });
+      entry = { kind: 'md', markdown: 'Brief fetch failed.', tainted: true, evidence: [] };
     }
   }
-  const entry = preparedBriefCache.get(key) || { kind: 'md', markdown: '', tainted: true, evidence: [] };
+  entry = entry || { kind: 'md', markdown: '', tainted: true, evidence: [] };
   host.innerHTML = '';
   if (entry.kind === 'html') {
     const frame = document.createElement('iframe');
@@ -4289,7 +4297,8 @@ async function refreshState() {
     if (controller) fetchOpts.signal = controller.signal;
     const res = await hqFetch('/api/state', fetchOpts);
     if (!res.ok) return;
-    const state = await res.json();
+    const state = await parseJSONSafe(res);
+    if (!state || typeof state !== 'object' || state.ok === false) return;
     renderAllFromState(state);
   } catch (err) {
     console.warn('background state refresh failed:', err);
