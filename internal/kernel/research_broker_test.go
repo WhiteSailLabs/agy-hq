@@ -233,6 +233,10 @@ func TestResearchBrokerFullRoundTripTruncationFenceAndEnvSanitization(t *testing
 		t.Fatalf("expected allowed GH_TOKEN preserved, got %q", envMap["GH_TOKEN"])
 	}
 
+	// Wait for the broker goroutine to finish its deferred inflight/ cleanup before asserting.
+	cancelBroker()
+	brokerWG.Wait()
+
 	// Verify resp/ and inflight/ are clean after consumption.
 	for _, sub := range []string{"req", "inflight", "resp"} {
 		entries, _ := os.ReadDir(researchRPCSubDir(vaultDir, sub))
