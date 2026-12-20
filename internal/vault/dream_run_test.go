@@ -851,3 +851,97 @@ func TestCommitDreamRunCAS_ResetsTriggerCursorAndExposesCommittedAt(t *testing.T
 		t.Fatalf("expected CommitDreamRunCAS not to create trigger_cursors.json when absent, err=%v", err)
 	}
 }
+
+func TestBuildDreamPlanBatchExclusionParityAndTokensCoexistence(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	// Coexisting non-marker JSON in private/taint (e.g., brief_reader_tokens.json) must NOT trigger fail-closed.
+	taintDir := filepath.Join(vaultDir, "private", "taint")
+	if err := os.MkdirAll(taintDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(taintDir, "brief_reader_tokens.json"), []byte(`{"tokens":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	writeHotJournal := func(convID string, ts time.Time, tainted bool) {
+		jDir := filepath.Join(vaultDir, "memory", "journal", ts.Format("2006-01-02"))
+		_ = os.MkdirAll(jDir, 0o700)
+		b, _ := json.Marshal(JournalRecord{
+			ConversationID: convID,
+			ExecutionNum:   1,
+			Timestamp:      ts.Format(time.RFC3339),
+			TaintedSession: tainted,
+			UserPrompt:     "Remember this architecture rule",
+		})
+		_ = os.WriteFile(filepath.Join(jDir, convID+".json"), b, 0o600)
+	}
+
+	// 1. Clean interactive conversation (must remain salient).
+	writeHotJournal("conv-clean", now.Add(-1*time.Hour), false)
+	// 2. Marker-tainted conversation (excluded).
+	writeHotJournal("conv-marker-tainted", now.Add(-1*time.Hour), false)
+	if _, err := taint.Mark(context.Background(), vaultDir, taint.Record{ConvID: "conv-marker-tainted", Source: "gmail:read"}); err != nil {
+		t.Fatal(err)
+	}
+	// 3. Ledger-only tainted conversation (marker removed; ledger failover must still exclude).
+	writeHotJournal("conv-ledger-tainted", now.Add(-1*time.Hour), false)
+	if _, err := taint.Mark(context.Background(), vaultDir, taint.Record{ConvID: "conv-ledger-tainted", Source: "gchat:read"}); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(taintDir)
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".json") && e.Name() != "brief_reader_tokens.json" {
+			raw, _ := os.ReadFile(filepath.Join(taintDir, e.Name()))
+			if strings.Contains(string(raw), "conv-ledger-tainted") {
+				_ = os.Remove(filepath.Join(taintDir, e.Name()))
+			}
+		}
+	}
+	// 4. Cold-archived tainted journal (case-insensitive convID match).
+	archDir := filepath.Join(vaultDir, "memory", "journal", "archive")
+	_ = os.MkdirAll(archDir, 0o700)
+	cb, _ := json.Marshal(JournalRecord{
+		ConversationID: "CONV-ARCHIVE-TAINTED",
+		ExecutionNum:   1,
+		Timestamp:      now.Add(-72 * time.Hour).Format(time.RFC3339),
+		TaintedSession: true,
+	})
+	_ = os.WriteFile(filepath.Join(archDir, "2026-12.jsonl"), append(cb, '\n'), 0o600)
+	writeHotJournal("conv-archive-tainted", now.Add(-1*time.Hour), false)
+
+	// 5. Cold-archived ephemeral task vs hot non-ephemeral override.
+	writeHotJournal("conv-cold-ephemeral", now.Add(-1*time.Hour), false)
+	writeHotJournal("conv-hot-wins", now.Add(-1*time.Hour), false)
+	cold1, _ := json.Marshal(kernel.ActiveTask{TaskSlug: "t-cold-eph", ConversationID: "conv-cold-ephemeral", Ephemeral: true})
+	cold2, _ := json.Marshal(kernel.ActiveTask{TaskSlug: "t-cold-override", ConversationID: "conv-hot-wins", Ephemeral: true})
+	_ = os.WriteFile(filepath.Join(vaultDir, "memory", "tasks_archive.jsonl"), append(append(cold1, '\n'), append(cold2, '\n')...), 0o600)
+	hotTasks, _ := json.Marshal([]kernel.ActiveTask{{TaskSlug: "t-hot-wins", ConversationID: "conv-hot-wins", Ephemeral: false, Status: "active"}})
+	_ = os.WriteFile(filepath.Join(vaultDir, "memory", "tasks.json"), hotTasks, 0o600)
+
+	plan, err := BuildDreamPlan(vaultDir, DreamPlanOptions{Since: now.Add(-24 * time.Hour), Now: now, Limit: 15, Compact: true})
+	if err != nil {
+		t.Fatalf("BuildDreamPlan failed: %v", err)
+	}
+	got := make(map[string]bool)
+	for _, sc := range plan.SalientConversations {
+		got[sc.ConversationID] = true
+	}
+	if !got["conv-clean"] || !got["conv-hot-wins"] {
+		t.Fatalf("expected conv-clean and conv-hot-wins to be salient, got: %+v", plan.SalientConversations)
+	}
+	for _, forbidden := range []string{"conv-marker-tainted", "conv-ledger-tainted", "conv-archive-tainted", "conv-cold-ephemeral"} {
+		if got[forbidden] {
+			t.Fatalf("BuildDreamPlan leaked excluded conversation %q: %+v", forbidden, plan.SalientConversations)
+		}
+	}
+
+	// Corrupt ledger.jsonl must fail closed in BatchChecker.
+	if err := os.WriteFile(filepath.Join(taintDir, "ledger.jsonl"), []byte("{not-valid-json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !taint.NewBatchChecker(vaultDir).IsTainted("conv-clean") {
+		t.Fatalf("expected corrupt ledger.jsonl to fail closed in taint.BatchChecker")
+	}
+}

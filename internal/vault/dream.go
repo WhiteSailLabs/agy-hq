@@ -11,6 +11,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/store"
+	"github.com/zjshen14/agy-hq/internal/taint"
 )
 
 // DreamCursor tracks the last committed sleep-consolidate watermark in local/memory/dream_cursor.json.
@@ -148,20 +149,50 @@ func BuildDreamPlan(vaultDir string, opts DreamPlanOptions) (*DreamPlan, error) 
 		}
 	}
 
-	// Build ephemeral conversation set and completed task slugs from tasks.json.
+	// Build hot+cold ephemeral conversation map (matching FindTaskAttemptAnywhere precedence:
+	// hot active -> hot superseded -> cold active -> cold superseded) and completed task slugs once.
 	ephemeralConvs := make(map[string]bool)
+	taskSeen := make(map[string]bool)
+	recordTaskConv := func(rawID string, ephemeral bool) {
+		norm := strings.ToLower(strings.TrimSpace(rawID))
+		if norm == "" || taskSeen[norm] {
+			return
+		}
+		taskSeen[norm] = true
+		if ephemeral {
+			ephemeralConvs[norm] = true
+		}
+	}
 	var completedSlugs []string
-	if tasks, err := kernel.ListTasks(vaultDir); err == nil {
-		for _, t := range tasks {
-			if t.Ephemeral && strings.TrimSpace(t.ConversationID) != "" {
-				ephemeralConvs[strings.TrimSpace(t.ConversationID)] = true
-			}
+	if hotTasks, err := kernel.ListTasks(vaultDir); err == nil {
+		for _, t := range hotTasks {
+			recordTaskConv(t.ConversationID, t.Ephemeral)
 			st := strings.ToLower(strings.TrimSpace(t.Status))
 			if (st == "done" || st == "archived") && strings.TrimSpace(t.TaskSlug) != "" {
 				completedSlugs = append(completedSlugs, t.TaskSlug)
 			}
 		}
+		for _, t := range hotTasks {
+			for _, sid := range t.SupersededConversationIDs {
+				recordTaskConv(sid, t.Ephemeral)
+			}
+		}
 	}
+	if coldTasks, _, err := kernel.ListArchivedTasks(vaultDir, 0); err == nil {
+		for _, t := range coldTasks {
+			recordTaskConv(t.ConversationID, t.Ephemeral)
+		}
+		for _, t := range coldTasks {
+			for _, sid := range t.SupersededConversationIDs {
+				recordTaskConv(sid, t.Ephemeral)
+			}
+		}
+	}
+
+	// Preload taint ledger/legacy store and hot+cold tainted journal IDs once
+	// (avoids O(C * L) ledger rescans and O(C * J) journal rescans per unique conversation).
+	taintChecker := taint.NewBatchChecker(vaultDir)
+	taintedJournalConvs := collectTaintedJournalConvIDs(vaultDir)
 
 	type convAgg struct {
 		item         DreamConversationItem
@@ -172,22 +203,18 @@ func BuildDreamPlan(vaultDir string, opts DreamPlanOptions) (*DreamPlan, error) 
 	byConv := make(map[string]*convAgg)
 	skippedTainted := 0
 	skippedEphemeralSet := make(map[string]bool)
-
-	// Filter tainted (taint.Check) and ephemeral (hot+cold tasks) conversations up front so
-	// SalientCount and limit slots only reflect eligible conversations (RFC-0033 P1-4).
-	excludedCache := make(map[string]string)
-	isExcluded := func(cid string) string {
-		if r, ok := excludedCache[cid]; ok {
-			return r
+	taintCache := make(map[string]bool)
+	isTaintedStore := func(cid, cidLower string) bool {
+		if v, ok := taintCache[cidLower]; ok {
+			return v
 		}
-		if ex, reason := IsConversationTaintedOrEphemeral(vaultDir, cid); ex {
-			excludedCache[cid] = reason
-			return reason
-		}
-		excludedCache[cid] = ""
-		return ""
+		v := taintChecker.IsTainted(cid)
+		taintCache[cidLower] = v
+		return v
 	}
 
+	// Filter tainted (taint store + hot/cold journal markers) and ephemeral (hot+cold tasks)
+	// conversations up front so SalientCount and limit slots only reflect eligible conversations (RFC-0033 P1-4).
 	_ = WalkJournals(vaultDir, since, false, func(_ string, rec JournalRecord) bool {
 		if !opts.Until.IsZero() {
 			if ts, ok := parseAnyTimestamp(rec.Timestamp); ok && ts.After(opts.Until) {
@@ -202,16 +229,13 @@ func BuildDreamPlan(vaultDir string, opts DreamPlanOptions) (*DreamPlan, error) 
 		if cid == "" {
 			return true
 		}
-		if ephemeralConvs[cid] {
-			skippedEphemeralSet[cid] = true
+		cidLower := strings.ToLower(cid)
+		if isTaintedStore(cid, cidLower) || taintedJournalConvs[cidLower] {
+			skippedTainted++
 			return true
 		}
-		if reason := isExcluded(cid); reason != "" {
-			if reason == "ephemeral_task" {
-				skippedEphemeralSet[cid] = true
-			} else {
-				skippedTainted++
-			}
+		if ephemeralConvs[cidLower] {
+			skippedEphemeralSet[cidLower] = true
 			return true
 		}
 

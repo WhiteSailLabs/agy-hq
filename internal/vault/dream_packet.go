@@ -196,15 +196,7 @@ func IsConversationTaintedOrEphemeral(vaultDir, convID string) (bool, string) {
 	if task, _, _, found := kernel.FindTaskAttemptAnywhere(vaultDir, convID); found && task.Ephemeral {
 		return true, "ephemeral_task"
 	}
-	taintedInJournal := false
-	_ = WalkJournals(vaultDir, time.Time{}, true, func(_ string, rec JournalRecord) bool {
-		if strings.EqualFold(strings.TrimSpace(rec.ConversationID), convID) && rec.TaintedSession {
-			taintedInJournal = true
-			return false
-		}
-		return true
-	})
-	if taintedInJournal {
+	if hasTaintedJournalRecord(vaultDir, convID) {
 		return true, "tainted_journal"
 	}
 	return false, ""

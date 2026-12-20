@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -63,15 +64,26 @@ func WalkJournals(vaultDir string, since time.Time, includeArchive bool, fn func
 		return err
 	}
 
+	var sinceDirCutoff string
+	if !since.IsZero() {
+		sinceDirCutoff = since.UTC().AddDate(0, 0, -1).Format("2006-01-02")
+	}
+
 	var hotDirNames []string
 	for _, d := range dateDirs {
 		if !d.IsDir() || d.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		if d.Name() == "archive" || strings.HasPrefix(d.Name(), ".") {
+		name := d.Name()
+		if name == "archive" || strings.HasPrefix(name, ".") {
 			continue
 		}
-		hotDirNames = append(hotDirNames, d.Name())
+		if sinceDirCutoff != "" && len(name) == 10 {
+			if _, pErr := time.Parse("2006-01-02", name); pErr == nil && name < sinceDirCutoff {
+				continue
+			}
+		}
+		hotDirNames = append(hotDirNames, name)
 	}
 	sort.Strings(hotDirNames)
 
@@ -147,6 +159,116 @@ func WalkJournals(vaultDir string, since time.Time, includeArchive bool, fn func
 		}
 	}
 	return nil
+}
+
+var taintedSessionNeedle = []byte("aintedSession")
+
+// scanTaintedJournalRecords iterates only over hot+archived journal records whose raw JSON
+// contains `"taintedSession"` (case-insensitive first letter) and unmarshals with TaintedSession==true.
+// Lock-free and Lstat symlink-safe, avoiding full JSON unmarshal on untainted records.
+func scanTaintedJournalRecords(vaultDir string, fn func(rec JournalRecord) bool) {
+	journalRoot := filepath.Join(vaultDir, "memory", "journal")
+	dateDirs, err := os.ReadDir(journalRoot)
+	if err != nil {
+		return
+	}
+
+	archDir := filepath.Join(journalRoot, "archive")
+	if archFiles, aErr := listSortedRegularFiles(archDir, ".jsonl"); aErr == nil {
+		for _, af := range archFiles {
+			p := filepath.Join(archDir, af)
+			if fi, lErr := os.Lstat(p); lErr != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+				continue
+			}
+			f, oErr := os.Open(p)
+			if oErr != nil {
+				continue
+			}
+			scanner := bufio.NewScanner(f)
+			scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+			stop := false
+			for scanner.Scan() {
+				raw := scanner.Bytes()
+				if !bytes.Contains(raw, taintedSessionNeedle) {
+					continue
+				}
+				var rec JournalRecord
+				if json.Unmarshal(raw, &rec) == nil && rec.TaintedSession {
+					if !fn(rec) {
+						stop = true
+						break
+					}
+				}
+			}
+			_ = f.Close()
+			if stop {
+				return
+			}
+		}
+	}
+
+	var hotDirNames []string
+	for _, d := range dateDirs {
+		if !d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		name := d.Name()
+		if name == "archive" || strings.HasPrefix(name, ".") {
+			continue
+		}
+		hotDirNames = append(hotDirNames, name)
+	}
+	sort.Strings(hotDirNames)
+
+	for _, dn := range hotDirNames {
+		subDir := filepath.Join(journalRoot, dn)
+		names, fErr := listSortedRegularFiles(subDir, ".json")
+		if fErr != nil {
+			continue
+		}
+		for _, name := range names {
+			p := filepath.Join(subDir, name)
+			if fi, lErr := os.Lstat(p); lErr != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+				continue
+			}
+			raw, rErr := os.ReadFile(p)
+			if rErr != nil || !bytes.Contains(raw, taintedSessionNeedle) {
+				continue
+			}
+			var rec JournalRecord
+			if json.Unmarshal(raw, &rec) == nil && rec.TaintedSession {
+				if !fn(rec) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// collectTaintedJournalConvIDs builds the lowercase set of all conversation IDs marked
+// TaintedSession=true across hot and cold journals in a single fast pass.
+func collectTaintedJournalConvIDs(vaultDir string) map[string]bool {
+	out := make(map[string]bool)
+	scanTaintedJournalRecords(vaultDir, func(rec JournalRecord) bool {
+		if cid := strings.ToLower(strings.TrimSpace(rec.ConversationID)); cid != "" {
+			out[cid] = true
+		}
+		return true
+	})
+	return out
+}
+
+// hasTaintedJournalRecord checks whether convID appears with TaintedSession=true in any hot/cold journal.
+func hasTaintedJournalRecord(vaultDir, convID string) bool {
+	found := false
+	scanTaintedJournalRecords(vaultDir, func(rec JournalRecord) bool {
+		if strings.EqualFold(strings.TrimSpace(rec.ConversationID), convID) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 func walkArchivedConvRecords(vaultDir, convID string, reverse bool, onRecord func(JournalRecord), onFileEnd func() bool) {

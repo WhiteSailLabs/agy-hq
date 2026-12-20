@@ -644,6 +644,132 @@ func Check(vaultDir, convID string) (Record, bool) {
 	return Record{}, false
 }
 
+// BatchChecker preloads ledger.jsonl and legacy memory/tainted_sessions.json once so bulk callers
+// (e.g., BuildDreamPlan) can check thousands of conversations with identical per-marker and
+// fail-closed semantics to Check without rescanning ledger.jsonl per conversation.
+type BatchChecker struct {
+	vaultDir         string
+	ledgerSet        map[string]bool
+	ledgerFailClosed bool
+	legacySet        map[string]bool
+	legacyFailClosed bool
+}
+
+// NewBatchChecker loads the durable taint ledger and legacy map once for repeated IsTainted lookups.
+func NewBatchChecker(vaultDir string) *BatchChecker {
+	bc := &BatchChecker{
+		vaultDir:  vaultDir,
+		ledgerSet: make(map[string]bool),
+		legacySet: make(map[string]bool),
+	}
+	if strings.TrimSpace(vaultDir) == "" {
+		return bc
+	}
+
+	lp := ledgerPath(vaultDir)
+	if st, lErr := os.Lstat(lp); lErr == nil {
+		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			bc.ledgerFailClosed = true
+		} else if lf, oErr := store.OpenReadNoFollow(lp); oErr != nil {
+			bc.ledgerFailClosed = true
+		} else {
+			scanner := bufio.NewScanner(lf)
+			scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+			for scanner.Scan() {
+				line := strings.TrimSpace(scanner.Text())
+				if line == "" {
+					continue
+				}
+				var entry struct {
+					ConvID string `json:"conv_id"`
+				}
+				if json.Unmarshal([]byte(line), &entry) != nil {
+					bc.ledgerFailClosed = true
+					break
+				}
+				if cid := strings.ToLower(strings.TrimSpace(entry.ConvID)); cid != "" {
+					bc.ledgerSet[cid] = true
+				}
+			}
+			if scanner.Err() != nil {
+				bc.ledgerFailClosed = true
+			}
+			_ = lf.Close()
+		}
+	} else if !os.IsNotExist(lErr) {
+		bc.ledgerFailClosed = true
+	}
+
+	legPath := legacyTaintedSessionsPath(vaultDir)
+	if st, lErr := os.Lstat(legPath); lErr == nil {
+		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			bc.legacyFailClosed = true
+		} else if raw, rErr := os.ReadFile(legPath); rErr != nil {
+			bc.legacyFailClosed = true
+		} else if strings.TrimSpace(string(raw)) != "" {
+			var legacyMap map[string]string
+			if uErr := json.Unmarshal(raw, &legacyMap); uErr != nil {
+				bc.legacyFailClosed = true
+			} else {
+				for k := range legacyMap {
+					if cid := strings.ToLower(strings.TrimSpace(k)); cid != "" {
+						bc.legacySet[cid] = true
+					}
+				}
+			}
+		}
+	} else if !os.IsNotExist(lErr) {
+		bc.legacyFailClosed = true
+	}
+
+	return bc
+}
+
+// IsTainted reports whether convID is tainted, matching Check's per-marker and fail-closed semantics.
+func (bc *BatchChecker) IsTainted(convID string) bool {
+	if bc == nil || strings.TrimSpace(bc.vaultDir) == "" {
+		return false
+	}
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return false
+	}
+	checkMarker := func(path string) (tainted bool, handled bool) {
+		st, lErr := os.Lstat(path)
+		if lErr != nil {
+			if os.IsNotExist(lErr) {
+				return false, false
+			}
+			return true, true
+		}
+		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			return true, true
+		}
+		raw, rErr := os.ReadFile(path)
+		if rErr != nil {
+			return true, true
+		}
+		var rec Record
+		if uErr := json.Unmarshal(raw, &rec); uErr != nil || !strings.EqualFold(strings.TrimSpace(rec.ConvID), convID) {
+			return true, true
+		}
+		return true, true
+	}
+	if tainted, handled := checkMarker(markerPath(bc.vaultDir, convID)); handled {
+		return tainted
+	}
+	if legacyHex := rawConvHashHex(convID); legacyHex != convHashHex(convID) {
+		if tainted, handled := checkMarker(filepath.Join(taintDir(bc.vaultDir), legacyHex+".json")); handled {
+			return tainted
+		}
+	}
+	if bc.ledgerFailClosed || bc.legacyFailClosed {
+		return true
+	}
+	cidLower := strings.ToLower(convID)
+	return bc.ledgerSet[cidLower] || bc.legacySet[cidLower]
+}
+
 // IsTainted reports whether convID is tainted and returns a human-readable source string.
 func IsTainted(vaultDir, convID string) (string, bool) {
 	rec, ok := Check(vaultDir, convID)
