@@ -440,16 +440,62 @@ func runRSICLI(rootDir, vaultDir string, args []string) {
 		fmt.Printf("RSI Compact: archivedDrafts=%d, archivedCanaries=%d, removedGeneral=%v, observations=%d->%d\n",
 			rep.ArchivedDrafts, rep.ArchivedCanaries, rep.RemovedGeneralFile, rep.ObservationsBefore, rep.ObservationsAfter)
 
+	case "evolution":
+		runRSIEvolutionCLI(rootDir, vaultDir, args)
+
+	case "rollback":
+		denyIfAutoCaller(vaultDir, "rsi rollback")
+		posID, flagArgs := splitFirstPositionalAndFlags(args)
+		fs := flag.NewFlagSet("rsi rollback", flag.ExitOnError)
+		reason := fs.String("reason", "", "Reason for 1-click Undo & Tombstone")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(flagArgs)
+		if posID == "" && len(fs.Args()) > 0 {
+			posID = fs.Args()[0]
+		}
+		if posID == "" {
+			fmt.Fprintln(os.Stderr, "usage: hq rsi rollback <rule-id-or-archive-id> [--reason=\"...\"] [--json]")
+			os.Exit(1)
+		}
+		rec, err := rsi.RollbackArchiveOrRule(rootDir, vaultDir, posID, *reason, time.Now().UTC())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq rsi rollback failed: %v\n", err)
+			os.Exit(1)
+		}
+		_ = webui.SyncMarkdownConsole(vaultDir)
+		if *asJSON {
+			printJSON(rec)
+			return
+		}
+		fmt.Printf("Rolled back & tombstoned RSI rule %s (surface %q frozen until %s)\n", rec.ID, rec.Surface, rec.SurfaceCooldownUntil)
+
 	case "status":
 		fs := flag.NewFlagSet("rsi status", flag.ExitOnError)
 		asJSON := fs.Bool("json", false, "Output JSON")
 		_ = fs.Parse(args)
 		st := rsi.GetStatus(rootDir, vaultDir)
+		cfg := rsi.LoadGovernanceConfig(vaultDir)
+		cur := rsi.LoadEvolutionCursor(vaultDir)
+		pkts, _ := rsi.ListEvolutionPackets(vaultDir, false)
+		pendingEvo := 0
+		for _, p := range pkts {
+			if p.Status == "pending" {
+				pendingEvo++
+			}
+		}
 		if *asJSON {
-			printJSON(st)
+			printJSON(map[string]interface{}{
+				"status":                st,
+				"governanceMode":        cfg.GovernanceMode,
+				"evolutionPendingCount": pendingEvo,
+				"evolutionCursor":       cur,
+			})
 			return
 		}
 		fmt.Printf("HQ Recursive Self-Improvement (RSI) Engine Status\n")
+		fmt.Printf("  Governance Mode:     %s (cadence: %dd · cooldown: %dd)\n", cfg.GovernanceMode, cfg.EvolutionCadenceDays, cfg.SurfaceCooldownDays)
+		fmt.Printf("  Evolution Briefs:    %d pending decision packet(s) (last shadow: %s · last publish: %s)\n",
+			pendingEvo, emptyDash(cur.LastWeeklyShadowAt), emptyDash(cur.LastBiWeeklyPublishAt))
 		fmt.Printf("  Observations:        %d total (%d open)\n", st.TotalObservations, st.OpenObservations)
 		fmt.Printf("  Hypotheses:          %d total (%d verified ready)\n", st.TotalHypotheses, st.VerifiedReady)
 		fmt.Printf("  Canary Archive:      %d active canary, %d promoted, %d rejected/reverted tombstones\n", st.ActiveCanaries, st.PromotedPatches, st.RejectedTombstone)
@@ -519,7 +565,194 @@ func runRSICLI(rootDir, vaultDir string, args []string) {
 			rep.ExtractedRules, len(rep.CleanedFiles), len(rep.UpdatedTargets))
 
 	default:
-		fmt.Fprintf(os.Stderr, "unknown rsi subcommand: %s (expected mine, context, record-correction, hypothesize, verify, probes, record-probe, propose, apply, stage-nightly, eval, ablate, compact, export, migrate-overlays, status)\n", sub)
+		fmt.Fprintf(os.Stderr, "unknown rsi subcommand: %s (expected mine, context, record-correction, hypothesize, verify, probes, record-probe, propose, apply, stage-nightly, eval, ablate, compact, export, migrate-overlays, evolution, rollback, status)\n", sub)
+		os.Exit(1)
+	}
+}
+
+func denyIfAutoCaller(vaultDir, verb string) {
+	callerConv := hostpaths.ResolveConversationID()
+	if callerConv != "" && kernel.IsAutoAttempt(vaultDir, callerConv) {
+		fmt.Fprintf(os.Stderr, "hq %s denied: unattended [Auto] workers cannot execute human Evolution decisions or rollbacks\n", verb)
+		os.Exit(1)
+	}
+}
+
+func emptyDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "never"
+	}
+	return s
+}
+
+func runRSIEvolutionCLI(rootDir, vaultDir string, args []string) {
+	sub, rest := splitSubcommand(args, "status")
+	switch sub {
+	case "status", "list":
+		fs := flag.NewFlagSet("rsi evolution status", flag.ExitOnError)
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(rest)
+		cfg := rsi.LoadGovernanceConfig(vaultDir)
+		cur := rsi.LoadEvolutionCursor(vaultDir)
+		brief, _ := rsi.LatestEvolutionBrief(vaultDir)
+		pkts, _ := rsi.ListEvolutionPackets(vaultDir, true)
+		if *asJSON {
+			printJSON(map[string]interface{}{
+				"config":      cfg,
+				"cursor":      cur,
+				"latestBrief": brief,
+				"packets":     pkts,
+			})
+			return
+		}
+		fmt.Printf("RSI Multi-Horizon Evolution (mode=%s · cadence=%dd · cooldown=%dd)\n", cfg.GovernanceMode, cfg.EvolutionCadenceDays, cfg.SurfaceCooldownDays)
+		fmt.Printf("  Last Daily Hygiene:   %s\n", emptyDash(cur.LastDailyHygieneAt))
+		fmt.Printf("  Last Weekly Shadow:   %s (gate calls this week: %d/%d)\n", emptyDash(cur.LastWeeklyShadowAt), cur.WeeklyGateCallsUsed, cfg.WeeklyReplayMaxGateCalls)
+		fmt.Printf("  Last Bi-Weekly Brief: %s (period: %s · packets: %d)\n", emptyDash(cur.LastBiWeeklyPublishAt), emptyDash(cur.LastPublishedPeriodID), cur.LastPublishedCount)
+		for _, p := range pkts {
+			fmt.Printf("  - [%s] %s (%s · %s · replay %d/%d fixed, %d/%d reg)\n",
+				p.Status, p.ID, p.Substrate, p.Surface, p.ReplayScorecard.FailFixed, p.ReplayScorecard.FailTotal, p.ReplayScorecard.PassRegressions, p.ReplayScorecard.PassTotal)
+		}
+
+	case "run-shadow":
+		fs := flag.NewFlagSet("rsi evolution run-shadow", flag.ExitOnError)
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(rest)
+		now := time.Now().UTC()
+		pCfg := proactive.LoadConfig(vaultDir)
+		var gateFn rsi.ReplayGateFunc
+		if kernel.HasReachableLSSession(vaultDir) {
+			gateFn = func(ctx context.Context, prompt string) (string, error) {
+				return kernel.RunHiddenGatePrompt(ctx, vaultDir, prompt, pCfg.MaxDailyGateCalls, now)
+			}
+		}
+		rep, err := rsi.RunWeeklyShadowReplay(context.Background(), rootDir, vaultDir, gateFn, now)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq rsi evolution run-shadow failed: %v\n", err)
+			os.Exit(1)
+		}
+		if *asJSON {
+			printJSON(rep)
+			return
+		}
+		fmt.Printf("Weekly Shadow Replay: scanned=%d qualified=%d replayed=%d admitted=%d dropped=%d gateCalls=%d\n",
+			rep.ScannedOpen, rep.QualifiedCount, rep.ReplayedCount, len(rep.AdmittedIDs), len(rep.DroppedShadowIDs), rep.GateCallsUsed)
+
+	case "publish":
+		fs := flag.NewFlagSet("rsi evolution publish", flag.ExitOnError)
+		force := fs.Bool("force", false, "Bypass 14-day cadence check")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(rest)
+		brief, published, err := rsi.PublishBiWeeklyEvolutionBrief(rootDir, vaultDir, time.Now().UTC(), *force)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq rsi evolution publish failed: %v\n", err)
+			os.Exit(1)
+		}
+		if *asJSON {
+			printJSON(map[string]interface{}{"published": published, "brief": brief})
+			return
+		}
+		if !published || brief == nil {
+			fmt.Println("Evolution Brief publish skipped (cadence not yet due or disabled)")
+			return
+		}
+		fmt.Printf("Published Bi-Weekly Evolution Brief %s (%d packet(s), %d longitudinal scorecard(s))\n", brief.PeriodID, len(brief.Packets), len(brief.Scorecards))
+
+	case "show":
+		posID, flagArgs := splitFirstPositionalAndFlags(rest)
+		fs := flag.NewFlagSet("rsi evolution show", flag.ExitOnError)
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(flagArgs)
+		if posID == "" && len(fs.Args()) > 0 {
+			posID = fs.Args()[0]
+		}
+		pkts, _ := rsi.ListEvolutionPackets(vaultDir, true)
+		for _, p := range pkts {
+			if p.ID == posID {
+				if *asJSON {
+					printJSON(p)
+					return
+				}
+				fmt.Printf("%s [%s · %s]\n  Persistence: %d start days / %d ISO weeks / %d convs (%dx)\n  Root Cause:  %s\n  Change:      %s\n  Blast:       %s\n  Replay:      %d/%d fixed, %d/%d healthy regressions (~%.1f turns/wk, ~%.1f min/wk saved)\n  Stability:   %s\n",
+					p.Title, p.Status, p.Surface,
+					p.Persistence.DistinctStartDays, p.Persistence.DistinctISOWeeks, p.Persistence.DistinctConvs, p.Persistence.TotalOccurrences,
+					p.RootCauseSummary, p.BeforeAfterSummary, p.BlastRadius,
+					p.ReplayScorecard.FailFixed, p.ReplayScorecard.FailTotal, p.ReplayScorecard.PassRegressions, p.ReplayScorecard.PassTotal,
+					p.ReplayScorecard.EstTurnsSavedPerWeek, p.ReplayScorecard.EstMinsSavedPerWeek, p.StabilityCommitment)
+				return
+			}
+		}
+		fmt.Fprintf(os.Stderr, "evolution packet %q not found\n", posID)
+		os.Exit(1)
+
+	case "adopt":
+		denyIfAutoCaller(vaultDir, "rsi evolution adopt")
+		posID, flagArgs := splitFirstPositionalAndFlags(rest)
+		fs := flag.NewFlagSet("rsi evolution adopt", flag.ExitOnError)
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(flagArgs)
+		if posID == "" && len(fs.Args()) > 0 {
+			posID = fs.Args()[0]
+		}
+		res, err := rsi.AdoptEvolutionPacket(rootDir, vaultDir, posID, time.Now().UTC())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq rsi evolution adopt failed: %v\n", err)
+			os.Exit(1)
+		}
+		_ = webui.SyncMarkdownConsole(vaultDir)
+		if *asJSON {
+			printJSON(res)
+			return
+		}
+		fmt.Printf("Adopted Evolution Packet %s (mode=%s · surface %q locked 30d)\n", res.Packet.ID, res.AppliedMode, res.Packet.Surface)
+		if res.SpawnSlug != "" {
+			fmt.Printf("  Next: hq spawn --task=%s --prompt=%q\n", res.SpawnSlug, res.SpawnPrompt)
+		}
+
+	case "watch":
+		denyIfAutoCaller(vaultDir, "rsi evolution watch")
+		posID, flagArgs := splitFirstPositionalAndFlags(rest)
+		fs := flag.NewFlagSet("rsi evolution watch", flag.ExitOnError)
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(flagArgs)
+		if posID == "" && len(fs.Args()) > 0 {
+			posID = fs.Args()[0]
+		}
+		pkt, err := rsi.WatchEvolutionPacket(vaultDir, posID, time.Now().UTC())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq rsi evolution watch failed: %v\n", err)
+			os.Exit(1)
+		}
+		if *asJSON {
+			printJSON(pkt)
+			return
+		}
+		fmt.Printf("Deferred Evolution Packet %s to shadow watch until %s\n", pkt.ID, pkt.WatchUntil)
+
+	case "dismiss":
+		denyIfAutoCaller(vaultDir, "rsi evolution dismiss")
+		posID, flagArgs := splitFirstPositionalAndFlags(rest)
+		fs := flag.NewFlagSet("rsi evolution dismiss", flag.ExitOnError)
+		reason := fs.String("reason", "", "Why this pattern is intended behavior")
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(flagArgs)
+		if posID == "" && len(fs.Args()) > 0 {
+			posID = fs.Args()[0]
+		}
+		pkt, err := rsi.DismissEvolutionPacket(vaultDir, posID, *reason, time.Now().UTC())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq rsi evolution dismiss failed: %v\n", err)
+			os.Exit(1)
+		}
+		_ = webui.SyncMarkdownConsole(vaultDir)
+		if *asJSON {
+			printJSON(pkt)
+			return
+		}
+		fmt.Printf("Dismissed & tombstoned Evolution Packet %s (cluster=%s)\n", pkt.ID, pkt.ClusterKey)
+
+	default:
+		fmt.Fprintf(os.Stderr, "unknown rsi evolution subcommand: %s (expected status, run-shadow, publish, show, adopt, watch, dismiss)\n", sub)
 		os.Exit(1)
 	}
 }

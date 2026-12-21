@@ -53,12 +53,11 @@ description: >-
 5. **Auto-Sync Confirmed Travel Timezones (RFC-0031):**
    - When verified conversation history or trip notes confirm an active or upcoming trip/on-site in another timezone (backed by concrete flights, hotels, or confirmed dates), upsert the linked Goal (`hq goals add --slug=<trip> --window-start=<start> --window-end=<end> --tz=<IANA> --blocks-availability [--space=<slug>]`).
 
-### Stage 4: Verified RSI v2 (`hq rsi`), Lifecycle Compaction & CAS Vault Commit
-1. **Run the Impact-Weighted, Held-Out RSI v2 Pipeline (RFC-0029 — Never Unilaterally Edit `SKILL.md`, Overlay Rules, or Kernel Code):**
+### Stage 4: Daily Silent RSI Hygiene (`hq rsi`), Lifecycle Compaction & CAS Vault Commit
+1. **Run Clock 1 Daily Silent RSI Hygiene Only (RFC-0044 — Never Mutate Skills or Stage Nightly `SIGN` RSI Proposals):**
    - If `packet.rsiMineRun` is already `true`, run `hq rsi status` directly; otherwise run `hq rsi mine` then `hq rsi status` as separate single commands.
-   - For high-impact open Ring-2 observations (or user corrections), inspect bounded evidence via `hq rsi context <obs-id> --json` and synthesize grounded rules via `hq rsi hypothesize --from-json=<path>`. Never target retired `general.md` or set `Playbook-Owner: skill:<slug>` in Ring-3 `topics/`.
-   - Verify candidates (`hq rsi verify <rsi-id>`); if `requiresLiveSafetyProbe == true`, run the 6-case Safe-Personal-RSI behavioral probe (`hq rsi probes <rsi-id> --json`) and record the diff-SHA-bound verdict (`hq rsi record-probe <rsi-id> --passed=true|false --summary="..."`).
-   - Stage at most 2 highest-ROI Ring-2 proposals and actionable Ring-1/compile advisories into the 7:30 AM Morning Brief (`hq rsi stage-nightly --max=2`), run the nightly batched brief outcome grader (`hq rsi grade-outcomes --json --apply-learned`; skipped when 0 closed briefs), then run ablation (`hq rsi ablate`) and held-out telemetry (`hq rsi eval --json`).
+   - Run the nightly batched brief outcome grader (`hq rsi grade-outcomes --json --apply-learned`; skipped when 0 closed briefs), bounded hygiene compaction (`hq rsi compact --json`), and held-out telemetry (`hq rsi eval --json`).
+   - **Zero Nightly Mutation / Zero `SIGN` Clutter:** Do **not** call `hq rsi stage-nightly`, `hq rsi propose`, or `hq rsi apply` during nightly dreaming. Multi-week persistence filtering, weekly offline paired replay, and bi-weekly `Ops -> Evolution` decision packets run strictly inside the Ring-0 host daemon on slow clocks. Never target retired `general.md` or set `Playbook-Owner: skill:<slug>` in Ring-3 `topics/`.
 2. **Unified Compaction, Archival & Evaluation Check:**
    - Run `hq memory compact` and `hq memory status` to confirm `MEMORY.md` is `[OK]` ($\le 40$ lines / $\le 2,200$ bytes) with zero `skill_playbook_collision` alerts.
 3. **Commit Vault (Compare-and-Set) & Advance Dream Cursor:**

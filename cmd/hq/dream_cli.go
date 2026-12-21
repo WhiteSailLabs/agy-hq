@@ -59,6 +59,9 @@ func registerDreamKernelHooks(rootDir string) {
 			},
 			RunRSIMine: func() (int, int, error) {
 				evs, stats, mErr := rsi.MineSinceWatermarkWithStats(rootDir, vaultDir)
+				// Clock 1 daily silent hygiene (RFC-0044): one-way hard-breakage shutoff + bounded compaction.
+				_, _ = rsi.EvaluateHardBreakageShutoff(rootDir, vaultDir, now)
+				_, _ = rsi.Compact(rootDir, vaultDir, 7*24*time.Hour)
 				return len(evs), stats.UnreadableTranscripts, mErr
 			},
 		})

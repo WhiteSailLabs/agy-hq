@@ -32,8 +32,10 @@ import (
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/plugin"
+	"github.com/zjshen14/agy-hq/internal/proactive"
 	"github.com/zjshen14/agy-hq/internal/pulse"
 	"github.com/zjshen14/agy-hq/internal/radar"
+	"github.com/zjshen14/agy-hq/internal/rsi"
 	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/timers"
 	"github.com/zjshen14/agy-hq/internal/vault"
@@ -282,6 +284,7 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 			var monitorTickRunning atomic.Bool
 			var pulseTickRunning atomic.Bool
 			var radarTickRunning atomic.Bool
+			var evolutionTickRunning atomic.Bool
 			lastJournalStamp := radar.JournalStamp(vaultDir, time.Now())
 			var journalDirtySince time.Time
 			var lastRadarRefresh time.Time
@@ -521,6 +524,23 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 					_, _ = store.CleanupStaleTempFiles(filepath.Join(vaultDir, "memory", "obs"), 10*time.Minute)
 					_, _ = store.CleanupStaleTempFiles(filepath.Join(vaultDir, "memory"), 10*time.Minute)
 					_ = obs.FlushDirtyIndexes(vaultDir)
+					if !*dryRun && evolutionTickRunning.CompareAndSwap(false, true) {
+						go func(runAt time.Time) {
+							defer evolutionTickRunning.Store(false)
+							eCtx, eCancel := context.WithTimeout(context.Background(), 3*time.Minute)
+							defer eCancel()
+							pCfg := proactive.LoadConfig(vaultDir)
+							var gateFn rsi.ReplayGateFunc
+							if kernel.HasReachableLSSession(vaultDir) {
+								gateFn = func(gCtx context.Context, prompt string) (string, error) {
+									return kernel.RunHiddenGatePrompt(gCtx, vaultDir, prompt, pCfg.MaxDailyGateCalls, runAt)
+								}
+							}
+							if eRep, _ := rsi.RunScheduledEvolutionTick(eCtx, rootDir, vaultDir, gateFn, runAt); eRep.BiWeeklyPublished || eRep.ShutoffsTriggered > 0 {
+								_ = webui.SyncMarkdownConsole(vaultDir)
+							}
+						}(now)
+					}
 					_ = webui.SyncMarkdownConsole(vaultDir)
 					sp.End(nil)
 				}
