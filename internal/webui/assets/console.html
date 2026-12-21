@@ -376,6 +376,8 @@
   .nm-chip-danger { background: var(--danger-glow); color: var(--hq-danger-fg); border: 1px solid rgba(239, 68, 68, 0.4); }
   .nm-chip-warn { background: var(--warn-glow); color: var(--hq-warn-fg); border: 1px solid rgba(245, 158, 11, 0.4); }
   .nm-chip-muted { background: rgba(148, 163, 184, 0.14); color: var(--hq-text-secondary); border: 1px solid var(--hq-border); font-weight: 500; }
+  .nm-chip-info { background: var(--accent-glow); color: var(--hq-accent-fg); border: 1px solid rgba(56, 189, 248, 0.45); font-weight: 600; }
+  .nm-chip-btn { cursor: pointer; font: inherit; }
   .nm-chip-dashed { background: transparent; color: var(--hq-muted); border: 1px dashed var(--hq-border); font-weight: 500; }
   .nm-sha { font-size: 10.5px; color: var(--hq-muted); }
   .nm-title-row { font-size: 13.5px; line-height: 1.35; color: var(--hq-text); margin: 2px 0 4px; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
@@ -3259,6 +3261,67 @@ async function triggerWatchPoll(btn, connector) {
   }
 }
 
+async function submitDraftReply(btn, id, rev, direction, label) {
+  if (btn) btn.disabled = true;
+  try {
+    const out = await hqPostJSON('/api/prepared/draft-reply', {
+      id: id,
+      itemRevision: Number(rev) || 1,
+      direction: String(direction || '')
+    });
+    const res = out.res;
+    const data = out.data || {};
+    if (res.status === 409 || data.conflict) {
+      closeInlinePopover();
+      showFlash((data && (data.error || data.message)) || 'Card updated — refreshed', true);
+      await refreshState();
+      return;
+    }
+    const msg = (data && (data.message || data.error)) || (res.ok ? ('Queued ' + (label || 'draft reply') + ' for ' + id) : 'Draft reply failed');
+    if (data.ok) closeInlinePopover();
+    showFlash(msg, !data.ok);
+    await refreshState();
+  } catch (err) {
+    showFlash('Error: ' + (err && err.message ? err.message : 'Draft reply failed'), true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function openDraftReplyPopover(anchorBtn, id, rev, label) {
+  const lbl = label || 'Draft reply';
+  mountInlinePopover(anchorBtn, (pop) => {
+    pop.innerHTML = '<div><strong>' + escapeHTML(lbl) + '</strong></div>' +
+      '<div class="muted" style="font-size:11px;margin-top:4px">Runs in an isolated 1-thread sandbox and stages a SHA-256 draft in SIGN. Leave blank to draft strictly from this thread and your rules (card summary is never injected).</div>' +
+      '<textarea maxlength="500" data-draft-dir="1" placeholder="Optional direction (e.g. accept Thu 2pm, keep it brief)…"></textarea>' +
+      '<div class="nm-route-hint"><span>Optional (max 500 chars)</span><span data-draft-count="1">0/500</span></div>' +
+      '<div class="pop-actions">' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-draft-cancel="1">Cancel</button>' +
+      '<button type="button" class="btn btn-primary-nm btn-sm" data-draft-submit="1">' + escapeHTML(lbl) + '</button>' +
+      '</div>';
+    const ta = pop.querySelector('[data-draft-dir]');
+    const cnt = pop.querySelector('[data-draft-count]');
+    const subBtn = pop.querySelector('[data-draft-submit]');
+    const updateCnt = () => {
+      const n = ta ? Array.from(ta.value).length : 0;
+      if (cnt) cnt.textContent = n + '/500';
+    };
+    if (ta) {
+      ta.value = '';
+      ta.addEventListener('input', updateCnt);
+      ta.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeInlinePopover();
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          submitDraftReply(subBtn, id, rev, ta.value, lbl);
+        }
+      });
+    }
+    pop.querySelector('[data-draft-cancel]').addEventListener('click', closeInlinePopover);
+    subBtn.addEventListener('click', () => submitDraftReply(subBtn, id, rev, ta ? ta.value : '', lbl));
+  });
+}
+
 async function triggerPreparedResearch(btn, id, rev) {
   closeInlinePopover();
   if (btn) btn.disabled = true;
@@ -3482,6 +3545,13 @@ document.addEventListener('click', function(ev) {
   }
   if (act === 'watch-poll') {
     triggerWatchPoll(btn, btn.getAttribute('data-connector') || '');
+    return;
+  }
+  if (act === 'draft-reply' && id) {
+    const rev = parseInt(btn.getAttribute('data-rev') || '0', 10) || (getNeedsMeMeta(id).itemRev || 1);
+    const label = btn.getAttribute('data-label') || 'Draft reply';
+    const hostAnchor = btn.closest('[data-card-id], .card') || btn;
+    openDraftReplyPopover(hostAnchor, id, rev, label);
     return;
   }
   if (act === 'prepared-research' && id) {

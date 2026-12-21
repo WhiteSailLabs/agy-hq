@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/store"
@@ -553,13 +554,16 @@ func (idx *routeIndex) softMatches(it outbox.OutboxItem) []RouteCandidate {
 	return out
 }
 
-func derivedActionDigest(actions []CardAction) string {
+func derivedActionDigest(actions []CardAction, inFlight *InFlightInfo) string {
 	var parts []string
 	for _, a := range actions {
 		if a.Origin != "derived" && a.Verb != "resume_review" {
 			continue
 		}
 		parts = append(parts, strings.Join([]string{a.Verb, a.Mode, a.Slot, a.TargetSlug, a.Tier, a.Label}, "|"))
+	}
+	if inFlight != nil {
+		parts = append(parts, "inflight|"+inFlight.Kind+"|"+inFlight.Status)
 	}
 	if len(parts) == 0 {
 		return ""
@@ -569,8 +573,12 @@ func derivedActionDigest(actions []CardAction) string {
 	return hex.EncodeToString(sum[:4])
 }
 
-func appendDerivedDigest(rev string, actions []CardAction) string {
-	ad := derivedActionDigest(actions)
+func appendDerivedDigest(rev string, actions []CardAction, inFlight ...*InFlightInfo) string {
+	var inf *InFlightInfo
+	if len(inFlight) > 0 {
+		inf = inFlight[0]
+	}
+	ad := derivedActionDigest(actions, inf)
 	if ad == "" {
 		return rev
 	}
@@ -1101,6 +1109,8 @@ func deriveViewRouting(
 	now time.Time,
 ) {
 	idx := buildRouteIndex(vaultDir, tasks, wsEntries, goals, opts.Hints, now)
+	conns, _ := connector.ListConnectors(vaultDir)
+	inFlightByCard := loadInFlightByCard(vaultDir, now)
 	unmatchedSet := make(map[string]bool)
 
 	// Populate EligibleTasks for the Route to… picker (untainted first, then readers).
@@ -1333,13 +1343,53 @@ func deriveViewRouting(
 			if plan.WouldRoute != nil {
 				view.WouldRoute = append(view.WouldRoute, *plan.WouldRoute)
 			}
+			// RFC-0042 PR 2: capability-driven Draft reply / Draft comment action for replyable ask cards.
+			if !plan.HasPending && strings.TrimSpace(it.Connector) != "" && strings.TrimSpace(it.ThreadKey) != "" {
+				if spec, ok := ResolveReplyOfferFromConnectors(conns, it.Connector); ok {
+					draftAct := CardAction{
+						Verb:      "draft_reply",
+						Label:     spec.Label,
+						Class:     "mutate",
+						Origin:    "derived",
+						TargetKey: it.ID,
+					}
+					// Place in secondary when no higher-priority secondary holds it (stored decision, hard route, multi-hard tie, or untainted source open_task);
+					// on pinned cards (Case B2), Draft reply beats Safe reader in secondary (moving Safe reader to overflow).
+					secIdx := -1
+					secCanDisplace := true
+					for ai := range card.Actions {
+						if card.Actions[ai].Slot == "secondary" {
+							secIdx = ai
+							a := card.Actions[ai]
+							if a.Origin == "stored" || a.Verb == "route_to_task" || a.Verb == "route_pick" || a.Verb == "open_task" {
+								secCanDisplace = false
+							}
+							break
+						}
+					}
+					if secCanDisplace {
+						draftAct.Slot = "secondary"
+						if secIdx >= 0 {
+							card.Actions[secIdx].Slot = "overflow"
+						}
+						card.Actions = append(card.Actions, draftAct)
+					} else {
+						draftAct.Slot = "overflow"
+						card.Actions = insertOverflowBeforeCopyID(card.Actions, []CardAction{draftAct})
+					}
+				}
+			}
+			if inf, ok := inFlightByCard[card.ID]; ok {
+				cpInf := inf
+				card.InFlight = &cpInf
+			}
 			if m, ok := view.MetaByID[card.ID]; ok {
 				m.ThreadAnchor = plan.ThreadAnchor
 				m.Candidates = plan.Candidates
 				view.MetaByID[card.ID] = m
 			}
 		}
-		card.Rev = appendDerivedDigest(card.Rev, card.Actions)
+		card.Rev = appendDerivedDigest(card.Rev, card.Actions, card.InFlight)
 		if m, ok := view.MetaByID[card.ID]; ok {
 			m.Rev = card.Rev
 			m.MatchSummary = card.MatchSummary

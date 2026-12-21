@@ -306,6 +306,10 @@ var ErrLSUnavailable = errors.New("language server unavailable")
 type SpawnTaskOptions struct {
 	// Force bypasses the daily auto-spawn budget and circuit breaker (SpawnTask's variadic force flag).
 	Force bool
+	// SkipAutoSpawnCap exempts owner-initiated Draft reply spawns from the passive AutoSpawnsToday cap
+	// (and daily-cap circuit reasons) while still honoring genuine 429 CircuitOpen, and increments
+	// DraftSpawnsToday instead of AutoSpawnsToday (RFC-0042 §3.2).
+	SkipAutoSpawnCap bool
 	// RequireLS forbids falling back to `agentapi new-conversation` so callers that depend on
 	// synchronous OnCascadeCreated before Turn 1 (e.g. tainted ReaderFor stamps) fail closed with ErrLSUnavailable.
 	RequireLS bool
@@ -364,17 +368,23 @@ func SpawnTaskWithOptions(vaultDir, trigger, skill, title, prompt, modelID strin
 	isInteractive := isInteractiveSpawnTrigger(trigger)
 	if !isInteractive && !isForced {
 		state := LoadQuota(vaultDir)
-		if state.CircuitOpen {
-			return "", fmt.Errorf("quota circuit breaker is OPEN: %s", state.CircuitReason)
-		}
-		autoUsed := state.EffectiveAutoSpawns()
-		if autoUsed >= state.MaxDailySpawns {
-			_ = UpdateQuota(vaultDir, func(st *QuotaState) (bool, error) {
-				st.CircuitOpen = true
-				st.CircuitReason = fmt.Sprintf("daily spawn budget reached (%d/%d)", autoUsed, st.MaxDailySpawns)
-				return true, nil
-			})
-			return "", fmt.Errorf("daily spawn budget exhausted (%d/%d)", autoUsed, state.MaxDailySpawns)
+		if opts.SkipAutoSpawnCap {
+			if state.CircuitOpen && !isDailySpawnCapReason(state.CircuitReason) {
+				return "", fmt.Errorf("quota circuit breaker is OPEN: %s", state.CircuitReason)
+			}
+		} else {
+			if state.CircuitOpen {
+				return "", fmt.Errorf("quota circuit breaker is OPEN: %s", state.CircuitReason)
+			}
+			autoUsed := state.EffectiveAutoSpawns()
+			if autoUsed >= state.MaxDailySpawns {
+				_ = UpdateQuota(vaultDir, func(st *QuotaState) (bool, error) {
+					st.CircuitOpen = true
+					st.CircuitReason = fmt.Sprintf("daily spawn budget reached (%d/%d)", autoUsed, st.MaxDailySpawns)
+					return true, nil
+				})
+				return "", fmt.Errorf("daily spawn budget exhausted (%d/%d)", autoUsed, state.MaxDailySpawns)
+			}
 		}
 	}
 
@@ -468,6 +478,8 @@ func SpawnTaskWithOptions(vaultDir, trigger, skill, title, prompt, modelID strin
 		st.normalizeSpawnCounters()
 		if isInteractive {
 			st.InteractiveSpawnsToday++
+		} else if opts.SkipAutoSpawnCap {
+			st.DraftSpawnsToday++
 		} else {
 			st.AutoSpawnsToday++
 		}

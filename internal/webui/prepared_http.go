@@ -47,6 +47,8 @@ var lsReachableCheck = watcher.IsDesktopLSReachable
 var (
 	researchReqMu       sync.Mutex
 	researchReqInFlight = make(map[string]bool)
+	draftReqMu          sync.Mutex
+	draftReqInFlight    = make(map[string]bool)
 )
 
 func decodePreparedJSONPost(w http.ResponseWriter, r *http.Request, csrfToken string, dst interface{}) bool {
@@ -500,6 +502,10 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 			"tainted":        item.Tainted,
 		})
 	})
+
+	// POST /api/prepared/draft-reply: enqueues an isolated single-thread Draft reply / Draft comment
+	// event under ProfileBackgroundReadOnly (RFC-0042 §3.2, closing RFC-0041 D1=1A).
+	mux.HandleFunc("/api/prepared/draft-reply", handlePreparedDraftReply(vaultDir, csrfToken))
 }
 
 type openThreadSpec struct {
@@ -774,17 +780,18 @@ func handlePreparedResearch(vaultDir, csrfToken string) http.HandlerFunc {
 				DedupKey:     dedupKey,
 				Skill:        "inbox-triage",
 				Title:        fmt.Sprintf("Deep research %s", it.ID),
-				Prompt:       fmt.Sprintf("Deep research prepared item `%s`. Run `hq watch manifest` and `hq watch read --outbox-id=%s`, perform bounded read-only research, and update card `%s` in place.", it.ID, it.ID, it.ID),
+				Prompt:       fmt.Sprintf("Deep research prepared item `%s`. Run `hq watch read --outbox-id=%s`, perform bounded read-only research, and update card `%s` in place.", it.ID, it.ID, it.ID),
 				TaintOnSpawn: true,
 				Metadata: map[string]string{
-					"authz_profile": "background_read_only",
-					"connector":     conn,
-					"account":       acct,
-					"thread_key":    strings.TrimSpace(it.ThreadKey),
-					"max_runtime":   "10m",
-					"lease_ttl":     "5m",
-					"open_card_ids": it.ID,
-					"require_ls":    "1",
+					"authz_profile":        "background_read_only",
+					"disallow_offer_stage": "1",
+					"connector":            conn,
+					"account":              acct,
+					"thread_key":           strings.TrimSpace(it.ThreadKey),
+					"max_runtime":          "10m",
+					"lease_ttl":            "5m",
+					"open_card_ids":        it.ID,
+					"require_ls":           "1",
 				},
 			}
 		} else {
@@ -828,6 +835,224 @@ func handlePreparedResearch(vaultDir, csrfToken string) http.HandlerFunc {
 			"scopeKey": enqEv.ScopeKey,
 			"tainted":  it.Tainted,
 			"message":  "Queued deep research for " + it.ID,
+		})
+	}
+}
+
+func sanitizeOwnerInputRunes(raw string, maxRunes int) string {
+	var sb strings.Builder
+	sb.Grow(len(raw))
+	for _, r := range raw {
+		if r == '\n' || r == '\t' {
+			sb.WriteRune(r)
+			continue
+		}
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	clean := strings.TrimSpace(sb.String())
+	if maxRunes > 0 {
+		runes := []rune(clean)
+		if len(runes) > maxRunes {
+			clean = strings.TrimSpace(string(runes[:maxRunes]))
+		}
+	}
+	return clean
+}
+
+// handlePreparedDraftReply enqueues an isolated 1-thread Draft reply / Draft comment event
+// (RFC-0042 §3.2, closing RFC-0041 D1=1A). Never injects multi-thread card PrepSummary into the drafter.
+func handlePreparedDraftReply(vaultDir, csrfToken string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID           string `json:"id"`
+			ItemRevision int    `json:"itemRevision"`
+			Direction    string `json:"direction"`
+		}
+		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		id := strings.TrimSpace(req.ID)
+		if id == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "id is required"})
+			return
+		}
+		it, err := outbox.GetByID(vaultDir, id)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		now := time.Now().UTC()
+		if outbox.IsClosedStatus(it.Status) || strings.EqualFold(strings.TrimSpace(it.Status), "stale") {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "card is closed"})
+			return
+		}
+		conn := strings.TrimSpace(it.Connector)
+		tk := strings.TrimSpace(it.ThreadKey)
+		if conn == "" || tk == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "card missing connector or thread key"})
+			return
+		}
+		offerSpec, replyable := needsme.ResolveReplyOffer(vaultDir, conn)
+		if !replyable {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"ok":    false,
+				"code":  "not_replyable",
+				"error": fmt.Sprintf("connector %q does not support reply-thread offers", conn),
+			})
+			return
+		}
+		curRev := it.Revision
+		if curRev < 1 {
+			curRev = 1
+		}
+		if req.ItemRevision > 0 && req.ItemRevision != curRev {
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"error":    fmt.Sprintf("item revision mismatch (got %d, current %d)", req.ItemRevision, curRev),
+				"item":     it,
+			})
+			return
+		}
+		if hasLive, pErr := outbox.HasLivePendingProposal(vaultDir, it, now); pErr == nil && hasLive {
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"code":     "has_pending_proposals",
+				"error":    "This item already has a live pending draft in SIGN — approve or reject it first.",
+			})
+			return
+		}
+		if !lsReachableCheck(vaultDir) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{
+				"ok":    false,
+				"code":  "ls_unavailable",
+				"error": "Live language server is unavailable; draft reply cannot be dispatched right now.",
+			})
+			return
+		}
+		q := kernel.LoadQuota(vaultDir)
+		if q.CircuitOpen && !kernel.IsDailySpawnCapReason(q.CircuitReason) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]interface{}{
+				"ok":    false,
+				"code":  "circuit_open",
+				"error": "Quota circuit breaker is open: " + q.CircuitReason,
+			})
+			return
+		}
+
+		sfKey := filepath.Clean(vaultDir) + "\x00" + it.ID
+		draftReqMu.Lock()
+		if draftReqInFlight[sfKey] {
+			draftReqMu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"code":     "draft_in_flight",
+				"error":    "Draft reply is already in flight for " + it.ID,
+			})
+			return
+		}
+		draftReqInFlight[sfKey] = true
+		draftReqMu.Unlock()
+		defer func() {
+			draftReqMu.Lock()
+			delete(draftReqInFlight, sfKey)
+			draftReqMu.Unlock()
+		}()
+
+		scopeKey := "draft:" + it.ID
+		activeDraftEvents := 0
+		if activeEvs, lErr := events.List(vaultDir, "", false, 0); lErr == nil {
+			for _, ev := range activeEvs {
+				if ev.Status != events.StatusPending && ev.Status != events.StatusLeased {
+					continue
+				}
+				if ev.ScopeKey == scopeKey {
+					writeJSON(w, http.StatusConflict, map[string]interface{}{
+						"ok":       false,
+						"conflict": true,
+						"code":     "draft_in_flight",
+						"error":    "Draft reply is already in flight for " + it.ID,
+						"eventId":  ev.ID,
+					})
+					return
+				}
+				if events.IsOwnerInitiatedDraftEvent(ev) {
+					activeDraftEvents++
+				}
+			}
+		}
+
+		cfg := proactive.LoadConfig(vaultDir)
+		if cfg.MaxDailyDraftSpawns > 0 && q.DraftSpawnsToday+activeDraftEvents >= cfg.MaxDailyDraftSpawns {
+			writeJSON(w, http.StatusTooManyRequests, map[string]interface{}{
+				"ok":    false,
+				"code":  "draft_quota_exhausted",
+				"error": fmt.Sprintf("daily draft spawn cap reached (%d+%d/%d)", q.DraftSpawnsToday, activeDraftEvents, cfg.MaxDailyDraftSpawns),
+			})
+			return
+		}
+
+		acct := watcher.ResolveDefaultAccount(vaultDir, conn, it.Account)
+		direction := sanitizeOwnerInputRunes(req.Direction, 500)
+		// Strictly isolated 1-thread prompt (D1=1A): never pass card PrepSummary, InShort, or Title.
+		var prompt strings.Builder
+		fmt.Fprintf(&prompt, "Draft a reply for prepared item `%s` using offer action `%s`.\n", it.ID, offerSpec.Action)
+		fmt.Fprintf(&prompt, "1. Run `hq watch read --outbox-id=%s` to inspect strictly this single thread.\n", it.ID)
+		fmt.Fprintf(&prompt, "2. Optionally check relevant owner memory/rules (`hq memory search`, `read_file`).\n")
+		fmt.Fprintf(&prompt, "3. Stage exactly one offer via `hq offer stage --connector=%s --account=%s --action=%s --thread=%s --summary=\"...\" --body=\"...\"`.\n", conn, acct, offerSpec.Action, tk)
+		prompt.WriteString("4. Do NOT call `hq watch ack`, `hq outbox add`, or `hq outbox settle` — Ring-0 links and acks automatically. If you cannot safely draft, exit cleanly without staging.\n")
+		if direction != "" {
+			prompt.WriteString("\nOwner direction (follow strictly):\n")
+			prompt.WriteString(direction)
+		} else {
+			prompt.WriteString("\nOwner direction: (none — draft strictly from this single thread and owner memory/rules).")
+		}
+
+		ev := events.Event{
+			Source:       "connector:" + conn,
+			ScopeKey:     scopeKey,
+			DedupKey:     fmt.Sprintf("draft:%s:r%d:%d", it.ID, curRev, now.Unix()),
+			Skill:        "inbox-triage",
+			Title:        fmt.Sprintf("%s %s", offerSpec.Label, it.ID),
+			Prompt:       prompt.String(),
+			TaintOnSpawn: true,
+			MaxAttempts:  1,
+			Metadata: map[string]string{
+				"authz_profile":         "background_read_only",
+				"connector":             conn,
+				"account":               acct,
+				"thread_key":            tk,
+				"max_runtime":           "10m",
+				"lease_ttl":             "5m",
+				"require_ls":            "1",
+				"requires_ack":          "1",
+				"owner_initiated_draft": "1",
+				"draft_target_card_id":  it.ID,
+				"draft_offer_action":    offerSpec.Action,
+			},
+		}
+
+		enqEv, _, err := events.Enqueue(vaultDir, ev, now)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		events.TriggerWake()
+		finishPreparedMutation(vaultDir, now)
+		writeJSON(w, http.StatusAccepted, map[string]interface{}{
+			"ok":          true,
+			"id":          it.ID,
+			"eventId":     enqEv.ID,
+			"scopeKey":    enqEv.ScopeKey,
+			"offerAction": offerSpec.Action,
+			"status":      "queued",
+			"message":     "Queued " + strings.ToLower(offerSpec.Label) + " for " + it.ID,
 		})
 	}
 }

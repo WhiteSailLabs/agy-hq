@@ -833,13 +833,41 @@ func BindSessionFromEvents(ctx context.Context, vaultDir, convID string, bound [
 		}
 		expiresAt := time.Now().UTC().Add(maxRuntime + 2*time.Minute).Format(time.RFC3339)
 
+		disallowOfferStage := false
+		for _, ev := range bound {
+			sk := strings.ToLower(strings.TrimSpace(ev.ScopeKey))
+			if strings.HasPrefix(sk, "research:") || (ev.Metadata != nil && strings.TrimSpace(ev.Metadata["disallow_offer_stage"]) == "1") {
+				disallowOfferStage = true
+				break
+			}
+		}
+		ownerInitiatedDraft := len(bound) == 1 && len(scopedTargets) == 1 &&
+			strings.HasPrefix(strings.ToLower(strings.TrimSpace(bound[0].ScopeKey)), "draft:") &&
+			bound[0].Metadata != nil && strings.TrimSpace(bound[0].Metadata["owner_initiated_draft"]) == "1"
+
+		verbs := backgroundReadOnlyVerbsCopy()
+		if disallowOfferStage || ownerInitiatedDraft {
+			filtered := make([]string, 0, len(verbs))
+			for _, v := range verbs {
+				if disallowOfferStage && v == "offer stage" {
+					continue
+				}
+				if ownerInitiatedDraft && (v == "watch ack" || v == "outbox add" || v == "outbox settle") {
+					continue
+				}
+				filtered = append(filtered, v)
+			}
+			verbs = filtered
+		}
+
 		g := taint.SessionGrant{
-			GrantID:        bgGrantID,
-			Profile:        taint.ProfileBackgroundReadOnly,
-			ExpiresAt:      expiresAt,
-			ScopedTargets:  scopedTargets,
-			OpenCardIDs:    openCardIDs,
-			AllowedHQVerbs: backgroundReadOnlyVerbsCopy(),
+			GrantID:             bgGrantID,
+			Profile:             taint.ProfileBackgroundReadOnly,
+			ExpiresAt:           expiresAt,
+			ScopedTargets:       scopedTargets,
+			OpenCardIDs:         openCardIDs,
+			AllowedHQVerbs:      verbs,
+			OwnerInitiatedDraft: ownerInitiatedDraft,
 		}
 		scalarConn, scalarAcct := singleConnectorAccount(scopedTargets)
 		if len(scopedTargets) == 0 && len(distinctEventPairs) == 1 {

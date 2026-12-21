@@ -2842,7 +2842,14 @@ func RecordPoisonedDrops(vaultDir string, dropped []events.Event, now time.Time)
 		lastErr string
 	}
 	var watcherDrops []poisonEntry
+	var draftDrops []events.Event
 	for _, ev := range dropped {
+		if events.IsOwnerInitiatedDraftEvent(ev) {
+			// RFC-0042 §3.2: owner-initiated draft failures surface inline on the DECIDE card
+			// and must never poison watcher/state.json or trigger the POISIONED banner.
+			draftDrops = append(draftDrops, ev)
+			continue
+		}
 		if !strings.HasPrefix(ev.Source, "connector:") {
 			nonWatcher = append(nonWatcher, ev)
 			continue
@@ -2869,6 +2876,9 @@ func RecordPoisonedDrops(vaultDir string, dropped []events.Event, now time.Time)
 		})
 	}
 	if len(watcherDrops) == 0 {
+		if len(draftDrops) > 0 {
+			CleanupUnreferencedStagedThreads(vaultDir, ThreadRefsFromEvents(draftDrops))
+		}
 		return nonWatcher
 	}
 

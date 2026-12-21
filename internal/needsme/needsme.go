@@ -265,6 +265,7 @@ type Card struct {
 	MatchedAnchor        string                        `json:"matchedAnchor,omitempty"`
 	MatchTier            string                        `json:"matchTier,omitempty"`
 	RouteCandidates      []RouteCandidate              `json:"routeCandidates,omitempty"`
+	InFlight             *InFlightInfo                 `json:"inFlight,omitempty"`
 
 	// Sort keys (unexported).
 	sortOverdue   bool

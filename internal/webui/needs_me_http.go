@@ -96,7 +96,7 @@ func renderNeedsMeState(st *DashboardState) {
 	}
 }
 
-type vaultStateFingerprint [32]int64
+type vaultStateFingerprint [33]int64
 
 func computeVaultStateFingerprint(vaultDir string) vaultStateFingerprint {
 	var fp vaultStateFingerprint
@@ -146,6 +146,7 @@ func computeVaultStateFingerprint(vaultDir string) vaultStateFingerprint {
 	if mst, mErr := os.Stat(filepath.Join(vaultDir, "private", "mobile", "devices.json")); mErr == nil {
 		fp[24] ^= mst.ModTime().UnixNano() ^ (mst.Size() << 7)
 	}
+	statAt(32, filepath.Join(mem, "events_archive.jsonl"))
 	return fp
 }
 

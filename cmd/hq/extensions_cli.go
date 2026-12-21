@@ -13,8 +13,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/brief"
 	"github.com/zjshen14/agy-hq/internal/connector"
+	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
@@ -1175,6 +1177,7 @@ func runOfferCLI(vaultDir string, args []string) {
 		fmt.Fprintf(os.Stderr, "hq offer stage failed: %v\n", err)
 		os.Exit(1)
 	}
+	linkAndAckDraftOffer(vaultDir, *convFlag, prop, time.Now())
 	syncConsoleIfAllowed(vaultDir)
 	if *asJSON {
 		printJSON(prop)
@@ -1182,6 +1185,34 @@ func runOfferCLI(vaultDir string, args []string) {
 	}
 	fmt.Printf("Staged offer proposal %s [connector=%s, thread=%s, sha256=%s]\n",
 		prop.ID, prop.TargetConnector, prop.TargetThreadKey, shortPrefix(prop.SHA256, 12))
+}
+
+// linkAndAckDraftOffer sequentially back-links an owner-initiated Draft reply offer onto its
+// target DECIDE card (RankOutbox = 60, pruning terminal proposal refs) and acks the leased
+// draft:* event (RankEvents) without ever nesting locks (RFC-0042 §3.2).
+func linkAndAckDraftOffer(vaultDir, flagConv string, prop approvals.Proposal, now time.Time) {
+	convID, err := taint.ResolveCallerConvID(vaultDir, flagConv)
+	if err != nil || strings.TrimSpace(convID) == "" {
+		return
+	}
+	leased, err := events.ListLeasedByConversation(vaultDir, convID)
+	if err != nil || len(leased) == 0 {
+		return
+	}
+	for _, ev := range leased {
+		if !events.IsOwnerInitiatedDraftEvent(ev) {
+			continue
+		}
+		targetCardID := ""
+		if ev.Metadata != nil {
+			targetCardID = strings.TrimSpace(ev.Metadata["draft_target_card_id"])
+		}
+		if targetCardID != "" {
+			_, _ = outbox.LinkDraftOffer(vaultDir, targetCardID, prop, now)
+		}
+		_, _ = events.AckDraftEvent(vaultDir, convID, ev.ID, now)
+		return
+	}
 }
 
 func runBriefCLI(vaultDir string, args []string) {

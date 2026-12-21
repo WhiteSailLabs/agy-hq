@@ -287,7 +287,7 @@ func isSleepConsolidateEvent(ev events.Event) bool {
 
 func isUnifiedBatchTriage(batch events.LeasedBatch) bool {
 	scope := strings.ToLower(strings.TrimSpace(batch.ScopeKey))
-	if strings.HasPrefix(scope, "research:") {
+	if strings.HasPrefix(scope, "research:") || strings.HasPrefix(scope, "draft:") {
 		return false
 	}
 	if scope == "watch:triage" {
@@ -445,6 +445,10 @@ func runInProcessDreamPrestage(vaultDir string, batch events.LeasedBatch, now ti
 func emitDroppedEventAlerts(vaultDir string, dropped []events.Event, now time.Time) {
 	dropped = watcher.RecordPoisonedDrops(vaultDir, dropped, now)
 	for _, d := range dropped {
+		if events.IsOwnerInitiatedDraftEvent(d) {
+			// RFC-0042 §3.2: owner-initiated draft failures render directly on the DECIDE card.
+			continue
+		}
 		skillName := d.Skill
 		if skillName == "" {
 			skillName = d.Source
@@ -621,18 +625,39 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 			effectiveModel = resolveWatcherEffectiveModel(vaultDir, batch)
 		}
 
+		isOwnerDraft := strings.HasPrefix(strings.ToLower(strings.TrimSpace(batch.ScopeKey)), "draft:") &&
+			headMetaVal(head, "owner_initiated_draft") == "1"
+
 		if !dryRun {
 			qState := LoadQuota(vaultDir)
-			autoUsed := qState.EffectiveAutoSpawns()
-			if qState.CircuitOpen || (qState.MaxDailySpawns > 0 && autoUsed >= qState.MaxDailySpawns) {
-				reason := qState.CircuitReason
-				if reason == "" {
-					reason = fmt.Sprintf("daily spawn budget exhausted (%d/%d)", autoUsed, qState.MaxDailySpawns)
+			if isOwnerDraft {
+				if qState.CircuitOpen && !isDailySpawnCapReason(qState.CircuitReason) {
+					reason := qState.CircuitReason
+					newlyDropped, _ := events.DeferBatchOnSpawnError(vaultDir, ids, "quota circuit breaker is OPEN: "+reason, true, now)
+					emitDroppedEventAlerts(vaultDir, newlyDropped, now)
+					actions = append(actions, fmt.Sprintf("%s (deferred: quota circuit breaker is OPEN: %s)", label, reason))
+					continue
 				}
-				newlyDropped, _ := events.DeferBatchOnSpawnError(vaultDir, ids, "quota circuit breaker is OPEN: "+reason, true, now)
-				emitDroppedEventAlerts(vaultDir, newlyDropped, now)
-				actions = append(actions, fmt.Sprintf("%s (deferred: quota circuit breaker is OPEN: %s)", label, reason))
-				continue
+				maxDraft := proactive.LoadConfig(vaultDir).MaxDailyDraftSpawns
+				if maxDraft > 0 && qState.DraftSpawnsToday >= maxDraft {
+					reason := fmt.Sprintf("daily draft spawn cap reached (%d/%d)", qState.DraftSpawnsToday, maxDraft)
+					newlyDropped, _ := events.DeferBatchOnSpawnError(vaultDir, ids, reason, true, now)
+					emitDroppedEventAlerts(vaultDir, newlyDropped, now)
+					actions = append(actions, fmt.Sprintf("%s (deferred: %s)", label, reason))
+					continue
+				}
+			} else {
+				autoUsed := qState.EffectiveAutoSpawns()
+				if qState.CircuitOpen || (qState.MaxDailySpawns > 0 && autoUsed >= qState.MaxDailySpawns) {
+					reason := qState.CircuitReason
+					if reason == "" {
+						reason = fmt.Sprintf("daily spawn budget exhausted (%d/%d)", autoUsed, qState.MaxDailySpawns)
+					}
+					newlyDropped, _ := events.DeferBatchOnSpawnError(vaultDir, ids, "quota circuit breaker is OPEN: "+reason, true, now)
+					emitDroppedEventAlerts(vaultDir, newlyDropped, now)
+					actions = append(actions, fmt.Sprintf("%s (deferred: quota circuit breaker is OPEN: %s)", label, reason))
+					continue
+				}
 			}
 		}
 
@@ -960,7 +985,8 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 			}
 		}
 		spawnOpts := SpawnTaskOptions{
-			RequireLS: requireLS,
+			RequireLS:        requireLS,
+			SkipAutoSpawnCap: isOwnerDraft,
 		}
 		if !dryRun && head.Source != "channel_inbound" {
 			spawnOpts.OnCascadeCreated = func(cascadeID string) {

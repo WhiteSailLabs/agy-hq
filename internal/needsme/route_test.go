@@ -351,19 +351,22 @@ func TestPhaseB_TierMatrixDecayTiesAndLater(t *testing.T) {
 	for _, c := range v.Decide {
 		byID[c.ID] = c
 	}
-	// pin-1
+	// pin-1 (Case B2: pinned replyable gmail ask -> primary route_to_task, secondary draft_reply, overflow Safe reader)
 	p1 := byID["pin-1"]
-	var gotPrimRoute, gotSafeReader bool
+	var gotPrimRoute, gotSecDraft, gotOvfSafeReader bool
 	for _, a := range p1.Actions {
 		if a.Slot == "primary" && a.Verb == "route_to_task" && a.TargetSlug == "task-pinned" && a.Mode == "popover_note" {
 			gotPrimRoute = true
 		}
-		if a.Slot == "secondary" && a.Verb == "open_thread" && a.Label == "Safe reader" {
-			gotSafeReader = true
+		if a.Slot == "secondary" && a.Verb == "draft_reply" && a.Label == "Draft reply" {
+			gotSecDraft = true
+		}
+		if a.Slot == "overflow" && a.Verb == "open_thread" && a.Label == "Safe reader" {
+			gotOvfSafeReader = true
 		}
 	}
-	if !gotPrimRoute || !gotSafeReader {
-		t.Fatalf("pin-1 expected primary route_to_task + secondary Safe reader, got %+v", p1.Actions)
+	if !gotPrimRoute || !gotSecDraft || !gotOvfSafeReader {
+		t.Fatalf("pin-1 expected primary route_to_task + secondary Draft reply + overflow Safe reader, got %+v", p1.Actions)
 	}
 	// tie-1
 	t1 := byID["tie-1"]

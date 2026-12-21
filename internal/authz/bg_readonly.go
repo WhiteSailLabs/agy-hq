@@ -40,13 +40,48 @@ func backgroundReadOnlyVerbsCopy() []string {
 	return verbs
 }
 
+func containsHQVerb(verbs []string, target string) bool {
+	target = strings.ToLower(strings.TrimSpace(target))
+	for _, v := range verbs {
+		if strings.ToLower(strings.TrimSpace(v)) == target {
+			return true
+		}
+	}
+	return false
+}
+
+// intersectBackgroundReadOnlyVerbs intersects grant-requested verbs against the Ring-0
+// backgroundReadOnlyVerbs allowlist (narrow-only: never widens beyond Ring-0 verbs).
+func intersectBackgroundReadOnlyVerbs(requested []string) []string {
+	reqSet := make(map[string]bool, len(requested))
+	for _, v := range requested {
+		if norm := strings.ToLower(strings.TrimSpace(v)); norm != "" {
+			reqSet[norm] = true
+		}
+	}
+	out := make([]string, 0, len(backgroundReadOnlyVerbs))
+	for _, v := range backgroundReadOnlyVerbs {
+		if reqSet[strings.ToLower(strings.TrimSpace(v))] {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // BuildBackgroundReadOnly constructs the RFC-0041 9th lattice profile (Tainted: true,
 // strictly read-only execution + bounded ContextBackgroundBrief with zero pending proposals).
 func BuildBackgroundReadOnly(rec taint.Record) SessionPolicy {
 	var grantCopy *taint.SessionGrant
+	allowedVerbs := backgroundReadOnlyVerbsCopy()
 	if rec.Grant != nil {
 		if prof := strings.TrimSpace(rec.Grant.Profile); prof != "" && prof != taint.ProfileBackgroundReadOnly {
 			return BuildFailClosed("mismatched_background_read_only_grant")
+		}
+		if len(rec.Grant.AllowedHQVerbs) > 0 {
+			allowedVerbs = intersectBackgroundReadOnlyVerbs(rec.Grant.AllowedHQVerbs)
+			if len(allowedVerbs) == 0 {
+				return BuildFailClosed("empty_background_read_only_verbs")
+			}
 		}
 		g := *rec.Grant
 		grantCopy = &g
@@ -72,12 +107,12 @@ func BuildBackgroundReadOnly(rec taint.Record) SessionPolicy {
 		},
 		Exec: ExecPolicy{
 			Mode:                 ExecStrictReadOnly,
-			AllowedHQVerbs:       backgroundReadOnlyVerbsCopy(),
+			AllowedHQVerbs:       allowedVerbs,
 			PreToolAutoApproveHQ: true,
 			AllowSandboxBypass:   false,
 		},
 		Egress: EgressPolicy{
-			OfferStageBound: true,
+			OfferStageBound: containsHQVerb(allowedVerbs, "offer stage"),
 			OutboxTainted:   true,
 		},
 		Grant: grantCopy,

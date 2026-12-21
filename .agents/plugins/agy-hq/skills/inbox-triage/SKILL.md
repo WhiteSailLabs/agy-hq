@@ -48,6 +48,13 @@ Process up to 25 multi-connector inbound threads in one `watch:triage` batch und
   - `hq offer stage --connector=<id> --account=<acct> --action=<reply_action> --thread=<threadKey> --summary="..." --body="..."` is allowed **ONLY** on single-thread batches (`len == 1`).
   - On multi-thread batches (`len > 1`), **never** call `hq offer stage`—emit a grounded `DECIDE` card with the recommended reply direction so the owner clicks `Draft reply` or triggers isolated 1-thread drafting.
 
+## Single-Card Runs (`research:*` & `draft:*`)
+
+When dispatched for a single card (skip `hq watch manifest` and read directly via `hq watch read --outbox-id=<id>`):
+
+- **`research:<card-id>`:** Perform bounded read-only research and update the card in place with `hq outbox add --update-existing --target-card=<id>`; `hq offer stage` is disabled by grant.
+- **`draft:<card-id>`:** Read strictly this single thread (plus owner memory/rules and any owner-supplied direction), then stage **one** offer via `hq offer stage`. Do not call `hq watch ack`, `hq outbox add`, or `hq outbox settle`—Ring-0 links the offer to the card and acks the draft automatically; if you cannot safely draft, exit cleanly without staging so the card surfaces a retryable error.
+
 ## 4-State Per-Item Completion (`hq watch ack`)
 
 Complete every leased item explicitly by composite `<conn>:<acct>:<id>` (or `evt-...`) before ending the turn; **never** use `hq watch ack --all` on multi-item batches:

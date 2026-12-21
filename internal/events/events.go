@@ -1215,6 +1215,118 @@ func ListLeasedByConversation(vaultDir, convID string) ([]Event, error) {
 	return out, err
 }
 
+// IsOwnerInitiatedDraftEvent reports whether ev is an owner-triggered single-thread Draft reply event
+// (RFC-0042 §3.2) whose failures must surface directly on the card rather than poisoning connector state.
+func IsOwnerInitiatedDraftEvent(ev Event) bool {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(ev.ScopeKey)), "draft:") {
+		return true
+	}
+	return ev.Metadata != nil && strings.TrimSpace(ev.Metadata["owner_initiated_draft"]) == "1"
+}
+
+const inFlightArchiveTailBytes = 64 * 1024
+
+// ListInFlightReadOnly performs a strictly lock-free read of active events (memory/events.json)
+// plus a bounded 64 KiB tail scan of memory/events_archive.jsonl for dropped events within dropWindow.
+// Safe for high-frequency Console HTTP refreshes without acquiring RankEvents.
+func ListInFlightReadOnly(vaultDir string, now time.Time, dropWindow time.Duration) (active []Event, recentDropped []Event) {
+	if strings.TrimSpace(vaultDir) == "" {
+		return nil, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if dropWindow <= 0 {
+		dropWindow = 10 * time.Minute
+	}
+	active, _ = loadActiveUnlocked(vaultDir)
+
+	f, err := os.Open(archiveEventsPath(vaultDir))
+	if err != nil {
+		return active, nil
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.Size() == 0 {
+		return active, nil
+	}
+	seeked := false
+	if st.Size() > inFlightArchiveTailBytes {
+		if _, sErr := f.Seek(st.Size()-inFlightArchiveTailBytes, 0); sErr == nil {
+			seeked = true
+		}
+	}
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 16*1024), 256*1024)
+	firstLine := true
+	cutoff := now.Add(-dropWindow)
+	for scanner.Scan() {
+		if firstLine && seeked {
+			firstLine = false
+			continue
+		}
+		firstLine = false
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var ev Event
+		if json.Unmarshal([]byte(line), &ev) != nil || ev.Status != StatusDropped {
+			continue
+		}
+		tsStr := strings.TrimSpace(ev.UpdatedAt)
+		if tsStr == "" {
+			tsStr = strings.TrimSpace(ev.CreatedAt)
+		}
+		if ts, ok := store.ParseRFC3339(tsStr); ok && ts.Before(cutoff) {
+			continue
+		}
+		recentDropped = append(recentDropped, ev)
+	}
+	return active, recentDropped
+}
+
+// AckDraftEvent marks Metadata["acked"]="1" on a single leased owner-initiated draft event
+// under RankEvents (called sequentially by Ring-0 `hq offer stage` after back-linking the outbox card).
+func AckDraftEvent(vaultDir, convID, eventID string, now time.Time) (bool, error) {
+	convID = strings.TrimSpace(convID)
+	eventID = strings.TrimSpace(eventID)
+	if convID == "" || eventID == "" {
+		return false, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	acked := false
+	err := withEventsLock(vaultDir, func() error {
+		active, lErr := loadActiveUnlocked(vaultDir)
+		if lErr != nil {
+			return lErr
+		}
+		nowStr := now.UTC().Format(time.RFC3339)
+		for i := range active {
+			if active[i].ID != eventID || active[i].Status != StatusLeased {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(active[i].LeaseConvID), convID) {
+				continue
+			}
+			if !IsOwnerInitiatedDraftEvent(active[i]) {
+				continue
+			}
+			if active[i].Metadata == nil {
+				active[i].Metadata = make(map[string]string)
+			}
+			active[i].Metadata["acked"] = "1"
+			active[i].UpdatedAt = nowStr
+			acked = true
+			return saveActiveUnlocked(vaultDir, active)
+		}
+		return nil
+	})
+	return acked, err
+}
+
 // AckWatcherEvents marks Metadata["acked"]="1" on leased watcher events bound to convID matching itemKeys (or all if itemKeys is empty).
 func AckWatcherEvents(vaultDir, convID string, itemKeys []string, now time.Time) (int, error) {
 	convID = strings.TrimSpace(convID)
@@ -1803,7 +1915,9 @@ func FinalizeByConversation(vaultDir, convID string, now time.Time) (completed [
 					updated, isDropped, isRequeued := applyBinarySplitToUnacked(ev, uniqueT, ackedCnt, "", true, now, nowStr)
 					if isDropped {
 						dropped = append(dropped, updated)
-						poisonedMetricCount++
+						if !IsOwnerInitiatedDraftEvent(updated) {
+							poisonedMetricCount++
+						}
 					} else {
 						kept = append(kept, updated)
 						requeued = append(requeued, updated)

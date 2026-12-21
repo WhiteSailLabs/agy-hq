@@ -318,6 +318,8 @@ func findDecidedHeadIntervention(vaultDir, connID, acct, threadKey, stageThreadK
 	}
 	normThread := taint.NormThreadKey(connID, threadKey)
 	normStage := taint.NormThreadKey(connID, stageThreadKey)
+	sawApproved := false
+	sawRejected := false
 	for _, iv := range interventions {
 		dec := strings.ToLower(strings.TrimSpace(iv.Decision))
 		if dec != "approved" && dec != "rejected" {
@@ -343,10 +345,29 @@ func findDecidedHeadIntervention(vaultDir, connID, acct, threadKey, stageThreadK
 			continue
 		}
 		if (normThread != "" && ivThread == normThread) || (normStage != "" && ivThread == normStage) {
-			return dec, true, nil
+			if dec == "approved" {
+				sawApproved = true
+			} else if dec == "rejected" {
+				sawRejected = true
+			}
 		}
 	}
+	if sawApproved {
+		return "approved", true, nil
+	}
+	if sawRejected {
+		return "rejected", true, nil
+	}
 	return "", false, nil
+}
+
+func grantAllowsOfferStage(allowed []string) bool {
+	for _, v := range allowed {
+		if strings.EqualFold(strings.TrimSpace(v), "offer stage") {
+			return true
+		}
+	}
+	return false
 }
 
 func verifyTaintedOfferScope(connID, acct, threadKey string, leased []events.Event, rec taint.Record) error {
@@ -485,6 +506,9 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 	leased, _ := events.ListLeasedByConversation(vaultDir, convID)
 
 	if isTainted {
+		if taintRec.Grant != nil && len(taintRec.Grant.AllowedHQVerbs) > 0 && !grantAllowsOfferStage(taintRec.Grant.AllowedHQVerbs) {
+			return approvals.Proposal{}, fmt.Errorf("offer staging disallowed by session grant (allowed_hq_verbs excludes offer stage)")
+		}
 		if !requiresReply || threadKey == "" {
 			if !rc.EffectiveAllowTaintedCreate(vaultDir) {
 				return approvals.Proposal{}, fmt.Errorf("quarantined session blocked from creating new outbound thread (%s.%s; allow_tainted_create=false)", rc.ID, action)
@@ -608,15 +632,17 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 		}
 	}
 
-	// Tainted-only decided-head guard (RFC-0041 §3.3): refuse re-staging when an automated/tainted
-	// caller targets a head item already approved or rejected in interventions.jsonl.
-	// Never block untainted interactive callers from re-drafting a reply on the same head item.
+	// Tainted-only decided-head guard (RFC-0041 §3.3, RFC-0042 §3.2): refuse re-staging when an
+	// automated/tainted caller targets a head item already decided in interventions.jsonl.
+	// Owner-initiated Draft reply sessions (Grant.OwnerInitiatedDraft == true) may re-stage over
+	// a prior "rejected" decision while remaining blocked on any prior "approved" decision.
 	if isTainted && expectedHeadItemID != "" {
 		dec, decided, dErr := findDecidedHeadIntervention(vaultDir, rc.ID, acct, threadKey, stageThreadKey, expectedHeadItemID)
 		if dErr != nil {
 			return approvals.Proposal{}, fmt.Errorf("failed to inspect prior offer interventions: %w", dErr)
 		}
-		if decided {
+		allowRedraft := dec == "rejected" && taintRec.Grant != nil && taintRec.Grant.OwnerInitiatedDraft
+		if decided && !allowRedraft {
 			normThread := taint.NormThreadKey(rc.ID, threadKey)
 			if normThread == "" {
 				normThread = threadKey

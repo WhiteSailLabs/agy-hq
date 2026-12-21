@@ -25,6 +25,7 @@ type QuotaState struct {
 	InteractiveSpawnsToday int          `json:"interactiveSpawnsToday,omitempty"`
 	GatekeeperSavesToday   int          `json:"gatekeeperSavesToday,omitempty"`
 	PrepSpawnsToday        int          `json:"prepSpawnsToday,omitempty"`
+	DraftSpawnsToday       int          `json:"draftSpawnsToday,omitempty"`
 	GateCallsToday         int          `json:"gateCallsToday,omitempty"`
 	MaxDailySpawns         int          `json:"maxDailySpawns"`
 	CircuitOpen            bool         `json:"circuitOpen"`
@@ -124,6 +125,12 @@ func isInteractiveSpawnTrigger(trigger string) bool {
 		strings.HasPrefix(t, "hq-subagent:") ||
 		strings.HasPrefix(t, "manual-spawn:") ||
 		strings.HasPrefix(t, "idea-promote:")
+}
+
+// IsDailySpawnCapReason reports whether a circuit-breaker reason reflects the passive
+// daily auto-spawn cap rather than a genuine upstream 429 quota outage.
+func IsDailySpawnCapReason(reason string) bool {
+	return isDailySpawnCapReason(reason)
 }
 
 func isDailySpawnCapReason(reason string) bool {

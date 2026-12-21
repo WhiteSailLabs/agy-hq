@@ -37,24 +37,25 @@ type ScopedTarget struct {
 // conversation (RFC-0026 §3.4, RFC-0041 §2.1). A nil Grant on a clean SchemaVersion <= 1 record
 // represents a legacy RFC-0017b Quarantined Reader session.
 type SessionGrant struct {
-	GrantID        string         `json:"grant_id"`
-	Profile        string         `json:"profile"` // "fail_closed" | "classifier" | "scoped_delegate" | "background_read_only"
-	SourceFQID     string         `json:"source_fqid,omitempty"`
-	CallerID       string         `json:"caller_id,omitempty"`
-	OriginThread   string         `json:"origin_thread,omitempty"`
-	PolicyID       string         `json:"policy_id,omitempty"`
-	CandidateIDs   []string       `json:"candidate_ids,omitempty"`
-	RequestID      string         `json:"request_id,omitempty"`
-	ExpiresAt      string         `json:"expires_at,omitempty"`
-	Tasks          []string       `json:"tasks,omitempty"`
-	Workspaces     []string       `json:"workspaces,omitempty"`
-	Skills         []string       `json:"skills,omitempty"`
-	AllowedHQVerbs []string       `json:"allowed_hq_verbs,omitempty"`
-	Commands       []string       `json:"commands,omitempty"`
-	NudgeIDs       []string       `json:"nudge_ids,omitempty"`
-	EgressMode     string         `json:"egress_mode,omitempty"`
-	ScopedTargets  []ScopedTarget `json:"scoped_targets,omitempty"`
-	OpenCardIDs    []string       `json:"open_card_ids,omitempty"`
+	GrantID             string         `json:"grant_id"`
+	Profile             string         `json:"profile"` // "fail_closed" | "classifier" | "scoped_delegate" | "background_read_only"
+	SourceFQID          string         `json:"source_fqid,omitempty"`
+	CallerID            string         `json:"caller_id,omitempty"`
+	OriginThread        string         `json:"origin_thread,omitempty"`
+	PolicyID            string         `json:"policy_id,omitempty"`
+	CandidateIDs        []string       `json:"candidate_ids,omitempty"`
+	RequestID           string         `json:"request_id,omitempty"`
+	ExpiresAt           string         `json:"expires_at,omitempty"`
+	Tasks               []string       `json:"tasks,omitempty"`
+	Workspaces          []string       `json:"workspaces,omitempty"`
+	Skills              []string       `json:"skills,omitempty"`
+	AllowedHQVerbs      []string       `json:"allowed_hq_verbs,omitempty"`
+	Commands            []string       `json:"commands,omitempty"`
+	NudgeIDs            []string       `json:"nudge_ids,omitempty"`
+	EgressMode          string         `json:"egress_mode,omitempty"`
+	ScopedTargets       []ScopedTarget `json:"scoped_targets,omitempty"`
+	OpenCardIDs         []string       `json:"open_card_ids,omitempty"`
+	OwnerInitiatedDraft bool           `json:"owner_initiated_draft,omitempty"`
 }
 
 // Record persists an immutable provenance-taint marker for a conversation at
