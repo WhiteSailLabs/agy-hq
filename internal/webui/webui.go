@@ -26,6 +26,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/gchat"
 	"github.com/zjshen14/agy-hq/internal/hooks"
 	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/mobile"
 	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
@@ -62,39 +63,45 @@ type ScheduleSummaryRow struct {
 
 // DashboardState aggregates live Vault, approval, worktree, provider workspace, task, schedule, journal, quota, observability, spaces, goals, ideas, and doctor state.
 type DashboardState struct {
-	VaultDir       string                         `json:"vaultDir"`
-	UpdatedAt      string                         `json:"updatedAt"`
-	BuildCommit    string                         `json:"buildCommit,omitempty"`
-	LinkRules      []ConsoleLinkRule              `json:"linkRules,omitempty"`
-	Quota          kernel.QuotaState              `json:"quota"`
-	Observability  obs.DashboardSummary           `json:"observability"`
-	Memory         MemoryDashboardSummary         `json:"memory,omitempty"`
-	Pending        []approvals.Proposal           `json:"pending"`
-	Schedules      []ScheduleSummaryRow           `json:"schedules,omitempty"`
-	ActiveSpaces   []ConsoleSpace                 `json:"activeSpaces,omitempty"`
-	Goals          []kernel.Goal                  `json:"goals,omitempty"`
-	OverdueWaits   []kernel.OverdueWaitingSummary `json:"overdueWaits,omitempty"`
-	Ideas          []outbox.OutboxItem            `json:"ideas,omitempty"`
-	Worktrees      []string                       `json:"worktrees"`
-	Workspaces     []workspace.SurfaceEntry       `json:"workspaces,omitempty"` // RFC-0025 provider ledger view (read-only)
-	Tasks          []kernel.ActiveTask            `json:"tasks"`
-	ChannelBridges []channels.BridgeSummary       `json:"channelBridges,omitempty"`
-	Delegates      delegates.DashboardSummary     `json:"delegates,omitempty"`
-	TodayTurns     []hooks.JournalEntry           `json:"todayTurns"`
-	Health         []doctor.CheckResult           `json:"health"`
-	PipelineHealth kernel.PipelineHealthReport    `json:"pipelineHealth"`
-	ProactiveV3    ProactiveV3State               `json:"proactiveV3,omitempty"`
-	NeedsMe        *NeedsMeClientPayload          `json:"needsMe,omitempty"`
-	NeedsMeHTML    string                         `json:"needsMeHTML,omitempty"`
-	NeedsMeHash    string                         `json:"needsMeHash,omitempty"`
-	NeedsMeView    needsme.View                   `json:"-"`
-	FlashResult    string                         `json:"flashResult,omitempty"`
-	CSRFToken      string                         `json:"-"`
-	TaskSelection  kernel.ConsoleTaskSelection    `json:"-"`
-	Layer1Count    int                            `json:"-"`
-	ColdTaskCount  int                            `json:"-"`
-	frontDesk      kernel.FrontDeskLease
-	hasFrontDesk   bool
+	VaultDir             string                         `json:"vaultDir"`
+	UpdatedAt            string                         `json:"updatedAt"`
+	BuildCommit          string                         `json:"buildCommit,omitempty"`
+	LinkRules            []ConsoleLinkRule              `json:"linkRules,omitempty"`
+	Quota                kernel.QuotaState              `json:"quota"`
+	Observability        obs.DashboardSummary           `json:"observability"`
+	Memory               MemoryDashboardSummary         `json:"memory,omitempty"`
+	Pending              []approvals.Proposal           `json:"pending"`
+	Schedules            []ScheduleSummaryRow           `json:"schedules,omitempty"`
+	ActiveSpaces         []ConsoleSpace                 `json:"activeSpaces,omitempty"`
+	Goals                []kernel.Goal                  `json:"goals,omitempty"`
+	OverdueWaits         []kernel.OverdueWaitingSummary `json:"overdueWaits,omitempty"`
+	Ideas                []outbox.OutboxItem            `json:"ideas,omitempty"`
+	Worktrees            []string                       `json:"worktrees"`
+	Workspaces           []workspace.SurfaceEntry       `json:"workspaces,omitempty"` // RFC-0025 provider ledger view (read-only)
+	Tasks                []kernel.ActiveTask            `json:"tasks"`
+	ChannelBridges       []channels.BridgeSummary       `json:"channelBridges,omitempty"`
+	Delegates            delegates.DashboardSummary     `json:"delegates,omitempty"`
+	TodayTurns           []hooks.JournalEntry           `json:"todayTurns"`
+	Health               []doctor.CheckResult           `json:"health"`
+	PipelineHealth       kernel.PipelineHealthReport    `json:"pipelineHealth"`
+	ProactiveV3          ProactiveV3State               `json:"proactiveV3,omitempty"`
+	NeedsMe              *NeedsMeClientPayload          `json:"needsMe,omitempty"`
+	NeedsMeHTML          string                         `json:"needsMeHTML,omitempty"`
+	NeedsMeHash          string                         `json:"needsMeHash,omitempty"`
+	NeedsMeView          needsme.View                   `json:"-"`
+	FlashResult          string                         `json:"flashResult,omitempty"`
+	IDEReachable         bool                           `json:"ideReachable"`
+	MobileMode           bool                           `json:"mobileMode,omitempty"`
+	MobileStrictRedacted bool                           `json:"mobileStrictRedacted,omitempty"`
+	MobileDesktopOnly    []string                       `json:"mobileDesktopOnly,omitempty"`
+	RemoteControlURL     string                         `json:"remoteControlUrl,omitempty"`
+	MobileDevices        []mobile.DeviceSummary         `json:"mobileDevices,omitempty"`
+	CSRFToken            string                         `json:"-"`
+	TaskSelection        kernel.ConsoleTaskSelection    `json:"-"`
+	Layer1Count          int                            `json:"-"`
+	ColdTaskCount        int                            `json:"-"`
+	frontDesk            kernel.FrontDeskLease
+	hasFrontDesk         bool
 }
 
 // IsLoopbackAddr returns true if listenAddr binds strictly to a loopback interface (127.0.0.1, ::1, or localhost).
@@ -297,8 +304,23 @@ func NewHandler(vaultDir string) http.Handler {
 
 // NewHandlerWithOptions creates the HTTP mux for the HQ Console side pane and API with explicit HandlerOptions.
 func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
-	mux := http.NewServeMux()
 	csrfToken := store.RandomHex(16)
+	mux := newConsoleMux(vaultDir, csrfToken, opts.ReadOnly)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isLoopbackHostHeader(r.Host) || HasForwardedProxyHeaders(r) {
+			writeForbidden(w, r, "host_forbidden", "forbidden: non-loopback Host or forwarded proxy header rejected on :4242 (VC-10)")
+			return
+		}
+		if opts.ReadOnly && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			writeForbidden(w, r, "read_only", "forbidden: HQ Console is running in read-only mode")
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func newConsoleMux(vaultDir, csrfToken string, readOnly bool) *http.ServeMux {
+	mux := http.NewServeMux()
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -306,7 +328,7 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 			"version":            version.Version,
 			"commit":             version.EffectiveCommit(),
 			"vaultSchemaVersion": vault.CurrentSchemaVersion,
-			"readOnly":           opts.ReadOnly,
+			"readOnly":           readOnly,
 		})
 	})
 
@@ -320,9 +342,16 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 			writeForbidden(w, r, "cross_origin", "forbidden cross-origin request")
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store")
+		etag := computeStateETag(vaultDir, false, false)
+		if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && inm == etag {
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		state := loadStateCached(vaultDir)
 		state.CSRFToken = ""
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("ETag", computeStateETag(vaultDir, false, false))
 		writeJSON(w, http.StatusOK, state)
 	}))
 
@@ -586,6 +615,13 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 	registerVoiceCallRoutes(mux, vaultDir, csrfToken)
 	mux.HandleFunc("/api/watch/poll", handleWatchPoll(vaultDir, csrfToken))
 	mux.HandleFunc("/api/prepared/research", handlePreparedResearch(vaultDir, csrfToken))
+	registerCSRFPost(mux, vaultDir, csrfToken, "/api/mobile/revoke-all", false, func(_ postActionPayload) csrfPostResult {
+		n, err := mobile.RevokeAllDevices(vaultDir, time.Now().UTC())
+		if err != nil {
+			return csrfPostResult{OK: false, StatusCode: http.StatusInternalServerError, ErrMsg: err.Error()}
+		}
+		return csrfPostResult{OK: true, Message: fmt.Sprintf("Revoked %d mobile device(s)", n), Extra: map[string]interface{}{"revoked": n}}
+	})
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		state := loadStateCached(vaultDir)
@@ -593,17 +629,7 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 		renderHTML(w, state)
 	})
 
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isLoopbackHostHeader(r.Host) || HasForwardedProxyHeaders(r) {
-			writeForbidden(w, r, "host_forbidden", "forbidden: non-loopback Host or forwarded proxy header rejected on :4242 (VC-10)")
-			return
-		}
-		if opts.ReadOnly && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
-			writeForbidden(w, r, "read_only", "forbidden: HQ Console is running in read-only mode")
-			return
-		}
-		mux.ServeHTTP(w, r)
-	})
+	return mux
 }
 
 //go:embed assets/preload.js
@@ -838,6 +864,8 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		NeedsMe:        buildNeedsMePayload(nmView, pipelineHealth),
 		NeedsMeView:    nmView,
 		FlashResult:    flashMsg,
+		IDEReachable:   kernel.HasReachableLSSession(vaultDir),
+		MobileDevices:  loadMobileDevicesQuiet(vaultDir, now),
 		TaskSelection:  sel,
 		Layer1Count:    len(layer1Tasks),
 		ColdTaskCount:  coldCount,

@@ -24,6 +24,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/githooks"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/mobile"
 	"github.com/zjshen14/agy-hq/internal/monitors"
 	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/obs"
@@ -441,6 +442,44 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 					}
 				}()
 			}
+		}
+	}
+
+	// RFC-0043: Start isolated Mobile Live Console Gateway on 127.0.0.1:4244 (or LAN mTLS) when explicitly enabled.
+	if mCfg := mobile.LoadConfig(vaultDir); mCfg.Enabled {
+		if vErr := mobile.ValidateConfig(mCfg); vErr != nil {
+			fmt.Fprintf(os.Stderr, "hq daemon mobile gateway disabled: %v\n", vErr)
+		} else if mCfg.ListenAddr == *addr || mCfg.ListenAddr == "127.0.0.1:4242" {
+			fmt.Fprintf(os.Stderr, "hq daemon mobile gateway disabled: listen_addr %q collides with desktop console listener\n", mCfg.ListenAddr)
+		} else if mHandler, mErr := webui.NewMobileGatewayHandler(vaultDir, webui.MobileGatewayOptions{Config: &mCfg, ReadOnly: *readOnly}); mErr != nil {
+			fmt.Fprintf(os.Stderr, "hq daemon mobile gateway init error: %v\n", mErr)
+		} else {
+			go func() {
+				mSrv := &http.Server{
+					Addr:              mCfg.ListenAddr,
+					Handler:           mHandler,
+					ReadHeaderTimeout: 5 * time.Second,
+					WriteTimeout:      30 * time.Second,
+					IdleTimeout:       extension.SidecarIdleTimeout,
+				}
+				if mCfg.HasMTLSConfig() {
+					tlsCfg, tErr := webui.NewMobileMTLSConfig(mCfg)
+					if tErr != nil {
+						fmt.Fprintf(os.Stderr, "hq daemon mobile mTLS config error: %v\n", tErr)
+						return
+					}
+					mSrv.TLSConfig = tlsCfg
+					fmt.Printf("Starting agy-hq Mobile Console Gateway (LAN mTLS) on https://%s (hosts: %s)\n", mCfg.ListenAddr, strings.Join(mCfg.AllowedHosts, ", "))
+					if err := mSrv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+						fmt.Fprintf(os.Stderr, "hq daemon mobile mTLS gateway (%s) error: %v\n", mCfg.ListenAddr, err)
+					}
+					return
+				}
+				fmt.Printf("Starting agy-hq Mobile Console Gateway (loopback) on http://%s (hosts: %s)\n", mCfg.ListenAddr, strings.Join(mCfg.AllowedHosts, ", "))
+				if err := mSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+					fmt.Fprintf(os.Stderr, "hq daemon mobile gateway (%s) error: %v\n", mCfg.ListenAddr, err)
+				}
+			}()
 		}
 	}
 

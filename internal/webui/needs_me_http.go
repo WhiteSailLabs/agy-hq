@@ -142,6 +142,9 @@ func computeVaultStateFingerprint(vaultDir string) vaultStateFingerprint {
 	statAt(29, filepath.Join(mem, "events.json"))
 	statAt(30, filepath.Join(vaultDir, "triggers.yaml"))
 	fp[31] = hashStringInt64(metrics.DailyFilesStamp(vaultDir, now))
+	if mst, mErr := os.Stat(filepath.Join(vaultDir, "private", "mobile", "devices.json")); mErr == nil {
+		fp[24] ^= mst.ModTime().UnixNano() ^ (mst.Size() << 7)
+	}
 	return fp
 }
 

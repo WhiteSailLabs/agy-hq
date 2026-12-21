@@ -24,7 +24,7 @@ import (
 
 var (
 	protectedPrivateSubs = []string{
-		"gmail", "gchat", "voice", "credentials", "connectors", "channels", "delegates", "runtime", "taint", "watch_stage", "research_rpc", "exec-cache",
+		"gmail", "gchat", "voice", "credentials", "connectors", "channels", "delegates", "runtime", "taint", "watch_stage", "research_rpc", "exec-cache", "mobile",
 		"trust.json", "approval_asks", "approval_caps", "approval_bridge_caps", "pii-denylist.txt", "daemon_token", "profile.md",
 	}
 	protectedCoreVaultRelTargets = []string{
@@ -749,6 +749,9 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 	}
 	if isBlockedSidecarShell(cmdLine) {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Console Sidecar policy (RFC-0038): `hq sidecar` is host-managed and may never be invoked directly by an LLM session.")
+	}
+	if isBlockedMobileShell(cmdLine) {
+		return true, writePreToolDeny(w, "Blocked by agy-hq Mobile Console policy (RFC-0043 MC-6): `hq mobile` is host-terminal-only and may never be invoked directly by an LLM session.")
 	}
 	if voiceReason := blockedVoiceCallShellReason(cmdLine); voiceReason != "" {
 		return true, writePreToolDeny(w, voiceReason)

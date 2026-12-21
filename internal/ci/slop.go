@@ -51,6 +51,7 @@ var lockRankedVaultJSONFiles = []string{
 	"pending_swarm_members.json",
 	"active_spawners.json",
 	"nested_conversations.json",
+	"devices.json",
 }
 
 type monolithCeiling struct {

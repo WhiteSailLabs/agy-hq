@@ -45,6 +45,7 @@ const (
 	RankWorkspaces    Rank = 76 // <vault>/memory/workspaces.json (RFC-0025 ledger; pure leaf callbacks, distinct from RankMemory)
 	RankLivingSpaces  Rank = 77 // <vault>/living_spaces/<slug>/space.json (RFC-0027 leaf store)
 	RankMemory        Rank = 78 // <vault>/memory/{facts.jsonl,entities,progress,topics} (leaf writes only)
+	RankMobile        Rank = 79 // <vault>/private/mobile/devices.json (RFC-0043 leaf store)
 	RankSubagentQueue Rank = 80 // <vault>/memory/pending_*_subagents.json & nested_conversations.json
 	RankQuota         Rank = 85 // <vault>/memory/quota*.json (leaf store)
 )

@@ -23,6 +23,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/hooks"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/mobile"
 	"github.com/zjshen14/agy-hq/internal/monitors"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
@@ -758,6 +759,9 @@ func RunWithObs(vaultDir string, precomputedObs *obs.DashboardSummary) []CheckRe
 	// 25. End-to-End Pipeline Liveness & Stall Observability (RFC-0041 OBS-0..OBS-4)
 	results = append(results, runPipelineLivenessCheck(vaultDir, now))
 
+	// 26. Mobile Live Console Gateway Safety Check (RFC-0043 MC-2)
+	results = append(results, runMobileGatewayCheck(vaultDir, now))
+
 	return results
 }
 
@@ -959,5 +963,34 @@ func runSidecarSandboxCheck(vaultDir string) CheckResult {
 		Name:   "Console Sidecar Sandbox",
 		Status: "PASS",
 		Detail: fmt.Sprintf("%s zero-exception sandbox, regular bin/hq bundled (%s)", installKind, sockInfo),
+	}
+}
+
+func runMobileGatewayCheck(vaultDir string, now time.Time) CheckResult {
+	cfg := mobile.LoadConfig(vaultDir)
+	if !cfg.Enabled {
+		return CheckResult{
+			Name:   "Mobile Console Gateway",
+			Status: "PASS",
+			Detail: "disabled by default (enable from a host terminal via `hq mobile enable --host=<node>.ts.net`)",
+		}
+	}
+	if err := mobile.ValidateConfig(cfg); err != nil {
+		return CheckResult{
+			Name:   "Mobile Console Gateway",
+			Status: "FAIL",
+			Detail: err.Error(),
+		}
+	}
+	devs, _ := mobile.ListDeviceSummaries(vaultDir, now)
+	mode := "Tailscale Serve / loopback"
+	if cfg.HasMTLSConfig() {
+		mode = "LAN mTLS"
+	}
+	return CheckResult{
+		Name:   "Mobile Console Gateway",
+		Status: "PASS",
+		Detail: fmt.Sprintf("enabled on %s (%s, hosts=%s, privacy=%s, paired=%d)",
+			cfg.ListenAddr, mode, strings.Join(cfg.AllowedHosts, ","), cfg.PrivacyMode, len(devs)),
 	}
 }

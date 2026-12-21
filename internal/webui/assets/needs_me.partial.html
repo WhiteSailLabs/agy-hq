@@ -368,8 +368,8 @@
 <div class="nm-risk-row"><span class="badge badge-danger">⚠ Contextual PII Warning: {{joinComma $r.RiskFlags}}</span></div>
 {{- end}}
 {{- if $r.BodyPreview}}
-<div class="preview-box nm-preview-scroll">
-  <div class="preview-title">💬 Message Preview</div>
+<div class="preview-box nm-preview-scroll{{if $r.RiskFlags}} nm-preview-risk{{end}}">
+  <div class="preview-title">💬 Message Preview{{if $r.RiskFlags}} <button type="button" class="btn btn-secondary btn-sm nm-risk-reveal-btn" data-hq-action="reveal-risk-preview">Tap to reveal</button>{{end}}</div>
   <blockquote class="preview-quote">{{$r.BodyPreview}}</blockquote>
 </div>
 {{- end}}
@@ -384,7 +384,7 @@
     {{- range $r.Actions}}
       {{- if or (eq .Class "sign") (eq .Class "nav")}}
         {{- if eq .Slot "primary"}}
-          <button type="button" class="btn btn-approve btn-sm" data-hq-action="approve" data-id="{{$r.ID}}" data-sha="{{$r.SHA256}}" data-action-type="{{$r.ActionType}}" data-target="{{$r.Target}}">✓ {{.Label}}</button>
+          <button type="button" class="btn btn-approve btn-sm" data-hq-action="approve" data-id="{{$r.ID}}" data-sha="{{$r.SHA256}}" data-action-type="{{$r.ActionType}}" data-target="{{$r.Target}}"{{if $r.RiskFlags}} data-risk-flags="{{joinComma $r.RiskFlags}}"{{end}}>✓ {{.Label}}</button>
         {{- else if eq .Slot "secondary"}}
           <button type="button" class="btn btn-reject btn-sm" data-hq-action="reject" data-id="{{$r.ID}}"{{if $r.Donor}} data-has-donor="1"{{end}}{{if $r.RSIID}} data-rsi="1"{{end}}>✕ {{.Label}}{{if $r.Donor}} ▾{{end}}</button>
         {{- end}}

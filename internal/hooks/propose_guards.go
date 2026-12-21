@@ -112,6 +112,15 @@ func isBlockedReaderOpenShell(cmdLine string) bool {
 
 // isBlockedSidecarShell detects quote/env/`go run`-wrapped invocations of `hq sidecar` (RFC-0038 §4.7).
 func isBlockedSidecarShell(cmdLine string) bool {
+	return isBlockedTopLevelHQVerbShell(cmdLine, "sidecar")
+}
+
+// isBlockedMobileShell detects quote/env/`go run`-wrapped invocations of `hq mobile` (RFC-0043 MC-6).
+func isBlockedMobileShell(cmdLine string) bool {
+	return isBlockedTopLevelHQVerbShell(cmdLine, "mobile")
+}
+
+func isBlockedTopLevelHQVerbShell(cmdLine, verb string) bool {
 	for _, seg := range obs.SplitShellSegmentsUnquoted(cmdLine) {
 		rest, ok := extractHQSegmentArgs(seg)
 		if !ok || len(rest) < 2 {
@@ -124,7 +133,7 @@ func isBlockedSidecarShell(cmdLine string) bool {
 			if strings.HasPrefix(a, "-") {
 				continue
 			}
-			if strings.EqualFold(strings.TrimSpace(a), "sidecar") {
+			if strings.EqualFold(strings.TrimSpace(a), verb) {
 				return true
 			}
 			break

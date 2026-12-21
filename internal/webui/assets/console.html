@@ -2,11 +2,16 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0b0f19">
 <meta name="hq-csrf-token" content="{{.CSRFToken}}">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <title>agy-hq Console</title>
-<script src="/preload.js"></script>
+{{if not .MobileMode}}<script src="/preload.js"></script>{{end}}
 <style>
   :root {
     color-scheme: dark;
@@ -447,7 +452,46 @@
   .ph-banner-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .ph-breach-list { margin: 8px 0 0 16px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
   .ph-breach-row { line-height: 1.4; }
-  @media (pointer: coarse) { .btn-sm, .nm-brief-toggle, .nm-menu-item { min-height: 36px; } }
+  .live-pill.state-warn { background: var(--warn-glow); border-color: rgba(245, 158, 11, 0.45); color: var(--hq-warn-fg); }
+  .live-pill.state-warn .live-dot { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
+  .live-pill.state-err { background: var(--danger-glow); border-color: rgba(239, 68, 68, 0.5); color: var(--hq-danger-fg); }
+  .live-pill.state-err .live-dot { background: #ef4444; box-shadow: none; animation: none; }
+  .mobile-kpi-toggle { display: none; width: 100%; justify-content: space-between; align-items: center; background: var(--hq-card-alt); border: 1px solid var(--hq-border); color: var(--hq-text); padding: 8px 12px; border-radius: 8px; margin-bottom: 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .nm-risk-reveal-btn { display: none; margin-left: auto; font-size: 11px; padding: 2px 8px; }
+  body[data-mobile-mode="1"] .nm-preview-risk:not(.revealed) .preview-quote { filter: blur(6px); user-select: none; pointer-events: none; }
+  body[data-mobile-mode="1"] .nm-preview-risk:not(.revealed) .nm-risk-reveal-btn { display: inline-flex; }
+  .btn-desktop-only { opacity: 0.62; cursor: not-allowed; background: var(--hq-card-alt); border: 1px dashed var(--hq-border); color: var(--hq-muted); }
+  @media (pointer: coarse) {
+    .btn, .btn-sm, .nm-brief-toggle, .nm-menu-item, .tab-btn, .win-btn, .mem-filter-btn, .nm-caret, details > summary { min-height: 44px; }
+    .hq-popover input[type="text"], .hq-popover input[type="datetime-local"], .hq-popover select, .hq-popover textarea, .mem-search { font-size: 16px; }
+  }
+  @media (max-width: 640px) {
+    .hq-shell { padding: calc(10px + env(safe-area-inset-top)) 12px calc(76px + env(safe-area-inset-bottom)); }
+    header { gap: 6px; padding-bottom: 8px; margin-bottom: 8px; }
+    .brand h1 { font-size: 15px; }
+    .mobile-kpi-toggle { display: flex; }
+    .top-kpi-strip { display: none; grid-template-columns: 1fr 1fr; }
+    .top-kpi-strip.mobile-kpi-open { display: grid; }
+    .tab-nav {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 45;
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px;
+      margin: 0; padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+      background: rgba(11, 15, 25, 0.95); backdrop-filter: blur(12px);
+      border-top: 1px solid var(--hq-border); border-bottom: none;
+    }
+    .tab-btn { flex-direction: column; justify-content: center; gap: 2px; padding: 5px 2px; border-radius: 10px; font-size: 11px; min-height: 44px; }
+    .hq-popover {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; margin: 0;
+      max-height: 82dvh; overflow-y: auto;
+      border-radius: 14px 14px 0 0;
+      padding: 14px 16px calc(16px + env(safe-area-inset-bottom));
+      box-shadow: 0 -10px 32px rgba(0, 0, 0, 0.65);
+    }
+    .hq-popover-row { grid-template-columns: 1fr; }
+    .hq-popover input[type="text"], .hq-popover input[type="datetime-local"], .hq-popover select, .hq-popover textarea, .mem-search { font-size: 16px; }
+    .nm-sign-card .nm-actions-left, .nm-sign-group .nm-actions-left { display: grid; grid-template-columns: 1fr 1fr; width: 100%; gap: 8px; }
+    .nm-sign-card .nm-actions-left .btn, .nm-sign-group .nm-actions-left .btn { justify-content: center; width: 100%; }
+  }
 </style>
 <script>
 // Sync host light/dark themeType (for color-scheme and semantic badge contrast) and cache
@@ -520,7 +564,7 @@
 })();
 </script>
 </head>
-<body>
+<body{{if .MobileMode}} data-mobile-mode="1"{{end}}{{if .MobileStrictRedacted}} data-mobile-strict="1"{{end}}>
 <div class="hq-shell">
 <header>
   <div class="brand">
@@ -546,9 +590,11 @@
     {{if .BuildCommit}}<span class="muted mono" id="build-commit" data-build-commit="{{.BuildCommit}}" style="font-size:11px" title="Console build commit">{{.BuildCommit}}</span>{{end}}
   </div>
   <div class="header-actions">
-    <span class="live-pill"><span class="live-dot"></span>LIVE</span>
+    <span class="live-pill" id="live-status-pill"><span class="live-dot" id="live-status-dot"></span><span id="live-status-text">LIVE</span></span>
+    <span class="badge {{if .IDEReachable}}badge-pass{{else}}badge-warn{{end}}" id="ide-status-pill" title="Antigravity Desktop IDE reachability">{{if .IDEReachable}}IDE On{{else}}IDE Off{{end}}</span>
     <span class="muted" id="last-updated">Updated {{.UpdatedAt}}</span>
     <button type="button" class="btn btn-secondary" onclick="refreshState()" style="padding:4px 8px;font-size:11px">🔄 Refresh</button>
+    {{if .MobileMode}}<button type="button" class="btn btn-secondary" data-hq-action="mobile-logout" style="padding:4px 8px;font-size:11px">Sign Out</button>{{end}}
   </div>
 </header>
 
@@ -569,6 +615,10 @@
 {{$actSub := $nmC.Subtitle}}{{if not $actSub}}{{if gt $actCnt 0}}{{$actSub = "Waiting on you"}}{{else}}{{$actSub = "All clear"}}{{end}}{{end}}
 {{$ceil := effectiveCeiling .Observability.Budget}}
 
+<button type="button" class="mobile-kpi-toggle" id="mobile-kpi-toggle" aria-expanded="false">
+  <span id="mobile-kpi-summary">Needs you: {{$actCnt}} · Work: {{len .Tasks}} · {{fmtUSD .Observability.TodayEstCostUSD}}</span>
+  <span>▾</span>
+</button>
 <div class="top-kpi-strip" id="global-kpi-strip">
   <div class="kpi-tile tone-{{$actTone}}" id="gkpi-actions-tile" title="{{$nmC.SummaryBar}}" aria-label="Action Required: {{$actCnt}}. {{$actSub}}">
     <div class="kpi-label">Action Required</div>
@@ -1429,6 +1479,29 @@
       Would auto-close: <strong id="ops-sweep-count">{{.NeedsMeView.WouldAutoClose}}</strong> · Ledger rows: <strong id="ops-ledger-count">{{.NeedsMeView.Counts.Ledger}}</strong> · Run <code>hq outbox sweep --dry-run</code> or <code>hq outbox list --disposition=ledger</code>.
     </div>
   </div>
+
+  {{if not .MobileMode}}
+  <div id="ops-mobile-devices-section">
+    <h2>
+      <span>Paired Mobile Devices (<span id="ops-mobile-devices-count">{{len .MobileDevices}}</span>)</span>
+      {{if .MobileDevices}}<button type="button" class="btn btn-reject btn-sm" data-hq-action="mobile-revoke-all">Revoke All</button>{{end}}
+    </h2>
+    <div id="ops-mobile-devices-body">
+      {{if .MobileDevices}}
+      <div class="card">
+        {{range .MobileDevices}}
+        <div class="meta-row" style="padding:3px 0;border-bottom:1px dashed var(--hq-border)">
+          <span><strong>📱 {{.Name}}</strong> <code>{{.ID}}</code></span>
+          <span class="muted">last seen <code>{{.LastSeenAt}}</code> · exp <code>{{.ExpiresAt}}</code></span>
+        </div>
+        {{end}}
+      </div>
+      {{else}}
+      <div class="card muted">No paired mobile devices. Run <code>hq mobile enable --host=&lt;node&gt;.ts.net</code> and <code>hq mobile pair</code> from a host terminal.</div>
+      {{end}}
+    </div>
+  </div>
+  {{end}}
 
   <h2>System Health (Doctor)</h2>
   <div id="health-grid">
@@ -3216,12 +3289,17 @@ document.addEventListener('click', function(ev) {
       return;
     }
     if (kind === 'conversation' || href.startsWith('conversation://')) {
-      if (ui && typeof ui.toggleConversation === 'function') {
-        ev.preventDefault();
-        const cid = href.slice('conversation://'.length);
-        if (cid) ui.toggleConversation(cid, { split: 'right' });
-        return;
+      ev.preventDefault();
+      const cid = href.slice('conversation://'.length);
+      if (!cid) return;
+      if (ui && typeof ui.toggleConversation === 'function' && window.parent && window.parent !== window) {
+        ui.toggleConversation(cid, { split: 'right' });
+      } else if (REMOTE_CONTROL_URL) {
+        window.open(REMOTE_CONTROL_URL, '_blank', 'noopener,noreferrer');
+      } else {
+        copyTextWithFlash(cid, 'Copied conversation ID (desktop IDE required): ' + cid);
       }
+      return;
     }
     if (kind === 'external' || href.startsWith('https://') || href.startsWith('http://')) {
       const isTaintedLink = link.getAttribute('data-hq-tainted') === '1' ||
@@ -3267,11 +3345,33 @@ document.addEventListener('click', function(ev) {
     closeInlinePopover();
     const cid = btn.getAttribute('data-conv') || '';
     if (!cid) return;
-    if (window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function') {
+    if (window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function' && window.parent && window.parent !== window) {
       window.sidecar.ui.toggleConversation(cid, { split: 'right' });
+    } else if (REMOTE_CONTROL_URL) {
+      window.open(REMOTE_CONTROL_URL, '_blank', 'noopener,noreferrer');
     } else {
-      copyTextWithFlash('conversation://' + cid, 'Copied conversation link: ' + cid);
+      copyTextWithFlash(cid, 'Copied conversation ID (open in Antigravity Desktop): ' + cid);
     }
+    return;
+  }
+  if (act === 'reveal-risk-preview') {
+    const box = btn.closest('.nm-preview-risk');
+    if (box) box.classList.add('revealed');
+    return;
+  }
+  if (act === 'mobile-logout') {
+    hqInlineConfirm(btn, 'Sign out and revoke this mobile device session?', 'Sign Out', async () => {
+      try {
+        await hqFetch('/mobile/logout', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-HQ-CSRF-Token': CSRF_TOKEN }, body: JSON.stringify({ csrf_token: CSRF_TOKEN }) });
+      } catch (e) {}
+      window.location.reload();
+    });
+    return;
+  }
+  if (act === 'mobile-revoke-all') {
+    hqInlineConfirm(btn, 'Revoke ALL paired mobile devices and rotate the mobile CSRF secret?', 'Revoke All', () => {
+      hqPost('/api/mobile/revoke-all', {}, 'Revoked all paired mobile devices');
+    });
     return;
   }
   if (act === 'open-in-work') {
@@ -3324,6 +3424,19 @@ document.addEventListener('click', function(ev) {
     const sha = btn.getAttribute('data-sha') || '';
     const at = btn.getAttribute('data-action-type') || 'action';
     const tgt = btn.getAttribute('data-target') || '';
+    const riskFlags = (btn.getAttribute('data-risk-flags') || '').trim();
+    if (MOBILE_MODE) {
+      if (MOBILE_DESKTOP_ONLY.has(at.toLowerCase())) {
+        showFlash('Category "' + at + '" is desktop-only by policy — approve on Desktop.', true);
+        return;
+      }
+      if (MOBILE_STRICT_REDACTED && riskFlags) {
+        showFlash('PII-flagged proposals cannot be approved in strict_redacted mode — approve on Desktop.', true);
+        return;
+      }
+      openMobilePasskeyApproveSheet(btn, id, sha, at, tgt, riskFlags);
+      return;
+    }
     const desc = at + (tgt ? (' → ' + tgt) : '') + ' (' + id + ', sha256: ' + sha.slice(0, 12) + ')';
     hqInlineConfirm(btn, 'Approve and execute ' + desc + '? This cannot be undone.', 'Approve & Execute', () => {
       hqPost('/api/approve', { id: id, sha256: sha }, 'Approved ' + id);
@@ -4257,7 +4370,189 @@ function renderAllFromState(state) {
     }
     healthGrid.innerHTML = hHtml;
   }
+  applyMobileRuntimeState(state);
 }
+
+let MOBILE_MODE = document.body && document.body.getAttribute('data-mobile-mode') === '1';
+let MOBILE_STRICT_REDACTED = document.body && document.body.getAttribute('data-mobile-strict') === '1';
+let MOBILE_DESKTOP_ONLY = new Set(['rsi_apply', 'release_publish']);
+let REMOTE_CONTROL_URL = '';
+let IDE_REACHABLE = true;
+let latestStateETag = '';
+let consecutivePollErrors = 0;
+
+function b64urlToBuf(s) {
+  const pad = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(pad + '='.repeat((4 - (pad.length % 4)) % 4));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out.buffer;
+}
+
+function bufToB64url(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function openMobilePasskeyApproveSheet(btn, id, sha, actionType, target, riskFlags) {
+  mountInlinePopover(btn, (pop) => {
+    const desc = actionType + (target ? (' → ' + target) : '');
+    let chalPromiseData = null;
+    let chalErrMsg = '';
+    const riskBlock = riskFlags
+      ? ('<label style="display:flex;align-items:flex-start;gap:8px;margin-top:8px;font-size:12px;color:var(--hq-warn-fg)"><input type="checkbox" data-risk-ack="1" style="width:auto;min-height:20px;margin-top:2px"><span>I reviewed the PII warning (<code>' + escapeHTML(riskFlags) + '</code>) and confirm executing this action.</span></label>')
+      : '';
+    pop.innerHTML = '<div><strong>🔐 Passkey Sign-Off</strong></div>' +
+      '<div class="muted" style="margin-top:4px">' + escapeHTML(desc) + ' · <code>sha ' + escapeHTML(sha.slice(0, 12)) + '</code></div>' +
+      riskBlock +
+      '<div class="muted" data-wa-status="1" style="margin-top:6px">Preparing 30s hardware challenge…</div>' +
+      '<div class="pop-actions">' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-pop-cancel="1">Cancel</button>' +
+      '<button type="button" class="btn btn-approve btn-sm" data-wa-confirm="1" disabled>Confirm with Passkey</button>' +
+      '</div>';
+    const statusEl = pop.querySelector('[data-wa-status]');
+    const confirmBtn = pop.querySelector('[data-wa-confirm]');
+    const riskChk = pop.querySelector('[data-risk-ack]');
+    const syncEnabled = () => {
+      if (!confirmBtn) return;
+      const riskOK = !riskChk || riskChk.checked;
+      confirmBtn.disabled = !chalPromiseData || !riskOK;
+    };
+    if (riskChk) riskChk.addEventListener('change', syncEnabled);
+    pop.querySelector('[data-pop-cancel]').addEventListener('click', closeInlinePopover);
+
+    // Prefetch 30s challenge immediately so clicking Confirm invokes navigator.credentials.get synchronously (WebKit user-gesture rule).
+    hqFetch('/api/mobile/approve-challenge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-HQ-CSRF-Token': CSRF_TOKEN },
+      body: JSON.stringify({ id: id, sha256: sha, csrf_token: CSRF_TOKEN })
+    }).then(async (res) => {
+      const data = await parseJSONSafe(res);
+      if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+      chalPromiseData = data;
+      if (statusEl) statusEl.textContent = 'Ready — tap Confirm with Passkey for Face ID / Touch ID.';
+      syncEnabled();
+    }).catch((err) => {
+      chalErrMsg = err.message || String(err);
+      if (statusEl) { statusEl.textContent = 'Error: ' + chalErrMsg; statusEl.style.color = 'var(--hq-danger-fg)'; }
+    });
+
+    confirmBtn.addEventListener('click', async () => {
+      if (!chalPromiseData) return;
+      if (!navigator.credentials || typeof navigator.credentials.get !== 'function') {
+        if (statusEl) statusEl.textContent = 'WebAuthn Passkeys are not supported in this browser.';
+        return;
+      }
+      confirmBtn.disabled = true;
+      if (statusEl) statusEl.textContent = 'Waiting for Face ID / Touch ID…';
+      try {
+        const assertion = await navigator.credentials.get({
+          publicKey: {
+            challenge: b64urlToBuf(chalPromiseData.challenge),
+            rpId: chalPromiseData.rpId,
+            allowCredentials: [{ type: 'public-key', id: b64urlToBuf(chalPromiseData.allowCredentialId) }],
+            userVerification: 'required',
+            timeout: chalPromiseData.timeout || 30000
+          }
+        });
+        if (statusEl) statusEl.textContent = 'Verifying hardware signature & executing…';
+        const res = await hqFetch('/api/approve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-HQ-CSRF-Token': CSRF_TOKEN },
+          body: JSON.stringify({
+            id: id,
+            sha256: sha,
+            csrf_token: CSRF_TOKEN,
+            webauthn: {
+              credentialId: bufToB64url(assertion.rawId),
+              clientDataJSON: bufToB64url(assertion.response.clientDataJSON),
+              authenticatorData: bufToB64url(assertion.response.authenticatorData),
+              signature: bufToB64url(assertion.response.signature)
+            }
+          })
+        });
+        const out = await parseJSONSafe(res);
+        if (!res.ok || !out || !out.ok) throw new Error((out && out.error) || ('HTTP ' + res.status));
+        closeInlinePopover();
+        showFlash(out.message || ('Approved ' + id + ' via Passkey'), false);
+        refreshState(true);
+      } catch (err) {
+        if (statusEl) { statusEl.textContent = 'Signing failed: ' + (err.message || err); statusEl.style.color = 'var(--hq-danger-fg)'; }
+        confirmBtn.disabled = false;
+      }
+    });
+  });
+}
+
+function setLiveConnectionState(kind, label) {
+  const pill = document.getElementById('live-status-pill');
+  const txt = document.getElementById('live-status-text');
+  if (!pill || !txt) return;
+  pill.className = 'live-pill' + (kind === 'warn' ? ' state-warn' : (kind === 'err' ? ' state-err' : ''));
+  txt.textContent = label;
+}
+
+function applyMobileRuntimeState(state) {
+  if (!state) return;
+  if (typeof state.mobileMode === 'boolean') MOBILE_MODE = state.mobileMode;
+  if (typeof state.mobileStrictRedacted === 'boolean') MOBILE_STRICT_REDACTED = state.mobileStrictRedacted;
+  if (Array.isArray(state.mobileDesktopOnly)) {
+    MOBILE_DESKTOP_ONLY = new Set(state.mobileDesktopOnly.map(s => String(s || '').toLowerCase()));
+  }
+  if (typeof state.remoteControlUrl === 'string') REMOTE_CONTROL_URL = state.remoteControlUrl;
+  if (typeof state.ideReachable === 'boolean') IDE_REACHABLE = state.ideReachable;
+
+  const idePill = document.getElementById('ide-status-pill');
+  if (idePill) {
+    idePill.textContent = IDE_REACHABLE ? 'IDE On' : 'IDE Off';
+    idePill.className = 'badge ' + (IDE_REACHABLE ? 'badge-pass' : 'badge-warn');
+    idePill.title = IDE_REACHABLE ? 'Antigravity Desktop IDE connected' : 'Antigravity Desktop IDE offline (hq daemon 0-token actions stay live)';
+  }
+  const mobSum = document.getElementById('mobile-kpi-summary');
+  if (mobSum) {
+    const actCnt = Number((state.needsMe && state.needsMe.counts && state.needsMe.counts.n) || 0);
+    const taskCnt = Array.isArray(state.tasks) ? state.tasks.length : 0;
+    const cost = (state.observability && state.observability.todayEstCostUsd) || 0;
+    mobSum.textContent = 'Needs you: ' + actCnt + ' · Work: ' + taskCnt + ' · ' + fmtUSD(cost);
+  }
+  if (MOBILE_MODE) {
+    document.querySelectorAll('[data-hq-action="approve"]').forEach((b) => {
+      const at = String(b.getAttribute('data-action-type') || '').toLowerCase();
+      const hasRisk = Boolean((b.getAttribute('data-risk-flags') || '').trim());
+      if (MOBILE_DESKTOP_ONLY.has(at) || (MOBILE_STRICT_REDACTED && hasRisk)) {
+        b.classList.add('btn-desktop-only');
+        b.classList.remove('btn-approve');
+        b.textContent = 'Approve on Desktop';
+      }
+    });
+  }
+  if (!MOBILE_MODE && Array.isArray(state.mobileDevices)) {
+    const cnt = document.getElementById('ops-mobile-devices-count');
+    if (cnt) cnt.textContent = state.mobileDevices.length;
+    const body = document.getElementById('ops-mobile-devices-body');
+    if (body) {
+      if (state.mobileDevices.length === 0) {
+        body.innerHTML = '<div class="card muted">No paired mobile devices. Run <code>hq mobile enable --host=&lt;node&gt;.ts.net</code> and <code>hq mobile pair</code> from a host terminal.</div>';
+      } else {
+        body.innerHTML = '<div class="card">' + state.mobileDevices.map(d =>
+          '<div class="meta-row" style="padding:3px 0;border-bottom:1px dashed var(--hq-border)"><span><strong>📱 ' + escapeHTML(d.name) + '</strong> <code>' + escapeHTML(d.id) + '</code></span><span class="muted">last seen <code>' + escapeHTML(d.lastSeenAt || '') + '</code> · exp <code>' + escapeHTML(d.expiresAt || '') + '</code></span></div>'
+        ).join('') + '</div>';
+      }
+    }
+  }
+}
+
+(function bindMobileKPIToggle() {
+  const btn = document.getElementById('mobile-kpi-toggle');
+  const strip = document.getElementById('global-kpi-strip');
+  if (!btn || !strip) return;
+  btn.addEventListener('click', () => {
+    const open = strip.classList.toggle('mobile-kpi-open');
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+})();
 
 // Hydrate Tokens charts & tables immediately from SSR bootstrap JSON
 (function hydrateBootstrap() {
@@ -4275,6 +4570,7 @@ function renderAllFromState(state) {
       if (latestState && latestState.memory) {
         renderMemoryTab(latestState.memory);
       }
+      applyMobileRuntimeState(latestState);
     }
   } catch (err) {
     console.warn('bootstrap parse failed:', err);
@@ -4287,20 +4583,41 @@ function renderAllFromState(state) {
 let refreshInFlight = false;
 let refreshTimer = null;
 
-async function refreshState() {
+async function refreshState(force) {
   if (refreshInFlight) return;
   refreshInFlight = true;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
   try {
-    const fetchOpts = { headers: { 'Accept': 'application/json' } };
+    const headers = { 'Accept': 'application/json' };
+    if (!force && latestStateETag) headers['If-None-Match'] = latestStateETag;
+    const fetchOpts = { headers: headers };
     if (controller) fetchOpts.signal = controller.signal;
     const res = await hqFetch('/api/state', fetchOpts);
-    if (!res.ok) return;
+    if (res.status === 304) {
+      consecutivePollErrors = 0;
+      setLiveConnectionState('ok', 'LIVE');
+      return;
+    }
+    if (res.status === 401) {
+      setLiveConnectionState('err', 'SESSION EXPIRED');
+      return;
+    }
+    if (!res.ok) {
+      consecutivePollErrors++;
+      setLiveConnectionState(consecutivePollErrors >= 2 ? 'err' : 'warn', consecutivePollErrors >= 2 ? 'OFFLINE' : 'RECONNECTING…');
+      return;
+    }
+    const etag = res.headers && res.headers.get ? (res.headers.get('ETag') || '') : '';
+    if (etag) latestStateETag = etag;
     const state = await parseJSONSafe(res);
     if (!state || typeof state !== 'object' || state.ok === false) return;
+    consecutivePollErrors = 0;
+    setLiveConnectionState('ok', 'LIVE');
     renderAllFromState(state);
   } catch (err) {
+    consecutivePollErrors++;
+    setLiveConnectionState(consecutivePollErrors >= 2 ? 'err' : 'warn', consecutivePollErrors >= 2 ? 'OFFLINE' : 'RECONNECTING…');
     console.warn('background state refresh failed:', err);
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
@@ -4308,19 +4625,30 @@ async function refreshState() {
   }
 }
 
+function activePollIntervalMs() {
+  const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  const saveData = navigator && navigator.connection && navigator.connection.saveData;
+  return (MOBILE_MODE || coarse || saveData) ? 15000 : 5000;
+}
+
 function scheduleNextRefresh() {
   if (refreshTimer) clearTimeout(refreshTimer);
   refreshTimer = setTimeout(async () => {
     if (!document.hidden) {
-      await refreshState();
+      await refreshState(false);
     }
     scheduleNextRefresh();
-  }, 5000);
+  }, activePollIntervalMs());
 }
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
-    refreshState();
+    refreshState(false);
+  }
+});
+window.addEventListener('pageshow', () => {
+  if (!document.hidden) {
+    refreshState(false);
   }
 });
 
