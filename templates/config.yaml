@@ -103,6 +103,26 @@ console:
 # voice:
 #   disclosure: standard # standard (Duplex-style AI + recording opener) | recording_only | strict_clip
 
+# Optional multi-horizon RSI Evolution settings (RFC-0044):
+# rsi:
+#   governance_mode: multi_horizon_evolution # multi_horizon_evolution (default) | disabled | legacy_sign
+#   observation_max_rows: 1000
+#   observation_singleton_ttl_days: 14
+#   cluster_quiet_decay_days: 21
+#   learned_window_days: 30
+#   persistence_min_conv_start_days: 3
+#   persistence_min_iso_weeks: 2
+#   persistence_active_within_days: 14
+#   weekly_shadow_weekday: "sunday"
+#   weekly_replay_max_candidates: 2
+#   weekly_replay_fail_traces: 6
+#   weekly_replay_pass_traces: 6
+#   weekly_replay_max_gate_calls: 24
+#   evolution_cadence_days: 14
+#   evolution_max_packets: 3
+#   surface_cooldown_days: 30
+#   post_revert_freeze_days: 30
+
 approvals:
   # Owned GitHub/Git Forge repository globs (e.g. ["alice/*", "alice-org/*"]) used by third_party_only rules.
   owned_repos: []

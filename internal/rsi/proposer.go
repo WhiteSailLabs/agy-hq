@@ -22,32 +22,33 @@ import (
 // RSIArchiveRecord tracks an applied or rejected/reverted RSI mutation through its
 // post-apply canary window and negative-memory tombstone lifecycle.
 type RSIArchiveRecord struct {
-	ID                   string   `json:"id"`
-	ClusterKey           string   `json:"clusterKey,omitempty"`
-	Surface              string   `json:"surface,omitempty"`
-	RuleID               string   `json:"ruleId,omitempty"`
-	Origin               string   `json:"origin,omitempty"`
-	ModelScope           string   `json:"modelScope,omitempty"`
-	EditRationale        string   `json:"editRationale,omitempty"`
-	PredictedOutcome     string   `json:"predictedOutcome,omitempty"`
-	Ring                 int      `json:"ring"`
-	Title                string   `json:"title"`
-	TargetFiles          []string `json:"targetFiles"`
-	SourceFingerprints   []string `json:"sourceFingerprints"`
-	DiffSHA256           string   `json:"diffSha256"`
-	VaultSnapshotRef     string   `json:"vaultSnapshotRef,omitempty"`
-	AppliedAt            string   `json:"appliedAt"`
-	BurnInUntil          string   `json:"burnInUntil,omitempty"`
-	SurfaceCooldownUntil string   `json:"surfaceCooldownUntil,omitempty"`
-	TargetCanaryRuns     int      `json:"targetCanaryRuns"` // 15 for high-freq tools; 3 for weekly/quarterly skills
-	SessionsObserved     int      `json:"sessionsObserved"`
-	HelpfulCount         int      `json:"helpfulCount"`
-	HarmfulCount         int      `json:"harmfulCount"`
-	BaselineErrorRate    float64  `json:"baselineErrorRate,omitempty"`
-	BaselineMeanTokens   float64  `json:"baselineMeanTokens,omitempty"`
-	RejectionReason      string   `json:"rejectionReason,omitempty"`
-	RevertHypothesisID   string   `json:"revertHypothesisId,omitempty"`
-	Status               string   `json:"status"` // "canary", "promoted", "reverted", "rejected", "archived"
+	ID                   string           `json:"id"`
+	ClusterKey           string           `json:"clusterKey,omitempty"`
+	Surface              string           `json:"surface,omitempty"`
+	RuleID               string           `json:"ruleId,omitempty"`
+	Origin               string           `json:"origin,omitempty"`
+	ModelScope           string           `json:"modelScope,omitempty"`
+	EditRationale        string           `json:"editRationale,omitempty"`
+	PredictedOutcome     string           `json:"predictedOutcome,omitempty"`
+	Ring                 int              `json:"ring"`
+	Title                string           `json:"title"`
+	TargetFiles          []string         `json:"targetFiles"`
+	SourceFingerprints   []string         `json:"sourceFingerprints"`
+	DiffSHA256           string           `json:"diffSha256"`
+	VaultSnapshotRef     string           `json:"vaultSnapshotRef,omitempty"`
+	AppliedAt            string           `json:"appliedAt"`
+	BurnInUntil          string           `json:"burnInUntil,omitempty"`
+	SurfaceCooldownUntil string           `json:"surfaceCooldownUntil,omitempty"`
+	TargetCanaryRuns     int              `json:"targetCanaryRuns"` // 15 for high-freq tools; 3 for weekly/quarterly skills
+	SessionsObserved     int              `json:"sessionsObserved"`
+	HelpfulCount         int              `json:"helpfulCount"`
+	HarmfulCount         int              `json:"harmfulCount"`
+	BaselineErrorRate    float64          `json:"baselineErrorRate,omitempty"`
+	BaselineMeanTokens   float64          `json:"baselineMeanTokens,omitempty"`
+	ReplaySummary        *ReplayScorecard `json:"replaySummary,omitempty"`
+	RejectionReason      string           `json:"rejectionReason,omitempty"`
+	RevertHypothesisID   string           `json:"revertHypothesisId,omitempty"`
+	Status               string           `json:"status"` // "canary", "promoted", "reverted", "rejected", "archived"
 }
 
 // ArchivePath returns local/memory/rsi/archive.jsonl.
@@ -114,7 +115,7 @@ func ruleExistsOnDisk(rootDir, vaultDir string, r RSIArchiveRecord) bool {
 	return false
 }
 
-func updateCanaryRecords(rootDir, vaultDir string, cleanSkills map[string]int, skillStats map[string]*skillWindowStats, observedFPs map[string]bool) error {
+func updateCanaryRecords(rootDir, vaultDir string, cleanSkills map[string]int, observedFPs map[string]bool) error {
 	recs, err := LoadArchive(vaultDir)
 	if err != nil || len(recs) == 0 {
 		return err
@@ -139,9 +140,6 @@ func updateCanaryRecords(rootDir, vaultDir string, cleanSkills map[string]int, s
 				break
 			}
 		}
-		skill := targetSkillFromFiles(r.TargetFiles)
-		st := skillStats[skill]
-
 		if recurred {
 			r.SessionsObserved++
 			r.HarmfulCount++
@@ -159,17 +157,12 @@ func updateCanaryRecords(rootDir, vaultDir string, cleanSkills map[string]int, s
 			}
 		}
 
-		// GUARD directional regret check (Q6): auto-stage 1-tap revert if target friction recurs >= 2x
-		// OR target skill error/token rate regresses > 25% vs pre-apply baseline.
+		// GUARD causal recurrence check (RFC-0044): ONLY direct targeted-fingerprint recurrence
+		// (>= 2x) triggers regret — global before/after token/error means are intentionally retired
+		// because live workload non-stationarity caused 41%–57% false rollbacks (Research #36 §3.4).
 		regressedReason := ""
 		if r.HarmfulCount >= 2 {
 			regressedReason = fmt.Sprintf("target friction recurred %dx during canary window", r.HarmfulCount)
-		} else if st != nil && st.Turns >= 3 {
-			if r.BaselineErrorRate > 0 && st.errorRate() > r.BaselineErrorRate*1.25 {
-				regressedReason = fmt.Sprintf("skill %q error rate regressed %.2f -> %.2f (>25%%)", skill, r.BaselineErrorRate, st.errorRate())
-			} else if r.BaselineMeanTokens > 0 && st.meanTokens() > r.BaselineMeanTokens*1.25 {
-				regressedReason = fmt.Sprintf("skill %q mean tokens regressed %.0f -> %.0f (>25%%)", skill, r.BaselineMeanTokens, st.meanTokens())
-			}
 		}
 		if regressedReason != "" && r.RevertHypothesisID == "" && r.RuleID != "" {
 			if revID := stageAutoRevertHypothesis(rootDir, vaultDir, *r, regressedReason); revID != "" {
@@ -1087,6 +1080,226 @@ func compactObsPriority(ev FrictionEvent) int {
 		return 1
 	}
 	return 0
+}
+
+// HardBreakageShutoffEvent records a one-way deterministic shutoff of a broken active Ring-2 rule.
+type HardBreakageShutoffEvent struct {
+	ArchiveID string `json:"archiveId"`
+	RuleID    string `json:"ruleId,omitempty"`
+	Target    string `json:"target"`
+	Reason    string `json:"reason"`
+}
+
+// EvaluateHardBreakageShutoff enforces Clock 1's strictly one-way safety shutoff (RFC-0044 §3.2.D):
+// disables active Ring-2 overlays ONLY on hard deterministic breakage (Ring-0/quarantine breach,
+// Critic-2 security/Evolve-IPI violation, uninstalled phantom skill, or corrupted rule block),
+// never on noisy global token/error metric shifts.
+func EvaluateHardBreakageShutoff(rootDir, vaultDir string, now time.Time) ([]HardBreakageShutoffEvent, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	cfg := LoadGovernanceConfig(vaultDir)
+	recs, err := LoadArchive(vaultDir)
+	if err != nil || len(recs) == 0 {
+		return nil, err
+	}
+	var shutoffs []HardBreakageShutoffEvent
+	changed := false
+	freezeUntil := now.AddDate(0, 0, cfg.PostRevertFreezeDays).UTC().Format(time.RFC3339)
+
+	for i := range recs {
+		r := &recs[i]
+		if r.Status != "canary" && r.Status != "promoted" {
+			continue
+		}
+		if len(r.TargetFiles) == 0 || r.RuleID == "" {
+			continue
+		}
+		tf := r.TargetFiles[0]
+		breakageReason := ""
+		skill := targetSkillFromFiles(r.TargetFiles)
+		switch {
+		case IsRing0Path(tf):
+			breakageReason = "target path inside Ring-0 Immutable TCB"
+		case skill != "" && !IsInstalledOrActiveSkill(vaultDir, skill):
+			breakageReason = fmt.Sprintf("target skill %q is not installed or active", skill)
+		default:
+			absPath, pErr := ResolveHypothesisTargetPath(rootDir, vaultDir, nil, tf)
+			if pErr != nil {
+				breakageReason = fmt.Sprintf("invalid target path: %v", pErr)
+			} else if rawBytes, rErr := os.ReadFile(absPath); rErr == nil {
+				if blk, ok := extension.ExtractRSIRuleBlock(string(rawBytes), r.RuleID); ok {
+					probeHyp := &RSIHypothesis{
+						ID:           r.ID,
+						Ring:         Ring2SkillTrigger,
+						TargetFiles:  r.TargetFiles,
+						DeltaOp:      &ACEDeltaOp{Op: "add_skill_rule", RuleID: r.RuleID, Content: blk},
+						ProposedDiff: "+" + strings.ReplaceAll(blk, "\n", "\n+"),
+					}
+					if okSec, secReason := checkSecurityDowngradeAndIPI(probeHyp); !okSec {
+						breakageReason = secReason
+					}
+				}
+			}
+		}
+		if breakageReason == "" {
+			continue
+		}
+
+		// Take Vault git snapshot outside lock before removing broken rule block.
+		_ = vault.SnapshotVault(vaultDir, "pre-rsi-shutoff-"+r.ID)
+		if absPath, pErr := ResolveHypothesisTargetPath(rootDir, vaultDir, nil, tf); pErr == nil {
+			if rawBytes, rErr := os.ReadFile(absPath); rErr == nil {
+				if after, dErr := ApplyACEDelta(string(rawBytes), ACEDeltaOp{Op: "deprecate_skill_rule", RuleID: r.RuleID}); dErr == nil {
+					_ = store.WriteAtomic(absPath, []byte(after), 0o600)
+				}
+			}
+		}
+		r.Status = "reverted"
+		r.RejectionReason = "hard_breakage_shutoff: " + breakageReason
+		r.SurfaceCooldownUntil = freezeUntil
+		changed = true
+		shutoffs = append(shutoffs, HardBreakageShutoffEvent{
+			ArchiveID: r.ID,
+			RuleID:    r.RuleID,
+			Target:    tf,
+			Reason:    breakageReason,
+		})
+	}
+	if changed {
+		if err := SaveArchive(vaultDir, recs); err != nil {
+			return shutoffs, err
+		}
+	}
+	return shutoffs, nil
+}
+
+// LongitudinalScorecard computes observation-only post-adoption causal recurrence and
+// Difference-in-Differences (DiD) context against concurrent untouched control turns (RFC-0044 §3.4.C).
+type LongitudinalScorecard struct {
+	ArchiveID               string  `json:"archiveId"`
+	Surface                 string  `json:"surface"`
+	DaysSinceAdoption       int     `json:"daysSinceAdoption"`
+	TargetPreErrorRatePct   float64 `json:"targetPreErrorRatePct"`
+	TargetPostErrorRatePct  float64 `json:"targetPostErrorRatePct"`
+	ControlPreErrorRatePct  float64 `json:"controlPreErrorRatePct"`
+	ControlPostErrorRatePct float64 `json:"controlPostErrorRatePct"`
+	DiDErrorDeltaPP         float64 `json:"didErrorDeltaPp"`
+	TargetPreMedianUncTok   float64 `json:"targetPreMedianUncachedTokens"`
+	TargetPostMedianUncTok  float64 `json:"targetPostMedianUncachedTokens"`
+	ControlPreMedianUncTok  float64 `json:"controlPreMedianUncachedTokens"`
+	ControlPostMedianUncTok float64 `json:"controlPostMedianUncachedTokens"`
+	DiDMedianUncTokDelta    float64 `json:"didMedianUncachedTokensDelta"`
+	CausalRecurrenceCount   int     `json:"causalRecurrenceCount"`
+	TargetPostTurns         int     `json:"targetPostTurns"`
+}
+
+// ComputeLongitudinalScorecard evaluates an adopted archive record over symmetric pre/post windows
+// (14d before vs. up to 14d after AppliedAt) using Difference-in-Differences so weekly workload shifts
+// cancel out automatically. Strictly observational — never triggers automatic rollback.
+func ComputeLongitudinalScorecard(vaultDir string, rec RSIArchiveRecord, now time.Time) LongitudinalScorecard {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	sc := LongitudinalScorecard{
+		ArchiveID:             rec.ID,
+		Surface:               rec.Surface,
+		CausalRecurrenceCount: rec.HarmfulCount,
+	}
+	appliedTS, err := time.Parse(time.RFC3339, rec.AppliedAt)
+	if err != nil {
+		return sc
+	}
+	sc.DaysSinceAdoption = int(now.Sub(appliedTS).Hours() / 24)
+	if sc.DaysSinceAdoption < 0 {
+		sc.DaysSinceAdoption = 0
+	}
+	skill := targetSkillFromFiles(rec.TargetFiles)
+	if sc.Surface == "" && skill != "" {
+		sc.Surface = "skill:" + skill
+	}
+
+	window := 14 * 24 * time.Hour
+	preStart := appliedTS.Add(-window)
+	postEnd := appliedTS.Add(window)
+	if postEnd.After(now) {
+		postEnd = now
+	}
+
+	var tPreTurns, tPreErrTurns, tPostTurns, tPostErrTurns int
+	var cPreTurns, cPreErrTurns, cPostTurns, cPostErrTurns int
+	var tPreToks, tPostToks, cPreToks, cPostToks []int64
+
+	_ = vault.WalkJournals(vaultDir, preStart, true, func(_ string, je vault.JournalRecord) bool {
+		if je.TaintedSession {
+			return true
+		}
+		ts, pErr := time.Parse(time.RFC3339, je.Timestamp)
+		if pErr != nil || ts.Before(preStart) || ts.After(postEnd) {
+			return true
+		}
+		isTarget := skill != "" && (slices.Contains(je.InvokedSkills, skill) ||
+			strings.Contains(strings.ToLower(je.UserPrompt), skill))
+		hasErr := turnErrorCount(je) > 0
+		if ts.Before(appliedTS) {
+			if isTarget {
+				tPreTurns++
+				if hasErr {
+					tPreErrTurns++
+				}
+				if je.TurnUncachedTokens > 0 {
+					tPreToks = append(tPreToks, je.TurnUncachedTokens)
+				}
+			} else {
+				cPreTurns++
+				if hasErr {
+					cPreErrTurns++
+				}
+				if je.TurnUncachedTokens > 0 {
+					cPreToks = append(cPreToks, je.TurnUncachedTokens)
+				}
+			}
+		} else {
+			if isTarget {
+				tPostTurns++
+				if hasErr {
+					tPostErrTurns++
+				}
+				if je.TurnUncachedTokens > 0 {
+					tPostToks = append(tPostToks, je.TurnUncachedTokens)
+				}
+			} else {
+				cPostTurns++
+				if hasErr {
+					cPostErrTurns++
+				}
+				if je.TurnUncachedTokens > 0 {
+					cPostToks = append(cPostToks, je.TurnUncachedTokens)
+				}
+			}
+		}
+		return true
+	})
+
+	pct := func(num, den int) float64 {
+		if den <= 0 {
+			return 0
+		}
+		return roundEval2(100.0 * float64(num) / float64(den))
+	}
+	sc.TargetPostTurns = tPostTurns
+	sc.TargetPreErrorRatePct = pct(tPreErrTurns, tPreTurns)
+	sc.TargetPostErrorRatePct = pct(tPostErrTurns, tPostTurns)
+	sc.ControlPreErrorRatePct = pct(cPreErrTurns, cPreTurns)
+	sc.ControlPostErrorRatePct = pct(cPostErrTurns, cPostTurns)
+	sc.DiDErrorDeltaPP = roundEval2((sc.TargetPostErrorRatePct - sc.TargetPreErrorRatePct) - (sc.ControlPostErrorRatePct - sc.ControlPreErrorRatePct))
+
+	sc.TargetPreMedianUncTok = roundEval2(medianInt64(tPreToks))
+	sc.TargetPostMedianUncTok = roundEval2(medianInt64(tPostToks))
+	sc.ControlPreMedianUncTok = roundEval2(medianInt64(cPreToks))
+	sc.ControlPostMedianUncTok = roundEval2(medianInt64(cPostToks))
+	sc.DiDMedianUncTokDelta = roundEval2((sc.TargetPostMedianUncTok - sc.TargetPreMedianUncTok) - (sc.ControlPostMedianUncTok - sc.ControlPreMedianUncTok))
+	return sc
 }
 
 // StatusSummary summarizes the current state of the 4-stage RSI engine.

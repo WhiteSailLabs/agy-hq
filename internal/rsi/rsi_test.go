@@ -514,7 +514,7 @@ func TestRSIV2_FingerprintNormCausalCanaryGUARDTombstoneAndCompact(t *testing.T)
 			TargetCanaryRuns:   3,
 		},
 	})
-	if err := updateCanaryRecords(rootDir, vaultDir, map[string]int{"nonexistent": 5}, nil, map[string]bool{"fp-regress": true}); err != nil {
+	if err := updateCanaryRecords(rootDir, vaultDir, map[string]int{"nonexistent": 5}, map[string]bool{"fp-regress": true}); err != nil {
 		t.Fatalf("updateCanaryRecords: %v", err)
 	}
 	archAfter, _ := LoadArchive(vaultDir)

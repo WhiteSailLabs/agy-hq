@@ -821,7 +821,6 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 	// 1. Walk turn journals via shared vault.WalkJournals and parse each unique transcript once
 	vaultSkills := listInstalledVaultSkillSlugs(vaultDir)
 	observedCleanSkills := make(map[string]int)
-	observedSkillStats := make(map[string]*skillWindowStats)
 	observedFingerprintsThisRun := make(map[string]bool)
 
 	// Preload taint ledger/legacy map once instead of rescanning ledger.jsonl on every turn record.
@@ -879,24 +878,7 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 		if defaultSkill == "" {
 			defaultSkill = inferSkillOrPkg(je.UserPrompt+" "+je.ResponseSummary, je.FilesModified, vaultSkills)
 		}
-		st := observedSkillStats[defaultSkill]
-		if st == nil {
-			st = &skillWindowStats{}
-			observedSkillStats[defaultSkill] = st
-		}
-		st.Turns++
 		turnErrs := turnErrorCount(je)
-		st.Errors += turnErrs
-		if turnErrs > 0 {
-			st.ErrorTurns++
-		}
-		if toks := turnUncachedOrGrossTokens(je, obsIdx); toks > 0 {
-			st.TotalTokens += toks
-			st.TokenSamples++
-			if je.TurnUncachedTokens > 0 {
-				st.UncachedSamples = append(st.UncachedSamples, je.TurnUncachedTokens)
-			}
-		}
 		if turnErrs == 0 {
 			observedCleanSkills[defaultSkill]++
 		}
@@ -1239,42 +1221,13 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 		return result, stats, err
 	}
 
-	// 4. Update causal Canary records & GUARD regression checks in local/memory/rsi/archive.jsonl
-	_ = updateCanaryRecords(rootDir, vaultDir, observedCleanSkills, observedSkillStats, observedFingerprintsThisRun)
+	// 4. Update causal Canary records & GUARD causal recurrence checks in local/memory/rsi/archive.jsonl
+	_ = updateCanaryRecords(rootDir, vaultDir, observedCleanSkills, observedFingerprintsThisRun)
 
 	stats.ReadableTranscripts = len(seenReadable)
 	stats.UnreadableTranscripts = len(seenUnreadable)
 	stats.Degraded = stats.UnreadableTranscripts > 0
 	return result, stats, nil
-}
-
-type skillWindowStats struct {
-	Turns           int
-	Errors          int
-	ErrorTurns      int
-	TotalTokens     int64
-	TokenSamples    int
-	UncachedSamples []int64
-}
-
-func (s *skillWindowStats) errorRate() float64 {
-	if s == nil || s.Turns <= 0 {
-		return 0
-	}
-	if s.ErrorTurns > 0 {
-		return float64(s.ErrorTurns) / float64(s.Turns)
-	}
-	return float64(s.Errors) / float64(s.Turns)
-}
-
-func (s *skillWindowStats) meanTokens() float64 {
-	if s == nil || s.TokenSamples <= 0 {
-		return 0
-	}
-	if len(s.UncachedSamples) > 0 {
-		return medianInt64(s.UncachedSamples)
-	}
-	return float64(s.TotalTokens) / float64(s.TokenSamples)
 }
 
 func medianInt64(vals []int64) float64 {
