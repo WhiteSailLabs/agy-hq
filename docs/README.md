@@ -135,5 +135,6 @@ Welcome to the engineering and product documentation for **`agy-hq` (Headquarter
 
 | Guide | Summary | Status |
 |---|---|---|
+| [Mobile Console Setup & Operator Guide](guides/mobile-console-setup.md) | Optional, zero-default-overhead phone access via 1-command `hq mobile setup` (Tailscale Serve + Passkey QR pairing), Home Screen PWA install, revocation, and troubleshooting | Active |
 | [Voice Calling Setup & Operator Guide](guides/voice-calling.md) | From-scratch 1-command setup (`hq call setup`), macOS Continuity + BlackHole 2ch permissions, Twilio Media Streams, compliance disclosure modes, and troubleshooting | Active |
 | [Family Delegate Starter](guides/family-delegate-starter.md) | Step-by-step setup for zero-infra family/external intake (`hq goals update-leg`, `hq space note`, read-only `.ics` monitors, and scoped delegate boundaries) | Active |

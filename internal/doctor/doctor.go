@@ -972,7 +972,7 @@ func runMobileGatewayCheck(vaultDir string, now time.Time) CheckResult {
 		return CheckResult{
 			Name:   "Mobile Console Gateway",
 			Status: "PASS",
-			Detail: "disabled by default (enable from a host terminal via `hq mobile enable --host=<node>.ts.net`)",
+			Detail: "disabled by default (optional — run `hq mobile setup` from a host terminal if you want phone access)",
 		}
 	}
 	if err := mobile.ValidateConfig(cfg); err != nil {

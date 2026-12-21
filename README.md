@@ -236,6 +236,8 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Tracked 
 | | `./bin/hq gchat read-quarantined --space=...` | Read Chat messages inside an authorized RFC-0040 reader (`hq reader open\|mint-token`; taints session against egress) |
 | | `./bin/hq gchat draft / send-draft / precheck / triage / triage-result` | Draft management, pure-Go unread precheck, and quarantined triage |
 | | `./bin/hq gchat login / logout / restore-session / launch-chrome` | Guided Chrome login (`--remote` / `--reset`) and CDP session management |
+| **Mobile Console (`RFC-0043`)** | `./bin/hq mobile setup [--name="My Phone"] [--no-pair]` | Optional 1-command guided mobile setup wizard (Tailscale Serve, HTTPS check, daemon sync, phone wait, Passkey QR) — see [Mobile Console Guide](docs/guides/mobile-console-setup.md) |
+| | `./bin/hq mobile status / pair / devices / revoke / disable` | Inspect mobile gateway status, pair additional devices, revoke a lost phone, or disable `:4244` (host-TTY only) |
 | **Voice Calling (`RFC-0034`)** | `./bin/hq call setup [--transport=macos-continuity\|twilio-media-streams]` | Resumable 1-command voice-call setup wizard (config, signing, helper, TCC, skill) — see [Voice Calling Guide](docs/guides/voice-calling.md) |
 | | `./bin/hq call doctor [--quick] [--repair] [--json]` | Verify helper trust, Keychain signing, BlackHole 2ch, live TCC probes, or repair mic state |
 | | `./bin/hq call propose --to=... --callee=... --goal=... [--brief-file=...]` | Stage approval-bound outbound call (`30m`/`$1` caps, `CallBrief`, disclosure mode) |
@@ -263,7 +265,7 @@ Explore the **[Documentation Hub (`docs/README.md`)](docs/README.md)** for guide
 - **[System Architecture Overview](docs/architecture.md)** & **[Implementation Roadmap](docs/roadmap.md)**
 - **Product Specs (`PRD-0001` – `PRD-0003`):** Day-in-the-life UX, open-ended skills, and all 65 E2E Critical User Journey tests (`CUJs 1–63`)
 - **Technical RFCs (`RFC-0001` – `RFC-0040`):** Two-Layer Vault, 4-layer memory v2 & dreaming, SHA-256 approval policy, Google Chat & modular connector quarantine transports, bounded RSI v2 & held-out ratchet, token & runtime observability, CI/anti-slop gates, global plugin packaging, sidebar archive sync, taint/brief/extensions, durable runtime hardening, channel bridges, pluggable workspaces, scoped delegates, Muse proactive actions/Living Spaces, active TZ/live monitors/corroboration, model-agnostic multi-agent routing, nightly consolidation hardening, Gemini Live voice calling, watcher daemon pre-staging, live radar & prep-first work-ahead, unified `Needs Me` redesign, and taint-safe dynamic actions/workstream routing
-- **Architecture Decision Records (`ADR-0001` – `ADR-0006`)**, **Operator Guides ([Voice Calling Setup](docs/guides/voice-calling.md), [Family Delegate Starter](docs/guides/family-delegate-starter.md))**, & **Research Archive (`01` – `34`)**
+- **Architecture Decision Records (`ADR-0001` – `ADR-0006`)**, **Operator Guides ([Mobile Console Setup](docs/guides/mobile-console-setup.md), [Voice Calling Setup](docs/guides/voice-calling.md), [Family Delegate Starter](docs/guides/family-delegate-starter.md))**, & **Research Archive (`01` – `35`)**
 
 ---
 

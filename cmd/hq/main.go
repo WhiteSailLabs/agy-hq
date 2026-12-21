@@ -524,7 +524,7 @@ Commands:
   offer stage --connector=...         Stage taint-safe outbound offers with participant_lock & /dev/fd/3
   brief <collect|commit|format-quarantined>  Lease-based Morning Brief packet assembly & commit
   console [sync|open]                 Sync or open the live HQ Console (Web UI / Sidecar)
-  mobile <enable|disable|status|pair|devices|revoke>  Manage secure mobile Live Console gateway & Passkey pairing (host-TTY only)
+  mobile <setup|enable|disable|status|pair|devices|revoke>  Guided mobile Live Console setup & Passkey pairing (optional, host-TTY only)
   sidecar console                     Run native Go stdio JSON-RPC console sidecar
   progress <save|show|list|archive>   Structured cross-run & pre-compaction task checkpoints
   exec-sandboxed [--net-isolated] -- <cmd>  Execute subprocess inside OS credential sandbox

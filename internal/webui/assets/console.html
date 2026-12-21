@@ -1497,7 +1497,12 @@
         {{end}}
       </div>
       {{else}}
-      <div class="card muted">No paired mobile devices. Run <code>hq mobile enable --host=&lt;node&gt;.ts.net</code> and <code>hq mobile pair</code> from a host terminal.</div>
+      <div class="card">
+        <div class="meta-row">
+          <span class="muted">Optional — disabled by default (zero background overhead). To access this console from your phone, run <code>hq mobile setup</code> in a host terminal.</span>
+          <button type="button" class="btn btn-secondary btn-sm" data-hq-action="mobile-copy-setup">📋 Copy</button>
+        </div>
+      </div>
       {{end}}
     </div>
   </div>
@@ -3679,6 +3684,8 @@ document.addEventListener('click', function(ev) {
     hqPost('/api/memory/compact-facts', {}, 'Compacted facts');
   } else if (act === 'memory-profile-cmd') {
     copyCommandText('hq memory profile get');
+  } else if (act === 'mobile-copy-setup') {
+    copyCommandText('hq mobile setup');
   }
 });
 
@@ -4534,7 +4541,7 @@ function applyMobileRuntimeState(state) {
     const body = document.getElementById('ops-mobile-devices-body');
     if (body) {
       if (state.mobileDevices.length === 0) {
-        body.innerHTML = '<div class="card muted">No paired mobile devices. Run <code>hq mobile enable --host=&lt;node&gt;.ts.net</code> and <code>hq mobile pair</code> from a host terminal.</div>';
+        body.innerHTML = '<div class="card"><div class="meta-row"><span class="muted">Optional — disabled by default (zero background overhead). To access this console from your phone, run <code>hq mobile setup</code> in a host terminal.</span><button type="button" class="btn btn-secondary btn-sm" data-hq-action="mobile-copy-setup">📋 Copy</button></div></div>';
       } else {
         body.innerHTML = '<div class="card">' + state.mobileDevices.map(d =>
           '<div class="meta-row" style="padding:3px 0;border-bottom:1px dashed var(--hq-border)"><span><strong>📱 ' + escapeHTML(d.name) + '</strong> <code>' + escapeHTML(d.id) + '</code></span><span class="muted">last seen <code>' + escapeHTML(d.lastSeenAt || '') + '</code> · exp <code>' + escapeHTML(d.expiresAt || '') + '</code></span></div>'

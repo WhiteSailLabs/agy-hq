@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -29,6 +30,9 @@ func runMobileCLI(vaultDir string, args []string) {
 	enforceHostOnlyMobileCLI(vaultDir, sub)
 
 	switch sub {
+	case "setup":
+		runMobileSetup(vaultDir, rest)
+
 	case "status":
 		fs := flag.NewFlagSet("mobile status", flag.ExitOnError)
 		asJSON := fs.Bool("json", false, "Output JSON")
@@ -58,7 +62,7 @@ func runMobileCLI(vaultDir string, args []string) {
 
 	case "enable":
 		fs := flag.NewFlagSet("mobile enable", flag.ExitOnError)
-		hostsRaw := fs.String("host", "", "Comma-separated exact allowed FQDN(s), e.g. box.tailnet.ts.net (required)")
+		hostsRaw := fs.String("host", "", "Comma-separated exact allowed FQDN(s), e.g. box.tailnet.ts.net (auto-detected from Tailscale if omitted)")
 		listen := fs.String("listen", "", "Listen address (default 127.0.0.1:4244; non-loopback requires mTLS)")
 		tsUser := fs.String("tailscale-user", "", "Optional Tailscale-User-Login AND corroboration header")
 		privacy := fs.String("privacy", "", "Privacy mode: standard (default) or strict_redacted")
@@ -83,6 +87,11 @@ func runMobileCLI(vaultDir string, args []string) {
 				parsed = append(parsed, h)
 			}
 			cfg.AllowedHosts = parsed
+		} else if len(cfg.AllowedHosts) == 0 {
+			if ts := mobile.ProbeTailscaleStatus(context.Background()); ts.Running && ts.SelfHost != "" {
+				cfg.AllowedHosts = []string{ts.SelfHost}
+				fmt.Printf("Auto-detected Tailscale host: %s\n", ts.SelfHost)
+			}
 		}
 		if strings.TrimSpace(*tsUser) != "" {
 			cfg.RequireTailscaleUser = strings.ToLower(strings.TrimSpace(*tsUser))
@@ -116,7 +125,7 @@ func runMobileCLI(vaultDir string, args []string) {
 		fmt.Printf("  Listen:        %s\n", cfg.ListenAddr)
 		fmt.Printf("  Allowed hosts: %s\n", strings.Join(cfg.AllowedHosts, ", "))
 		if mobile.IsLoopbackListenAddr(cfg.ListenAddr) {
-			fmt.Printf("\nNext steps:\n")
+			fmt.Printf("\nNext steps (or run `hq mobile setup` to automate all of these):\n")
 			fmt.Printf("  1. Expose privately over Tailscale Serve (never Funnel):\n")
 			fmt.Printf("     tailscale serve --bg --https=443 http://%s\n", cfg.ListenAddr)
 			fmt.Printf("  2. Restart `hq daemon` (if already running), then pair your phone:\n")
@@ -141,7 +150,7 @@ func runMobileCLI(vaultDir string, args []string) {
 
 		cfg := mobile.LoadConfig(vaultDir)
 		if !cfg.Enabled || len(cfg.AllowedHosts) == 0 {
-			fatalf("hq mobile pair: mobile gateway is not enabled; run `hq mobile enable --host=<your-node.ts.net>` first")
+			fatalf("hq mobile pair: mobile gateway is not enabled; run `hq mobile setup` (or `hq mobile enable --host=<your-node.ts.net>`) first")
 		}
 		host := cfg.PrimaryHost()
 		if strings.TrimSpace(*hostOverride) != "" {
@@ -165,6 +174,13 @@ func runMobileCLI(vaultDir string, args []string) {
 			})
 			return
 		}
+		if strings.HasSuffix(host, ".ts.net") {
+			if ts := mobile.ProbeTailscaleStatus(context.Background()); ts.Running && len(ts.MobilePeers) == 0 {
+				fmt.Println("Note: No phone (iOS/Android) is currently visible on your tailnet.")
+				fmt.Println("      Make sure Tailscale is installed & Connected on your phone before scanning (or run `hq mobile setup`).")
+				fmt.Println()
+			}
+		}
 		fmt.Printf("Pairing ticket %s for %q (expires %s, single-use, 3-strike burn):\n\n", ticket.TicketID, ticket.DeviceName, ticket.ExpiresAt)
 		if !*noQR {
 			if qr, qErr := mobile.RenderTerminalQR(pairURL); qErr == nil {
@@ -173,6 +189,7 @@ func runMobileCLI(vaultDir string, args []string) {
 			}
 		}
 		fmt.Printf("Pairing URL (fragment #t= never leaves the device in HTTP logs):\n  %s\n", pairURL)
+		fmt.Println("\nTip: After pairing with Passkey, tap Share -> Add to Home Screen for the standalone Mobile Console app.")
 
 	case "devices":
 		fs := flag.NewFlagSet("mobile devices", flag.ExitOnError)
@@ -220,6 +237,6 @@ func runMobileCLI(vaultDir string, args []string) {
 		fmt.Printf("Revoked mobile device %s.\n", id)
 
 	default:
-		fatalf("unknown mobile subcommand %q (expected enable, disable, status, pair, devices, revoke)", sub)
+		fatalf("unknown mobile subcommand %q (expected setup, enable, disable, status, pair, devices, revoke)", sub)
 	}
 }
