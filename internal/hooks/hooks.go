@@ -75,6 +75,7 @@ type JournalEntry struct {
 	HumanWaitMs          int64    `json:"humanWaitMs,omitempty"`
 	UserPrompt           string   `json:"userPrompt,omitempty"`
 	ToolsUsed            []string `json:"toolsUsed,omitempty"`
+	InvokedSkills        []string `json:"invokedSkills,omitempty"`
 	FilesModified        []string `json:"filesModified,omitempty"`
 	TerminationReason    string   `json:"terminationReason"`
 	ResponseSummary      string   `json:"responseSummary,omitempty"`

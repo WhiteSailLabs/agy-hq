@@ -152,6 +152,7 @@ func HandleStop(r io.Reader, w io.Writer, vaultDir string) error {
 				HumanWaitMs:          obsTurn.HumanWaitMs,
 				UserPrompt:           userPrompt,
 				ToolsUsed:            toolsUsed,
+				InvokedSkills:        tm.InvokedSkills,
 				FilesModified:        filesModified,
 				TerminationReason:    payload.TerminationReason,
 				ResponseSummary:      taskSummary,

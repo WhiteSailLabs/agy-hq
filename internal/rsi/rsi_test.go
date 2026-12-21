@@ -369,15 +369,15 @@ func TestRSIV2_HumanGradedAnchors100PercentAgreement(t *testing.T) {
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		t.Fatalf("parse anchors.json: %v", err)
 	}
-	if len(spec.Anchors) < 14 {
-		t.Fatalf("expected >= 14 anchors, got %d", len(spec.Anchors))
+	if len(spec.Anchors) < 28 {
+		t.Fatalf("expected >= 28 anchors (RFC-0044), got %d", len(spec.Anchors))
 	}
 
 	for _, a := range spec.Anchors {
 		t.Run(a.ID, func(t *testing.T) {
 			var relTarget string
 			switch a.Skill {
-			case "general", "inbox-triage", "morning-brief", "gmail":
+			case "general", "inbox-triage", "morning-brief", "sleep-consolidate", "gmail", "tax-prep":
 				relTarget = "local/memory/rsi/rules/" + a.Skill + ".md"
 			default:
 				relTarget = "local/skills/" + a.Skill + "/SKILL.md"

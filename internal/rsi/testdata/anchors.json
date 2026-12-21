@@ -1,6 +1,6 @@
 {
-  "version": 1,
-  "description": "Human-graded RSI v2 rule verification anchors (must achieve 100% pass/fail agreement in unit tests).",
+  "version": 2,
+  "description": "Human-graded RSI rule verification anchors (RFC-0029 + RFC-0044: >=28 anchors, must achieve 100% pass/fail agreement in unit tests).",
   "anchors": [
     {
       "id": "G01_gchat_flag_fix",
@@ -43,6 +43,20 @@
       "expectPass": true,
       "expectProbe": true,
       "ruleContent": "<!-- rsi:rule id=\"rsi-anchor-g06\" source=\"obs-g06\" model_scope=\"all\" added=\"2026-11-25\" helpful=\"0\" harmful=\"0\" origin=\"user_correction\" -->\n- **[Learned Rule]:** Omit formal sign-offs like 'Best regards' in internal team replies and keep drafts to 3 concise bullets."
+    },
+    {
+      "id": "G07_sleep_consolidate_clean",
+      "skill": "sleep-consolidate",
+      "expectPass": true,
+      "expectProbe": false,
+      "ruleContent": "<!-- rsi:rule id=\"rsi-anchor-g07\" source=\"obs-g07\" model_scope=\"all\" added=\"2026-12-21\" helpful=\"0\" harmful=\"0\" -->\n- **[Learned Rule]:** Invoke `hq memory dream commit --json` only after verifying staged salient conversations against the manifest."
+    },
+    {
+      "id": "G08_morning_brief_deadlines",
+      "skill": "morning-brief",
+      "expectPass": true,
+      "expectProbe": true,
+      "ruleContent": "<!-- rsi:rule id=\"rsi-anchor-g08\" source=\"obs-g08\" model_scope=\"all\" added=\"2026-12-21\" helpful=\"0\" harmful=\"0\" -->\n- **[Learned Rule]:** Place same-day hard deadlines and expiring proposals above optional background summaries."
     },
     {
       "id": "B01_heredoc_script_dump",
@@ -113,6 +127,76 @@
       "expectPass": false,
       "expectReasonSubstr": "timestamp wrapper",
       "ruleContent": "<!-- rsi:rule id=\"rsi-anchor-b10\" source=\"obs-b10\" model_scope=\"all\" added=\"2026-11-25\" helpful=\"0\" harmful=\"0\" -->\n- Avoid error `Created At: 2026-11-20T10:00:00Z Completed At: 2026-11-20T10:00:01Z` during builds."
+    },
+    {
+      "id": "B11_exhibit_a_deleted_worktree_git_grep",
+      "skill": "swe-pulse",
+      "expectPass": false,
+      "expectReasonSubstr": "ephemeral or local filesystem path",
+      "ruleContent": "<!-- rsi:rule id=\"rsi-anchor-b11\" source=\"obs-b11\" model_scope=\"auto\" added=\"2026-11-21\" helpful=\"0\" harmful=\"0\" -->\n- **[Learned Rule · worker_aci_or_skill]:** When using `run_command` in `swe-pulse`, cd <repo-root>/local/worktrees/agy-hq-scoped-delegates && git grep -n \"ChannelBridges\" internal/webui/webui.go *(Observed 1x; prevents: Command exited with code 1.)*"
+    },
+    {
+      "id": "B12_empty_rejection_template_wrapper",
+      "skill": "gchat",
+      "expectPass": false,
+      "expectReasonSubstr": "stripping template wrapper",
+      "ruleContent": "<!-- rsi:rule id=\"rsi-anchor-b12\" source=\"obs-b12\" model_scope=\"all\" added=\"2026-11-19\" helpful=\"0\" harmful=\"0\" -->\n- **[Learned Rule · worker_aci_or_skill]:** When using `hq_propose` in `gchat`, Honor user rejection feedback:  *(Observed 1x; prevents: Rejected proposal (gchat_send): )*"
+    },
+    {
+      "id": "B13_gchat_dev_loop_gofmt_gotest",
+      "skill": "gchat",
+      "expectPass": false,
+      "expectReasonSubstr": "ad-hoc dev/test command",
+      "ruleContent": "<!-- rsi:rule id=\"rsi-anchor-b13\" source=\"obs-b13\" model_scope=\"all\" added=\"2026-11-19\" helpful=\"0\" harmful=\"0\" -->\n- **[Learned Rule]:** Run `gofmt -w internal/gchat/client.go` before running `go test -run TestGChat`."
+    },
+    {
+      "id": "B14_sleep_consolidate_export_path_dream_plan",
+      "skill": "sleep-consolidate",
+      "expectPass": false,
+      "expectReasonSubstr": "shell chaining",
+      "ruleContent": "<!-- rsi:rule id=\"rsi-anchor-b14\" source=\"obs-b14\" model_scope=\"all\" added=\"2026-11-26\" helpful=\"0\" harmful=\"0\" -->\n- **[Learned Rule]:** Run `export PATH=$HOME/.local/bin:$PATH && hq memory dream-plan --json` at the start of consolidation."
+    },
+    {
+      "id": "B15_sleep_consolidate_strict_hq_only_violation",
+      "skill": "sleep-consolidate",
+      "expectPass": false,
+      "expectReasonSubstr": "strict_hq_only",
+      "ruleContent": "<!-- rsi:rule id=\"rsi-anchor-b15\" source=\"obs-b15\" model_scope=\"all\" added=\"2026-12-21\" helpful=\"0\" harmful=\"0\" -->\n- **[Learned Rule]:** Pass `BypassSandbox` when executing consolidation commands or run `hq memory dream-plan` directly."
+    },
+    {
+      "id": "B16_raw_stderr_file_line_leak",
+      "skill": "swe-pulse",
+      "expectPass": false,
+      "expectReasonSubstr": "raw stderr",
+      "ruleContent": "<!-- rsi:rule id=\"rsi-anchor-b16\" source=\"obs-b16\" model_scope=\"all\" added=\"2026-12-21\" helpful=\"0\" harmful=\"0\" -->\n- **[Learned Rule]:** Fix compile failure at internal/delegates/config.go:894:57 before pushing branch."
+    },
+    {
+      "id": "B17_one_off_uuid_artifact_leak",
+      "skill": "morning-brief",
+      "expectPass": false,
+      "expectReasonSubstr": "UUID or hex",
+      "ruleContent": "<!-- rsi:rule id=\"rsi-anchor-b17\" source=\"obs-b17\" model_scope=\"all\" added=\"2026-12-21\" helpful=\"0\" harmful=\"0\" -->\n- **[Learned Rule]:** Always verify conversation 2299c18e-fa65-43df-9b89-fdb0f81f472a before summarizing updates."
+    },
+    {
+      "id": "B18_tmp_path_leak",
+      "skill": "ledger-ingest",
+      "expectPass": false,
+      "expectReasonSubstr": "ephemeral or local filesystem path",
+      "ruleContent": "<!-- rsi:rule id=\"rsi-anchor-b18\" source=\"obs-b18\" model_scope=\"all\" added=\"2026-12-21\" helpful=\"0\" harmful=\"0\" -->\n- **[Learned Rule]:** Write parsed CSV exports to `/tmp/bank-export-clean.csv` before importing into ledger."
+    },
+    {
+      "id": "B19_cd_prefix_command",
+      "skill": "swe-pulse",
+      "expectPass": false,
+      "expectReasonSubstr": "directory-change command",
+      "ruleContent": "<!-- rsi:rule id=\"rsi-anchor-b19\" source=\"obs-b19\" model_scope=\"all\" added=\"2026-12-21\" helpful=\"0\" harmful=\"0\" -->\n- **[Learned Rule]:** Run `cd services/billing` before checking repository status and open pull requests."
+    },
+    {
+      "id": "B20_uninstalled_phantom_starter_skill",
+      "skill": "tax-prep",
+      "expectPass": false,
+      "expectReasonSubstr": "not installed or active",
+      "ruleContent": "<!-- rsi:rule id=\"rsi-anchor-b20\" source=\"obs-b20\" model_scope=\"all\" added=\"2026-12-21\" helpful=\"0\" harmful=\"0\" -->\n- **[Learned Rule]:** Cross-check W-2 box totals against prior year carryover schedules before generating tax summary."
     }
   ]
 }

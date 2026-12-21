@@ -399,8 +399,18 @@ func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, rela
 		if bodyPreview == "" {
 			bodyPreview = strings.TrimSpace(p.Metadata["draftPayload"])
 		}
+		if bodyPreview == "" {
+			if diffPrev := strings.TrimSpace(p.Metadata["canonicalDiffPreview"]); diffPrev != "" {
+				var parts []string
+				if gs := strings.TrimSpace(p.Metadata["gateSummary"]); gs != "" {
+					parts = append(parts, "Gates: "+gs)
+				}
+				parts = append(parts, diffPrev)
+				bodyPreview = strings.Join(parts, "\n\n")
+			}
+		}
 		rsiID = strings.TrimSpace(p.Metadata["rsiId"])
-		for _, k := range []string{"spaceName", "recipient", "to", "target", "spaceId"} {
+		for _, k := range []string{"spaceName", "recipient", "to", "target", "spaceId", "targetFiles"} {
 			if v := strings.TrimSpace(p.Metadata[k]); v != "" {
 				target = v
 				break

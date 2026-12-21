@@ -19,25 +19,27 @@ const DefaultHotArchiveDays = 14
 // JournalRecord is the subset of fields shared across memory/journal/YYYY-MM-DD/*.json
 // and compacted memory/journal/archive/YYYY-MM.jsonl records.
 type JournalRecord struct {
-	Timestamp         string   `json:"timestamp"`
-	ConversationID    string   `json:"conversationId"`
-	ParentConvID      string   `json:"parentConversationId,omitempty"`
-	ExecutionNum      int      `json:"executionNum"`
-	TranscriptPath    string   `json:"transcriptPath,omitempty"`
-	WorkspacePaths    []string `json:"workspacePaths,omitempty"`
-	ModelName         string   `json:"modelName,omitempty"`
-	StepCount         int      `json:"stepCount,omitempty"`
-	ToolErrorCount    int      `json:"toolErrorCount,omitempty"`
-	StepStartIdx      int      `json:"stepStartIdx,omitempty"`
-	TurnStepCount     int      `json:"turnStepCount,omitempty"`
-	TurnErrorCount    int      `json:"turnErrorCount,omitempty"`
-	PreToolDenials    int      `json:"preToolDenials,omitempty"`
-	TaintedSession    bool     `json:"taintedSession,omitempty"`
-	UserPrompt        string   `json:"userPrompt,omitempty"`
-	ToolsUsed         []string `json:"toolsUsed,omitempty"`
-	FilesModified     []string `json:"filesModified,omitempty"`
-	TerminationReason string   `json:"terminationReason,omitempty"`
-	ResponseSummary   string   `json:"responseSummary,omitempty"`
+	Timestamp          string   `json:"timestamp"`
+	ConversationID     string   `json:"conversationId"`
+	ParentConvID       string   `json:"parentConversationId,omitempty"`
+	ExecutionNum       int      `json:"executionNum"`
+	TranscriptPath     string   `json:"transcriptPath,omitempty"`
+	WorkspacePaths     []string `json:"workspacePaths,omitempty"`
+	ModelName          string   `json:"modelName,omitempty"`
+	StepCount          int      `json:"stepCount,omitempty"`
+	ToolErrorCount     int      `json:"toolErrorCount,omitempty"`
+	StepStartIdx       int      `json:"stepStartIdx,omitempty"`
+	TurnStepCount      int      `json:"turnStepCount,omitempty"`
+	TurnErrorCount     int      `json:"turnErrorCount,omitempty"`
+	PreToolDenials     int      `json:"preToolDenials,omitempty"`
+	TaintedSession     bool     `json:"taintedSession,omitempty"`
+	TurnUncachedTokens int64    `json:"turnUncachedTokens,omitempty"`
+	UserPrompt         string   `json:"userPrompt,omitempty"`
+	ToolsUsed          []string `json:"toolsUsed,omitempty"`
+	InvokedSkills      []string `json:"invokedSkills,omitempty"`
+	FilesModified      []string `json:"filesModified,omitempty"`
+	TerminationReason  string   `json:"terminationReason,omitempty"`
+	ResponseSummary    string   `json:"responseSummary,omitempty"`
 }
 
 // CompactMemoryReport summarizes a unified memory compaction & lifecycle archival pass.

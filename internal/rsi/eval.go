@@ -17,10 +17,13 @@ type EvalSplitMetrics struct {
 	Conversations         int     `json:"conversations"`
 	Turns                 int     `json:"turns"`
 	TotalErrors           int     `json:"totalErrors"`
+	ErrorTurns            int     `json:"errorTurns,omitempty"`
 	PreToolDenials        int     `json:"preToolDenials"`
 	ErrorRatePer100Turns  float64 `json:"errorRatePer100Turns"`
+	BinaryErrorRatePct    float64 `json:"binaryErrorRatePct,omitempty"`
 	DenialRatePer100Turns float64 `json:"denialRatePer100Turns"`
 	MeanTokensPerTurn     float64 `json:"meanTokensPerTurn"`
+	MedianUncachedTokens  float64 `json:"medianUncachedTokens,omitempty"`
 }
 
 // MutationEvalDelta compares pre- vs. post-apply held-out telemetry for an applied RSI rule.
@@ -102,6 +105,7 @@ func Evaluate(vaultDir string, since time.Duration) (*EvalReport, error) {
 	var sel, held EvalSplitMetrics
 	var selTokSum, heldTokSum int64
 	var selTokTurns, heldTokTurns int
+	var selUncached, heldUncached []int64
 
 	_ = vault.WalkJournals(vaultDir, cutoff, true, func(_ string, rec vault.JournalRecord) bool {
 		if rec.TaintedSession {
@@ -114,8 +118,14 @@ func Evaluate(vaultDir string, since time.Duration) (*EvalReport, error) {
 		ts, _ := time.Parse(time.RFC3339, rec.Timestamp)
 		isHeld := IsHeldOutConversation(cid)
 		errs := turnErrorCount(rec)
-		toks := conversationGrossTokens(obsIdx, cid)
-		skill := inferSkillOrPkg(rec.UserPrompt+" "+rec.ResponseSummary, rec.FilesModified, vaultSkills)
+		toks := turnUncachedOrGrossTokens(rec, obsIdx)
+		skill := ""
+		if len(rec.InvokedSkills) > 0 {
+			skill = rec.InvokedSkills[0]
+		}
+		if skill == "" {
+			skill = inferSkillOrPkg(rec.UserPrompt+" "+rec.ResponseSummary, rec.FilesModified, vaultSkills)
+		}
 		samples = append(samples, turnSample{
 			ts:      ts,
 			convID:  cid,
@@ -129,19 +139,31 @@ func Evaluate(vaultDir string, since time.Duration) (*EvalReport, error) {
 			heldConvs[cid] = true
 			held.Turns++
 			held.TotalErrors += errs
+			if errs > 0 {
+				held.ErrorTurns++
+			}
 			held.PreToolDenials += rec.PreToolDenials
 			if toks > 0 {
 				heldTokSum += toks
 				heldTokTurns++
 			}
+			if rec.TurnUncachedTokens > 0 {
+				heldUncached = append(heldUncached, rec.TurnUncachedTokens)
+			}
 		} else {
 			selConvs[cid] = true
 			sel.Turns++
 			sel.TotalErrors += errs
+			if errs > 0 {
+				sel.ErrorTurns++
+			}
 			sel.PreToolDenials += rec.PreToolDenials
 			if toks > 0 {
 				selTokSum += toks
 				selTokTurns++
+			}
+			if rec.TurnUncachedTokens > 0 {
+				selUncached = append(selUncached, rec.TurnUncachedTokens)
 			}
 		}
 		return true
@@ -151,17 +173,25 @@ func Evaluate(vaultDir string, since time.Duration) (*EvalReport, error) {
 	held.Conversations = len(heldConvs)
 	if sel.Turns > 0 {
 		sel.ErrorRatePer100Turns = roundEval2(100.0 * float64(sel.TotalErrors) / float64(sel.Turns))
+		sel.BinaryErrorRatePct = roundEval2(100.0 * float64(sel.ErrorTurns) / float64(sel.Turns))
 		sel.DenialRatePer100Turns = roundEval2(100.0 * float64(sel.PreToolDenials) / float64(sel.Turns))
 	}
 	if selTokTurns > 0 {
 		sel.MeanTokensPerTurn = roundEval2(float64(selTokSum) / float64(selTokTurns))
 	}
+	if len(selUncached) > 0 {
+		sel.MedianUncachedTokens = roundEval2(medianInt64(selUncached))
+	}
 	if held.Turns > 0 {
 		held.ErrorRatePer100Turns = roundEval2(100.0 * float64(held.TotalErrors) / float64(held.Turns))
+		held.BinaryErrorRatePct = roundEval2(100.0 * float64(held.ErrorTurns) / float64(held.Turns))
 		held.DenialRatePer100Turns = roundEval2(100.0 * float64(held.PreToolDenials) / float64(held.Turns))
 	}
 	if heldTokTurns > 0 {
 		held.MeanTokensPerTurn = roundEval2(float64(heldTokSum) / float64(heldTokTurns))
+	}
+	if len(heldUncached) > 0 {
+		held.MedianUncachedTokens = roundEval2(medianInt64(heldUncached))
 	}
 
 	// Funnel metrics

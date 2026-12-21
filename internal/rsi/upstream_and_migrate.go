@@ -115,7 +115,7 @@ func MigrateOverlays(rootDir, vaultDir string) (*OverlayMigrationReport, error) 
 			}
 			destSlug := skillSlug
 			if !extension.NonOverridableCoreSkills[destSlug] && destSlug != "" && destSlug != "general" {
-				relTgt, absTgt, _, tErr := ResolveTier1Target(vaultDir, destSlug)
+				relTgt, absTgt, _, tErr := resolveTier1Target(vaultDir, destSlug, false)
 				if tErr == nil {
 					beforeTgt, cErr := EnsureOverlaySkeletonContent(absTgt, relTgt)
 					if cErr == nil && !strings.Contains(beforeTgt, fmt.Sprintf(`<!-- rsi:rule id=%q`, r.ID)) {

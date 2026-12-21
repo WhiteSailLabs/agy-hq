@@ -70,8 +70,10 @@ type FrictionEvent struct {
 	ModelName        string                `json:"modelName,omitempty"`
 	FirstSeenAt      string                `json:"firstSeenAt"`
 	LastSeenAt       string                `json:"lastSeenAt"`
+	ActiveDates      []string              `json:"activeDates,omitempty"`
+	ConvStartDates   []string              `json:"convStartDates,omitempty"`
 	Tainted          bool                  `json:"tainted"`
-	Status           string                `json:"status"` // "open", "hypothesized", "applied", "ignored"
+	Status           string                `json:"status"` // "open", "hypothesized", "applied", "ignored", "decayed"
 }
 
 func withRSILock(vaultDir string, fn func() error) error {
@@ -175,6 +177,12 @@ func isDevTDDOrBenignNoMatch(cmdLine, errExcerpt string) bool {
 		"npm test", "pnpm test", "yarn test", "pytest", "cargo test", "cargo check", "make test",
 	} {
 		if strings.HasPrefix(lastSeg, devPrefix) || strings.HasPrefix(c, devPrefix) {
+			return true
+		}
+	}
+	// Compiler/vet errors wrapped in compound shell commands.
+	if strings.Contains(e, "vet: ") || strings.Contains(e, "too many arguments in call to ") || strings.Contains(e, "undefined: ") {
+		if strings.Contains(c, "go vet") || strings.Contains(c, "go build") || strings.Contains(c, "go test") {
 			return true
 		}
 	}
@@ -292,8 +300,13 @@ func inferSkillOrPkg(cmdOrContent string, filesModified []string, vaultSkills ..
 		return "sleep-consolidate"
 	case strings.Contains(lower, "morning-brief") || strings.Contains(lower, "brief collect") || strings.Contains(lower, "brief commit"):
 		return "morning-brief"
-	case strings.Contains(lower, "worktree") || strings.Contains(lower, "gh pr") || strings.Contains(lower, "swe-pulse"):
+	case strings.Contains(lower, "swe-pulse"):
 		return "swe-pulse"
+	}
+	if len(vaultSkills) > 0 && slices.Contains(vaultSkills[0], "swe-pulse") {
+		if strings.Contains(lower, "worktree") || strings.Contains(lower, "gh pr") {
+			return "swe-pulse"
+		}
 	}
 	for _, fp := range filesModified {
 		slash := filepath.ToSlash(fp)
@@ -317,22 +330,107 @@ func inferSkillOrPkg(cmdOrContent string, filesModified []string, vaultSkills ..
 }
 
 func listInstalledVaultSkillSlugs(vaultDir string) []string {
-	skillsDir := filepath.Join(vaultDir, "skills")
-	entries, err := os.ReadDir(skillsDir)
-	if err != nil {
-		return nil
-	}
+	seen := make(map[string]bool)
 	var out []string
-	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-			continue
+	add := func(slug string) {
+		s := strings.TrimSpace(slug)
+		if s == "" || seen[s] {
+			return
 		}
-		if _, sErr := os.Stat(filepath.Join(skillsDir, e.Name(), "SKILL.md")); sErr == nil {
-			out = append(out, e.Name())
+		seen[s] = true
+		out = append(out, s)
+	}
+	skillsDir := filepath.Join(vaultDir, "skills")
+	if entries, err := os.ReadDir(skillsDir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			if _, sErr := os.Stat(filepath.Join(skillsDir, e.Name(), "SKILL.md")); sErr == nil {
+				add(e.Name())
+			}
 		}
+	}
+	for _, s := range listActivePackSkillSlugs(vaultDir) {
+		add(s)
 	}
 	sort.Slice(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
 	return out
+}
+
+func listActivePackSkillSlugs(vaultDir string) []string {
+	if strings.TrimSpace(vaultDir) == "" {
+		return nil
+	}
+	st, err := extension.LoadVaultState(vaultDir)
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, pack := range st.Packs {
+		if !pack.Enabled || strings.TrimSpace(pack.Path) == "" {
+			continue
+		}
+		entries, rErr := os.ReadDir(filepath.Join(pack.Path, "skills"))
+		if rErr != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			if _, sErr := os.Stat(filepath.Join(pack.Path, "skills", e.Name(), "SKILL.md")); sErr == nil {
+				if !seen[e.Name()] {
+					seen[e.Name()] = true
+					out = append(out, e.Name())
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// isExternalPluginSkill reports whether slug is an external Workspace/channel plugin skill
+// (which does not ship as an opt-in starter in templates/skills/).
+func isExternalPluginSkill(slug string) bool {
+	switch strings.ToLower(strings.TrimSpace(slug)) {
+	case "gmail", "gcalendar", "gdrive", "gdocs", "gsheets", "gslides":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsInstalledOrActiveSkill reports whether skillSlug is an actively installed, overridable
+// skill (Core OS non-quarantine, installed under <vault>/skills/<slug>/SKILL.md, enabled
+// companion extension pack, or built-in external plugin skill). Uninstalled starter templates
+// such as swe-pulse or gchat return false until installed in Vault user space.
+func IsInstalledOrActiveSkill(vaultDir, skillSlug string) bool {
+	slug := strings.TrimSpace(skillSlug)
+	if slug == "" || slug == "general" || strings.HasPrefix(slug, "internal/") {
+		return false
+	}
+	if !reSafeRSISkillSlug.MatchString(slug) {
+		return false
+	}
+	if extension.NonOverridableCoreSkills[slug] {
+		return false
+	}
+	if vault.IsCoreOSSkill(slug) {
+		return true
+	}
+	if strings.TrimSpace(vaultDir) != "" && vault.IsInstalledSkill(vaultDir, slug) {
+		return true
+	}
+	if slices.Contains(listActivePackSkillSlugs(vaultDir), slug) {
+		return true
+	}
+	if isExternalPluginSkill(slug) {
+		return true
+	}
+	return false
 }
 
 func attributeFaultLayer(parentConvID, modelName string, firstFailStepIdx int, wastedSteps int, errorExcerpt string) AttributionFaultLayer {
@@ -478,6 +576,68 @@ func conversationGrossTokens(obsIdx *obs.ObsIndex, convID string) int64 {
 	return 0
 }
 
+func turnUncachedOrGrossTokens(rec vault.JournalRecord, obsIdx *obs.ObsIndex) int64 {
+	if rec.TurnUncachedTokens > 0 {
+		return rec.TurnUncachedTokens
+	}
+	return conversationGrossTokens(obsIdx, rec.ConversationID)
+}
+
+func utcDateFromTS(ts string) string {
+	s := strings.TrimSpace(ts)
+	if s == "" {
+		return ""
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return parsed.UTC().Format("2006-01-02")
+	}
+	if parsed, err := time.Parse(time.RFC3339, s); err == nil {
+		return parsed.UTC().Format("2006-01-02")
+	}
+	if len(s) >= 10 && s[4] == '-' && s[7] == '-' {
+		return s[:10]
+	}
+	return ""
+}
+
+func addSortedUniqueDate(dates []string, ts string) []string {
+	d := utcDateFromTS(ts)
+	if d == "" || slices.Contains(dates, d) {
+		return dates
+	}
+	dates = append(dates, d)
+	sort.Strings(dates)
+	return dates
+}
+
+func mergeTimestampMinMax(firstSeen, lastSeen, ts string) (string, string) {
+	ts = strings.TrimSpace(ts)
+	if ts == "" {
+		return firstSeen, lastSeen
+	}
+	cmpBefore := func(a, b string) bool {
+		if a == "" {
+			return false
+		}
+		if b == "" {
+			return true
+		}
+		ta, ea := time.Parse(time.RFC3339Nano, a)
+		tb, eb := time.Parse(time.RFC3339Nano, b)
+		if ea == nil && eb == nil {
+			return ta.Before(tb)
+		}
+		return a < b
+	}
+	if firstSeen == "" || cmpBefore(ts, firstSeen) {
+		firstSeen = ts
+	}
+	if lastSeen == "" || cmpBefore(lastSeen, ts) {
+		lastSeen = ts
+	}
+	return firstSeen, lastSeen
+}
+
 // persisting impact-weighted FrictionEvents to local/memory/rsi/observations.jsonl and updating
 // causal Canary records in archive.jsonl.
 func Mine(rootDir, vaultDir string, since time.Duration) ([]FrictionEvent, error) {
@@ -526,9 +686,32 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 		obsIdx = idx
 	}
 
+	// Track earliest observed conversation start timestamp for ConvStartDates persistence math.
+	convStartTS := make(map[string]string)
+	if obsIdx != nil {
+		for cid, cm := range obsIdx.Conversations {
+			if cid != "" && cm.StartedAt != "" {
+				convStartTS[cid] = cm.StartedAt
+			}
+		}
+	}
+	noteConvTS := func(cid, ts string) {
+		if cid == "" || ts == "" {
+			return
+		}
+		prev := convStartTS[cid]
+		minTS, _ := mergeTimestampMinMax(prev, prev, ts)
+		convStartTS[cid] = minTS
+	}
+
 	upsert := func(cat FrictionCategory, fault AttributionFaultLayer, skillOrPkg, toolName, cmdPat, errExcerpt, recovery, origin string, wasted int, convID, parentConv, modelName, ts string, tainted bool) {
 		if ts == "" {
 			ts = now.Format(time.RFC3339)
+		}
+		noteConvTS(convID, ts)
+		startTS := ts
+		if convID != "" && convStartTS[convID] != "" {
+			startTS = convStartTS[convID]
 		}
 		if wasted <= 0 {
 			wasted = 1
@@ -579,22 +762,27 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 				}
 			}
 			cur.ImpactScore = computeImpactScore(cur.OccurrenceCount, cur.WastedSteps, cur.MeanWastedTokens)
-			cur.LastSeenAt = ts
+			cur.FirstSeenAt, cur.LastSeenAt = mergeTimestampMinMax(cur.FirstSeenAt, cur.LastSeenAt, ts)
+			cur.ActiveDates = addSortedUniqueDate(cur.ActiveDates, ts)
+			cur.ConvStartDates = addSortedUniqueDate(cur.ConvStartDates, startTS)
 			return
 		}
 
 		id := fmt.Sprintf("obs-%s-%s", now.Format("20060102"), fp[:8])
-		firstSeen := ts
+		firstSeen, lastSeen := mergeTimestampMinMax("", "", ts)
 		status := "open"
+		var activeDates, convStartDates []string
 		if prev, hadPrev := priorByFP[fp]; hadPrev {
 			id = prev.ID
-			if prev.FirstSeenAt != "" {
-				firstSeen = prev.FirstSeenAt
-			}
+			firstSeen, lastSeen = mergeTimestampMinMax(prev.FirstSeenAt, prev.LastSeenAt, ts)
 			if prev.Status != "" {
 				status = prev.Status
 			}
+			activeDates = append(activeDates, prev.ActiveDates...)
+			convStartDates = append(convStartDates, prev.ConvStartDates...)
 		}
+		activeDates = addSortedUniqueDate(activeDates, ts)
+		convStartDates = addSortedUniqueDate(convStartDates, startTS)
 		var convs []string
 		if convID != "" {
 			convs = []string{convID}
@@ -620,7 +808,9 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 			ParentConvID:     parentConv,
 			ModelName:        modelName,
 			FirstSeenAt:      firstSeen,
-			LastSeenAt:       ts,
+			LastSeenAt:       lastSeen,
+			ActiveDates:      activeDates,
+			ConvStartDates:   convStartDates,
 			Tainted:          tainted,
 			Status:           status,
 		}
@@ -680,8 +870,15 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 		}
 		// Authoritative taint check against persistent taint ledger (RFC-0029 D3).
 		turnTainted := je.TaintedSession || isLedgerTainted(je.ConversationID)
+		noteConvTS(je.ConversationID, je.Timestamp)
 
-		defaultSkill := inferSkillOrPkg(je.UserPrompt+" "+je.ResponseSummary, je.FilesModified, vaultSkills)
+		defaultSkill := ""
+		if len(je.InvokedSkills) > 0 {
+			defaultSkill = je.InvokedSkills[0]
+		}
+		if defaultSkill == "" {
+			defaultSkill = inferSkillOrPkg(je.UserPrompt+" "+je.ResponseSummary, je.FilesModified, vaultSkills)
+		}
 		st := observedSkillStats[defaultSkill]
 		if st == nil {
 			st = &skillWindowStats{}
@@ -690,16 +887,23 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 		st.Turns++
 		turnErrs := turnErrorCount(je)
 		st.Errors += turnErrs
-		if toks := conversationGrossTokens(obsIdx, je.ConversationID); toks > 0 {
+		if turnErrs > 0 {
+			st.ErrorTurns++
+		}
+		if toks := turnUncachedOrGrossTokens(je, obsIdx); toks > 0 {
 			st.TotalTokens += toks
 			st.TokenSamples++
+			if je.TurnUncachedTokens > 0 {
+				st.UncachedSamples = append(st.UncachedSamples, je.TurnUncachedTokens)
+			}
 		}
 		if turnErrs == 0 {
 			observedCleanSkills[defaultSkill]++
 		}
 
-		// Clean-exit high-cost workflow detection (compile_script_or_route candidate)
-		if je.TurnStepCount >= 25 && turnErrs == 0 && !turnTainted {
+		// Clean-exit high-cost workflow detection (named skills only; excludes catch-all general spam).
+		if je.TurnStepCount >= 25 && turnErrs == 0 && !turnTainted &&
+			defaultSkill != "" && defaultSkill != "general" && !strings.HasPrefix(defaultSkill, "internal/") {
 			wfSig := fmt.Sprintf("high-step:%s", defaultSkill)
 			upsert(
 				FrictionWorkflowBloat,
@@ -1045,15 +1249,20 @@ func MineWithStats(rootDir, vaultDir string, since time.Duration) ([]FrictionEve
 }
 
 type skillWindowStats struct {
-	Turns        int
-	Errors       int
-	TotalTokens  int64
-	TokenSamples int
+	Turns           int
+	Errors          int
+	ErrorTurns      int
+	TotalTokens     int64
+	TokenSamples    int
+	UncachedSamples []int64
 }
 
 func (s *skillWindowStats) errorRate() float64 {
 	if s == nil || s.Turns <= 0 {
 		return 0
+	}
+	if s.ErrorTurns > 0 {
+		return float64(s.ErrorTurns) / float64(s.Turns)
 	}
 	return float64(s.Errors) / float64(s.Turns)
 }
@@ -1062,7 +1271,23 @@ func (s *skillWindowStats) meanTokens() float64 {
 	if s == nil || s.TokenSamples <= 0 {
 		return 0
 	}
+	if len(s.UncachedSamples) > 0 {
+		return medianInt64(s.UncachedSamples)
+	}
 	return float64(s.TotalTokens) / float64(s.TokenSamples)
+}
+
+func medianInt64(vals []int64) float64 {
+	if len(vals) == 0 {
+		return 0
+	}
+	cp := append([]int64(nil), vals...)
+	slices.Sort(cp)
+	n := len(cp)
+	if n%2 == 1 {
+		return float64(cp[n/2])
+	}
+	return float64(cp[n/2-1]+cp[n/2]) / 2.0
 }
 
 func summarizeDraftEditDiff(before, after string) string {
@@ -1154,7 +1379,7 @@ func mineTranscriptSteps(
 			continue
 		}
 
-		// Look ahead for recovery step
+		// Look ahead for recovery step (shell commands only — never capture conversational PLANNER_RESPONSE prose).
 		recovery := ""
 		wasted := 1
 		for j := i + 1; j < len(steps); j++ {
@@ -1164,10 +1389,6 @@ func mineTranscriptSteps(
 			}
 			if steps[j].CmdLine != "" && steps[j].CmdLine != s.CmdLine {
 				recovery = steps[j].CmdLine
-				break
-			}
-			if steps[j].Type == "PLANNER_RESPONSE" && strings.TrimSpace(steps[j].Content) != "" {
-				recovery = transcript.FirstLineExcerpt(steps[j].Content, 160)
 				break
 			}
 		}

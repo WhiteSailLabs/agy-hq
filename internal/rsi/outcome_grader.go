@@ -359,18 +359,46 @@ func ParseOutcomeGraderJSON(raw string) ([]GradedOutcomeEntry, bool) {
 	return valid, len(valid) > 0
 }
 
+// DefaultLearnedWindowDays bounds outcome-grader calibration to a rolling 30-day window (RFC-0044).
+const DefaultLearnedWindowDays = 30
+
 // SuggestTightenOnlyLearnedRules derives conservative `Downrank:` / `Suppress:` candidates strictly
 // from repeated negative-outcome (skill, scope) buckets with zero high_value_completed wins.
 func SuggestTightenOnlyLearnedRules(items []outbox.OutboxItem) []string {
+	return SuggestTightenOnlyLearnedRulesWindowed(items, 0, time.Time{})
+}
+
+// SuggestTightenOnlyLearnedRulesWindowed enforces a rolling lookback window (e.g. 30d) and requires
+// passive `ignored`-driven `Downrank:` candidates to span >= 2 distinct ISO weeks so a single busy
+// sprint cannot permanently silence a useful brief source (RFC-0044). Explicit negative feedback
+// (`false_positive_or_stale` / `user_corrected_or_rejected`, >= 3 within window) still calibrates promptly.
+func SuggestTightenOnlyLearnedRulesWindowed(items []outbox.OutboxItem, window time.Duration, now time.Time) []string {
 	type bucket struct {
 		falsePos int
 		ignored  int
 		wins     int
+		isoWeeks map[string]bool
+	}
+	var cutoff time.Time
+	if window > 0 {
+		if now.IsZero() {
+			now = time.Now().UTC()
+		}
+		cutoff = now.Add(-window)
 	}
 	counts := make(map[string]*bucket)
 	for _, it := range items {
 		grade := strings.ToLower(strings.TrimSpace(it.OutcomeGrade))
 		if grade == "" {
+			continue
+		}
+		var closedTS time.Time
+		if tsStr := itemClosedTS(it); tsStr != "" {
+			if parsed, pErr := time.Parse(time.RFC3339, tsStr); pErr == nil {
+				closedTS = parsed.UTC()
+			}
+		}
+		if !cutoff.IsZero() && !closedTS.IsZero() && closedTS.Before(cutoff) {
 			continue
 		}
 		key := strings.TrimSpace(it.SourceSkill)
@@ -382,8 +410,12 @@ func SuggestTightenOnlyLearnedRules(items []outbox.OutboxItem) []string {
 		}
 		b := counts[key]
 		if b == nil {
-			b = &bucket{}
+			b = &bucket{isoWeeks: make(map[string]bool)}
 			counts[key] = b
+		}
+		if !closedTS.IsZero() {
+			yr, wk := closedTS.ISOWeek()
+			b.isoWeeks[fmt.Sprintf("%04d-W%02d", yr, wk)] = true
 		}
 		switch grade {
 		case OutcomeFalsePositiveOrStale, OutcomeUserCorrectedRejected:
@@ -409,7 +441,10 @@ func SuggestTightenOnlyLearnedRules(items []outbox.OutboxItem) []string {
 		if b.falsePos >= 3 {
 			cand = fmt.Sprintf("Suppress: %s (auto-calibrated: %d false-positive/rejected, 0 completed)", k, b.falsePos)
 		} else if b.falsePos+b.ignored >= 3 {
-			cand = fmt.Sprintf("Downrank: %s (auto-calibrated: %d low-value outcomes, 0 completed)", k, b.falsePos+b.ignored)
+			// When windowed (production 30d path), require >= 2 distinct ISO weeks for passive-ignore Downrank.
+			if cutoff.IsZero() || len(b.isoWeeks) >= 2 {
+				cand = fmt.Sprintf("Downrank: %s (auto-calibrated: %d low-value outcomes, 0 completed)", k, b.falsePos+b.ignored)
+			}
 		}
 		if cand != "" && proactive.ValidateLearnedRules(cand) == nil {
 			out = append(out, cand)
@@ -537,7 +572,7 @@ func GradeClosedBriefs(ctx context.Context, vaultDir string, opts GradeOptions, 
 	rep.GradedCount = len(rep.Entries)
 
 	allAfter, _ := outbox.LoadAll(vaultDir)
-	rep.SuggestedRules = SuggestTightenOnlyLearnedRules(allAfter)
+	rep.SuggestedRules = SuggestTightenOnlyLearnedRulesWindowed(allAfter, DefaultLearnedWindowDays*24*time.Hour, now)
 	if opts.ApplyLearnedRules && len(rep.SuggestedRules) > 0 {
 		existing := proactive.LoadLearnedRules(vaultDir)
 		var lines []string

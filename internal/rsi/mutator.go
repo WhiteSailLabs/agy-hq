@@ -58,6 +58,7 @@ type ACEDeltaOp struct {
 // RSIHypothesis is a candidate self-improvement mutation persisted in local/memory/rsi/hypotheses/<id>.json.
 type RSIHypothesis struct {
 	ID                 string                `json:"id"`
+	ClusterKey         string                `json:"clusterKey,omitempty"`
 	ObservationIDs     []string              `json:"observationIds"`
 	SourceFingerprints []string              `json:"sourceFingerprints"`
 	Ring               MutationRing          `json:"ring"`
@@ -288,11 +289,16 @@ func pathStaysWithinDir(baseDir, targetPath string) bool {
 	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// ResolveTier1Target selects the Tier 1 personal mutation path for a named skillSlug inside vaultDir:
+// ResolveTier1Target selects the Tier 1 personal mutation path for an actively installed named
+// skillSlug inside vaultDir:
 // - Tier 1A: local/skills/<slug>/SKILL.md when installed in Vault user space (and not a Core OS skill)
-// - Tier 1B: local/memory/rsi/rules/<slug>.md for Core OS skills or plugin skills without a Vault SKILL.md
-// Quarantine skills and the retired "general" / internal/* catch-all are unconditionally rejected.
+// - Tier 1B: local/memory/rsi/rules/<slug>.md for active Core OS, extension-pack, or external plugin skills
+// Quarantine skills, uninstalled starter templates, and retired "general" / internal/* are rejected.
 func ResolveTier1Target(vaultDir, skillSlug string) (relTarget string, absTarget string, isOverlay bool, err error) {
+	return resolveTier1Target(vaultDir, skillSlug, true)
+}
+
+func resolveTier1Target(vaultDir, skillSlug string, requireInstalled bool) (relTarget string, absTarget string, isOverlay bool, err error) {
 	slug := strings.TrimSpace(skillSlug)
 	if slug == "" || slug == "general" || strings.HasPrefix(slug, "internal/") {
 		return "", "", false, fmt.Errorf("general.md overlay is retired; RSI rules must target a named skill slug (got %q; store cross-cutting preferences in Ring-3 memory)", skillSlug)
@@ -302,6 +308,9 @@ func ResolveTier1Target(vaultDir, skillSlug string) (relTarget string, absTarget
 	}
 	if extension.NonOverridableCoreSkills[slug] {
 		return "", "", false, fmt.Errorf("quarantine skill %q is non-overridable", slug)
+	}
+	if requireInstalled && !IsInstalledOrActiveSkill(vaultDir, slug) {
+		return "", "", false, fmt.Errorf("skill %q is not installed or active in Vault; install it first or route to a structural substrate", slug)
 	}
 	if !vault.IsCoreOSSkill(slug) {
 		skillsRoot := filepath.Join(vaultDir, "skills")
@@ -541,11 +550,15 @@ func activeTombstoneFingerprints(vaultDir string) map[string]bool {
 }
 
 // isCleanSingleLineFlagRepair returns true only when cmdPat and recovery share the same leading binary,
-// recovery is a concise single-line shell invocation (<= 140 chars), and contains no heredocs or chat prose.
+// recovery is a concise single-line shell invocation (<= 140 chars), contains no heredocs, ephemeral paths,
+// shell chains, cd prefixes, ad-hoc dev-loop commands, or chat prose.
 func isCleanSingleLineFlagRepair(cmdPat, recovery string) bool {
 	c := strings.TrimSpace(cmdPat)
 	r := strings.TrimSpace(recovery)
 	if c == "" || r == "" || len(r) > 140 || strings.Contains(r, "\n") || strings.Contains(r, "<<") {
+		return false
+	}
+	if reEphemeralPath.MatchString(r) || reShellChain.MatchString(r) || reCDPrefix.MatchString(r) || reDevLoopCmd.MatchString(r) {
 		return false
 	}
 	lowerR := strings.ToLower(r)
@@ -559,7 +572,12 @@ func isCleanSingleLineFlagRepair(cmdPat, recovery string) bool {
 	if len(cf) == 0 || len(rf) == 0 {
 		return false
 	}
-	return filepath.Base(cf[0]) == filepath.Base(rf[0]) && c != r
+	baseC := strings.ToLower(filepath.Base(cf[0]))
+	baseR := strings.ToLower(filepath.Base(rf[0]))
+	if baseC == "cd" || baseC == "export" || baseC == "echo" {
+		return false
+	}
+	return baseC == baseR && c != r
 }
 
 // HypothesizeWithOptions synthesizes either Tier 1 personal Vault mutations (default)
@@ -618,6 +636,13 @@ func HypothesizeWithOptions(rootDir, vaultDir string, targetObsID string, opts H
 			if isUserCorrection {
 				if distinctConvs < 1 {
 					continue
+				}
+				// Reject empty user_intervention rejection templates lacking substantive feedback.
+				if ev.Category == FrictionUserIntervention {
+					trimmedGuidance := strings.TrimSpace(reWrapperRejectLead.ReplaceAllString(strings.TrimSpace(ev.RecoveryAction), ""))
+					if len(trimmedGuidance) < 12 {
+						continue
+					}
 				}
 			} else if ev.Category == FrictionProactiveNoise {
 				// Proactive noise already has high statistical thresholds (>=4..5 resolved items)
@@ -1083,7 +1108,10 @@ func ListAdvisories(vaultDir string) []RSIAdvisory {
 				continue
 			}
 			distinctConvs := len(ev.ConversationIDs)
-			if distinctConvs < 2 && ev.OccurrenceCount < 2 {
+			if distinctConvs < 2 {
+				continue
+			}
+			if ev.Category == FrictionWorkflowBloat && (ev.SkillOrPkg == "" || ev.SkillOrPkg == "general") {
 				continue
 			}
 			if ev.Category == FrictionProactiveNoise && (ev.SkillOrPkg == "monitor" || extension.NonOverridableCoreSkills[ev.SkillOrPkg]) {

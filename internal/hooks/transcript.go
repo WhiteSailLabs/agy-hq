@@ -21,6 +21,8 @@ var (
 	reBgTimerDescLine      = regexp.MustCompile(`(?im)^Task Description:\s*Timer:\s*([^,\n]+)`)
 	reBgMsgSender          = regexp.MustCompile(`(?i)\bsender=([^\s\]]+)`)
 	reBgTaskTerminalStatus = regexp.MustCompile(`(?im)^Task:\s*([0-9a-zA-Z_-]+/task-\d+)\s*\r?\nStatus:\s*(DONE|ERROR|FAILED|CANCELED|CANCELLED|KILLED)\b`)
+	reDispatchSkillFlag    = regexp.MustCompile(`\bhq\s+dispatch\s+resolve\b[^\n]*--skill(?:=|\s+)(?:"|')?([a-z0-9][a-z0-9_-]{0,63})(?:"|')?`)
+	reSkillFilePath        = regexp.MustCompile(`(?i)(?:^|[/\\])skills[/\\]([a-z0-9][a-z0-9_-]{0,63})[/\\]skill\.md\b`)
 )
 
 type scheduleTimerCall struct {
@@ -87,6 +89,7 @@ func parseTimerDescriptionDuration(raw string) time.Duration {
 
 type transcriptTurnMetrics struct {
 	ToolsUsed                 []string
+	InvokedSkills             []string
 	FilesModified             []string
 	TurnFilesModified         []string // write_file / edit_file paths from the current turn only (sorted)
 	LastResponse              string
@@ -111,6 +114,7 @@ func parseTranscriptTurnMetrics(transcriptPath string, stepStartIdx int) (transc
 	}
 
 	toolSet := make(map[string]bool)
+	invokedSkillSet := make(map[string]bool)
 	fileSet := make(map[string]bool)
 	turnFileSet := make(map[string]bool)
 	pendingBgTasks := make(map[string]bool)
@@ -268,6 +272,26 @@ func parseTranscriptTurnMetrics(transcriptPath string, stepStartIdx int) (transc
 					if transcript.IsQuarantinedReadCmd(cmdStr) {
 						tm.TaintedCmdSeen = true
 					}
+					if inCurrentTurn {
+						for _, m := range reDispatchSkillFlag.FindAllStringSubmatch(cmdStr, -1) {
+							if len(m) == 2 {
+								if sk := strings.ToLower(strings.TrimSpace(m[1])); sk != "" {
+									invokedSkillSet[sk] = true
+								}
+							}
+						}
+					}
+				}
+			}
+			if inCurrentTurn && (tc.Name == "read_file" || tc.Name == "view_file") {
+				for _, argKey := range []string{"Path", "AbsolutePath"} {
+					if rawP, ok := tc.Args[argKey].(string); ok {
+						if m := reSkillFilePath.FindStringSubmatch(strings.Trim(strings.TrimSpace(rawP), `"`)); len(m) == 2 {
+							if sk := strings.ToLower(strings.TrimSpace(m[1])); sk != "" {
+								invokedSkillSet[sk] = true
+							}
+						}
+					}
 				}
 			}
 			if tc.Name == "schedule" {
@@ -350,6 +374,10 @@ func parseTranscriptTurnMetrics(transcriptPath string, stepStartIdx int) (transc
 	for k := range toolSet {
 		tm.ToolsUsed = append(tm.ToolsUsed, k)
 	}
+	for k := range invokedSkillSet {
+		tm.InvokedSkills = append(tm.InvokedSkills, k)
+	}
+	sort.Strings(tm.InvokedSkills)
 	for k := range fileSet {
 		tm.FilesModified = append(tm.FilesModified, k)
 	}

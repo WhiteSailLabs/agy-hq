@@ -22,28 +22,32 @@ import (
 // RSIArchiveRecord tracks an applied or rejected/reverted RSI mutation through its
 // post-apply canary window and negative-memory tombstone lifecycle.
 type RSIArchiveRecord struct {
-	ID                 string   `json:"id"`
-	RuleID             string   `json:"ruleId,omitempty"`
-	Origin             string   `json:"origin,omitempty"`
-	ModelScope         string   `json:"modelScope,omitempty"`
-	EditRationale      string   `json:"editRationale,omitempty"`
-	PredictedOutcome   string   `json:"predictedOutcome,omitempty"`
-	Ring               int      `json:"ring"`
-	Title              string   `json:"title"`
-	TargetFiles        []string `json:"targetFiles"`
-	SourceFingerprints []string `json:"sourceFingerprints"`
-	DiffSHA256         string   `json:"diffSha256"`
-	VaultSnapshotRef   string   `json:"vaultSnapshotRef,omitempty"`
-	AppliedAt          string   `json:"appliedAt"`
-	TargetCanaryRuns   int      `json:"targetCanaryRuns"` // 15 for high-freq tools; 3 for weekly/quarterly skills
-	SessionsObserved   int      `json:"sessionsObserved"`
-	HelpfulCount       int      `json:"helpfulCount"`
-	HarmfulCount       int      `json:"harmfulCount"`
-	BaselineErrorRate  float64  `json:"baselineErrorRate,omitempty"`
-	BaselineMeanTokens float64  `json:"baselineMeanTokens,omitempty"`
-	RejectionReason    string   `json:"rejectionReason,omitempty"`
-	RevertHypothesisID string   `json:"revertHypothesisId,omitempty"`
-	Status             string   `json:"status"` // "canary", "promoted", "reverted", "rejected", "archived"
+	ID                   string   `json:"id"`
+	ClusterKey           string   `json:"clusterKey,omitempty"`
+	Surface              string   `json:"surface,omitempty"`
+	RuleID               string   `json:"ruleId,omitempty"`
+	Origin               string   `json:"origin,omitempty"`
+	ModelScope           string   `json:"modelScope,omitempty"`
+	EditRationale        string   `json:"editRationale,omitempty"`
+	PredictedOutcome     string   `json:"predictedOutcome,omitempty"`
+	Ring                 int      `json:"ring"`
+	Title                string   `json:"title"`
+	TargetFiles          []string `json:"targetFiles"`
+	SourceFingerprints   []string `json:"sourceFingerprints"`
+	DiffSHA256           string   `json:"diffSha256"`
+	VaultSnapshotRef     string   `json:"vaultSnapshotRef,omitempty"`
+	AppliedAt            string   `json:"appliedAt"`
+	BurnInUntil          string   `json:"burnInUntil,omitempty"`
+	SurfaceCooldownUntil string   `json:"surfaceCooldownUntil,omitempty"`
+	TargetCanaryRuns     int      `json:"targetCanaryRuns"` // 15 for high-freq tools; 3 for weekly/quarterly skills
+	SessionsObserved     int      `json:"sessionsObserved"`
+	HelpfulCount         int      `json:"helpfulCount"`
+	HarmfulCount         int      `json:"harmfulCount"`
+	BaselineErrorRate    float64  `json:"baselineErrorRate,omitempty"`
+	BaselineMeanTokens   float64  `json:"baselineMeanTokens,omitempty"`
+	RejectionReason      string   `json:"rejectionReason,omitempty"`
+	RevertHypothesisID   string   `json:"revertHypothesisId,omitempty"`
+	Status               string   `json:"status"` // "canary", "promoted", "reverted", "rejected", "archived"
 }
 
 // ArchivePath returns local/memory/rsi/archive.jsonl.
@@ -838,32 +842,62 @@ func sanitizeAdvisorySlug(raw string) string {
 
 // CompactReport summarizes a `hq rsi compact` hygiene & legacy-reset pass.
 type CompactReport struct {
-	ArchivedDrafts     int  `json:"archivedDrafts"`
-	ArchivedCanaries   int  `json:"archivedCanaries"`
-	RemovedGeneralFile bool `json:"removedGeneralFile"`
-	ObservationsBefore int  `json:"observationsBefore"`
-	ObservationsAfter  int  `json:"observationsAfter"`
+	ArchivedDrafts          int  `json:"archivedDrafts"`
+	ArchivedStaleVerified   int  `json:"archivedStaleVerified,omitempty"`
+	ArchivedOrphanProposed  int  `json:"archivedOrphanProposed,omitempty"`
+	ArchivedCanaries        int  `json:"archivedCanaries"`
+	ArchivedPhantomOverlays int  `json:"archivedPhantomOverlays,omitempty"`
+	RemovedGeneralFile      bool `json:"removedGeneralFile"`
+	DecayedClusters         int  `json:"decayedClusters,omitempty"`
+	PrunedSingletonObs      int  `json:"prunedSingletonObs,omitempty"`
+	ObservationsBefore      int  `json:"observationsBefore"`
+	ObservationsAfter       int  `json:"observationsAfter"`
 }
 
-// Compact archives stale orphaned drafts (> maxDraftAge, default 7d), archives ghost canaries
-// whose target file/rule no longer exists on disk, removes retired general.md, and deduplicates
-// observations.jsonl under normalized v2 fingerprints (RFC-0029 Q4).
+const (
+	defaultCompactObsMaxRows       = 1000
+	defaultCompactSingletonTTLDays = 14
+	defaultCompactClusterDecayDays = 21
+)
+
+// Compact archives stale draft/failed/verified and orphaned proposed hypotheses (> maxDraftAge, default 7d),
+// archives ghost canaries and phantom overlays for uninstalled skills, removes retired general.md,
+// self-decays quiet clusters (>= 21d), prunes stale single-conv noise (> 14d), caps observations.jsonl
+// to <= 1,000 rows, and deduplicates under normalized v2 fingerprints with repaired min/max timestamps.
 func Compact(rootDir, vaultDir string, maxDraftAge time.Duration) (*CompactReport, error) {
 	if maxDraftAge <= 0 {
 		maxDraftAge = 7 * 24 * time.Hour
 	}
 	now := time.Now().UTC()
 	cutoff := now.Add(-maxDraftAge)
+	singletonCutoff := now.AddDate(0, 0, -defaultCompactSingletonTTLDays)
+	decayCutoff := now.AddDate(0, 0, -defaultCompactClusterDecayDays)
 	rep := &CompactReport{}
 
-	// 1. Archive stale draft / failed hypotheses into hypotheses/archived/
+	// Index active pending RSI proposal IDs so orphaned "proposed" hypotheses are detected accurately.
+	activePendingRSI := make(map[string]bool)
+	if pending, pErr := approvals.List(vaultDir); pErr == nil {
+		for _, p := range pending {
+			if p.Metadata != nil {
+				if rid := strings.TrimSpace(p.Metadata["rsiId"]); rid != "" {
+					activePendingRSI[rid] = true
+				}
+			}
+		}
+	}
+
+	// 1. Archive stale draft / failed / verified / orphaned proposed hypotheses into hypotheses/archived/
 	hyps, _ := ListHypotheses(vaultDir)
 	archHypDir := filepath.Join(HypothesesDir(vaultDir), "archived")
 	for _, h := range hyps {
-		if h.Status != "draft" && h.Status != "failed" && h.Status != "archived" {
+		if h.Status != "draft" && h.Status != "failed" && h.Status != "archived" && h.Status != "verified" && h.Status != "proposed" {
 			continue
 		}
-		stale := h.Status == "archived" || h.Status == "failed"
+		origStatus := h.Status
+		stale := origStatus == "archived" || origStatus == "failed"
+		if !stale && origStatus == "proposed" && !activePendingRSI[h.ID] {
+			stale = true
+		}
 		if !stale {
 			if ts, err := time.Parse(time.RFC3339, h.CreatedAt); err == nil && ts.Before(cutoff) {
 				stale = true
@@ -883,16 +917,24 @@ func Compact(rootDir, vaultDir string, maxDraftAge time.Duration) (*CompactRepor
 			return nil
 		})
 		rep.ArchivedDrafts++
+		if origStatus == "verified" {
+			rep.ArchivedStaleVerified++
+		} else if origStatus == "proposed" {
+			rep.ArchivedOrphanProposed++
+		}
 	}
 
-	// 2. Archive ghost canaries whose target files / rule blocks no longer exist on disk
+	// 2. Archive ghost canaries whose target files / rule blocks no longer exist on disk (or whose skill is uninstalled)
 	if recs, err := LoadArchive(vaultDir); err == nil && len(recs) > 0 {
 		changed := false
 		for i := range recs {
-			if recs[i].Status == "canary" && !ruleExistsOnDisk(rootDir, vaultDir, recs[i]) {
-				recs[i].Status = "archived"
-				rep.ArchivedCanaries++
-				changed = true
+			if recs[i].Status == "canary" {
+				sk := targetSkillFromFiles(recs[i].TargetFiles)
+				if !ruleExistsOnDisk(rootDir, vaultDir, recs[i]) || (sk != "" && !IsInstalledOrActiveSkill(vaultDir, sk)) {
+					recs[i].Status = "archived"
+					rep.ArchivedCanaries++
+					changed = true
+				}
 			}
 		}
 		if changed {
@@ -900,15 +942,41 @@ func Compact(rootDir, vaultDir string, maxDraftAge time.Duration) (*CompactRepor
 		}
 	}
 
-	// 3. Remove retired general.md overlay if present
-	genPath := filepath.Join(vaultDir, "memory", "rsi", "rules", "general.md")
+	// 3. Remove retired general.md overlay and archive phantom overlays for uninstalled skills
+	rulesDir := filepath.Join(vaultDir, "memory", "rsi", "rules")
+	genPath := filepath.Join(rulesDir, "general.md")
 	if _, err := os.Stat(genPath); err == nil {
 		if rErr := os.Remove(genPath); rErr == nil {
 			rep.RemovedGeneralFile = true
 		}
 	}
+	if entries, err := os.ReadDir(rulesDir); err == nil {
+		archRulesDir := filepath.Join(rulesDir, "archived")
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+				continue
+			}
+			slug := strings.TrimSuffix(e.Name(), ".md")
+			if slug == "general" || IsInstalledOrActiveSkill(vaultDir, slug) {
+				continue
+			}
+			src := filepath.Join(rulesDir, e.Name())
+			dst := filepath.Join(archRulesDir, e.Name())
+			if raw, rErr := os.ReadFile(src); rErr == nil {
+				_ = withRSILock(vaultDir, func() error {
+					if wErr := store.WriteAtomic(dst, raw, 0o600); wErr != nil {
+						return wErr
+					}
+					_ = os.Remove(src)
+					return nil
+				})
+				rep.ArchivedPhantomOverlays++
+			}
+		}
+	}
 
-	// 4. Deduplicate observations.jsonl by re-normalizing fingerprints under v2 normalization
+	// 4. Deduplicate observations.jsonl, repair min/max timestamps, decay quiet clusters (>=21d),
+	//    prune stale singleton noise (>14d), and cap to <= 1,000 highest-impact rows.
 	if obsList, err := LoadObservations(vaultDir); err == nil {
 		rep.ObservationsBefore = len(obsList)
 		byFP := make(map[string]*FrictionEvent, len(obsList))
@@ -920,6 +988,8 @@ func Compact(rootDir, vaultDir string, maxDraftAge time.Duration) (*CompactRepor
 			}
 			newFP := computeFingerprint(ev.Category, ev.SkillOrPkg, ev.ToolName, sig)
 			ev.Fingerprint = newFP
+			ev.FirstSeenAt, ev.LastSeenAt = mergeTimestampMinMax(ev.FirstSeenAt, ev.LastSeenAt, ev.FirstSeenAt)
+			ev.FirstSeenAt, ev.LastSeenAt = mergeTimestampMinMax(ev.FirstSeenAt, ev.LastSeenAt, ev.LastSeenAt)
 			if cur, ok := byFP[newFP]; ok {
 				cur.OccurrenceCount += ev.OccurrenceCount
 				if ev.WastedSteps > cur.WastedSteps {
@@ -930,11 +1000,13 @@ func Compact(rootDir, vaultDir string, maxDraftAge time.Duration) (*CompactRepor
 						cur.ConversationIDs = append(cur.ConversationIDs, cid)
 					}
 				}
-				if ev.LastSeenAt > cur.LastSeenAt {
-					cur.LastSeenAt = ev.LastSeenAt
+				cur.FirstSeenAt, cur.LastSeenAt = mergeTimestampMinMax(cur.FirstSeenAt, cur.LastSeenAt, ev.FirstSeenAt)
+				cur.FirstSeenAt, cur.LastSeenAt = mergeTimestampMinMax(cur.FirstSeenAt, cur.LastSeenAt, ev.LastSeenAt)
+				for _, d := range ev.ActiveDates {
+					cur.ActiveDates = addSortedUniqueDate(cur.ActiveDates, d)
 				}
-				if cur.FirstSeenAt == "" || (ev.FirstSeenAt != "" && ev.FirstSeenAt < cur.FirstSeenAt) {
-					cur.FirstSeenAt = ev.FirstSeenAt
+				for _, d := range ev.ConvStartDates {
+					cur.ConvStartDates = addSortedUniqueDate(cur.ConvStartDates, d)
 				}
 				if ev.Origin == "user_correction" {
 					cur.Origin = "user_correction"
@@ -946,6 +1018,8 @@ func Compact(rootDir, vaultDir string, maxDraftAge time.Duration) (*CompactRepor
 				continue
 			}
 			evCopy := ev
+			evCopy.ActiveDates = addSortedUniqueDate(evCopy.ActiveDates, evCopy.FirstSeenAt)
+			evCopy.ActiveDates = addSortedUniqueDate(evCopy.ActiveDates, evCopy.LastSeenAt)
 			if evCopy.FailureClass == "" || evCopy.TargetSubstrate == "" {
 				fc, sub := classifyFailureAndSubstrate(evCopy.Category, evCopy.SkillOrPkg, evCopy.CommandPattern, evCopy.ErrorExcerpt)
 				evCopy.FailureClass = fc
@@ -955,10 +1029,41 @@ func Compact(rootDir, vaultDir string, maxDraftAge time.Duration) (*CompactRepor
 			byFP[newFP] = &evCopy
 			order = append(order, newFP)
 		}
+
 		deduped := make([]FrictionEvent, 0, len(order))
 		for _, fp := range order {
-			deduped = append(deduped, *byFP[fp])
+			ev := *byFP[fp]
+			lastTS, hasLast := time.Parse(time.RFC3339, ev.LastSeenAt)
+			// Prune old single-conversation auto-mined noise (> 14d).
+			if ev.Status == "open" && ev.Origin != "user_correction" && len(ev.ConversationIDs) <= 1 && hasLast == nil && lastTS.Before(singletonCutoff) {
+				rep.PrunedSingletonObs++
+				continue
+			}
+			// Self-decay open emerging clusters quiet >= 21d.
+			if ev.Status == "open" && ev.Origin != "user_correction" && hasLast == nil && lastTS.Before(decayCutoff) {
+				ev.Status = "decayed"
+				rep.DecayedClusters++
+			}
+			deduped = append(deduped, ev)
 		}
+
+		// Bound observations.jsonl to <= 1,000 rows (preserving user_correction & applied first, then recency/impact).
+		if len(deduped) > defaultCompactObsMaxRows {
+			sort.SliceStable(deduped, func(i, j int) bool {
+				pi := compactObsPriority(deduped[i])
+				pj := compactObsPriority(deduped[j])
+				if pi != pj {
+					return pi > pj
+				}
+				if deduped[i].ImpactScore != deduped[j].ImpactScore {
+					return deduped[i].ImpactScore > deduped[j].ImpactScore
+				}
+				return deduped[i].LastSeenAt > deduped[j].LastSeenAt
+			})
+			rep.PrunedSingletonObs += len(deduped) - defaultCompactObsMaxRows
+			deduped = deduped[:defaultCompactObsMaxRows]
+		}
+
 		rep.ObservationsAfter = len(deduped)
 		if len(obsList) > 0 {
 			_ = SaveObservations(vaultDir, deduped)
@@ -966,6 +1071,22 @@ func Compact(rootDir, vaultDir string, maxDraftAge time.Duration) (*CompactRepor
 	}
 
 	return rep, nil
+}
+
+func compactObsPriority(ev FrictionEvent) int {
+	if ev.Origin == "user_correction" {
+		return 4
+	}
+	if ev.Status == "applied" || ev.Status == "hypothesized" {
+		return 3
+	}
+	if ev.Status == "open" && len(ev.ConversationIDs) >= 2 {
+		return 2
+	}
+	if ev.Status == "open" {
+		return 1
+	}
+	return 0
 }
 
 // StatusSummary summarizes the current state of the 4-stage RSI engine.
