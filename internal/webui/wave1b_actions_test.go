@@ -97,6 +97,9 @@ func TestWave1B_DraftReplyNoReplyRejectResearchPromptAndSplitButton(t *testing.T
 	if !strings.Contains(consoleHTML, "HQ_START_INTENT_CHIPS") || !strings.Contains(consoleHTML, "HQ_ROUTE_INTENT_CHIPS") {
 		t.Fatalf("expected Ring-0 static quick-intent chips in console.html")
 	}
+	if !strings.Contains(consoleHTML, "window.__hqReloadScheduled") || !strings.Contains(consoleHTML, "with custom note") {
+		t.Fatalf("expected buildCommit auto-reload guard and custom-note popover title in console.html")
+	}
 
 	postDraft := func(id string) *httptest.ResponseRecorder {
 		body, _ := json.Marshal(map[string]interface{}{"id": id, "itemRevision": 1, "direction": ""})

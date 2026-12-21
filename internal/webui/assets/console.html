@@ -3532,7 +3532,11 @@ async function openStartTaskPopover(anchorBtn, id, kind, rev, allowAnother) {
 }
 
 async function submitDraftReply(btn, id, rev, direction, label) {
-  if (btn) btn.disabled = true;
+  const origText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Queueing…';
+  }
   try {
     const out = await hqPostJSON('/api/prepared/draft-reply', {
       id: id,
@@ -3547,24 +3551,30 @@ async function submitDraftReply(btn, id, rev, direction, label) {
       await refreshState();
       return;
     }
-    const msg = (data && (data.message || data.error)) || (res.ok ? ('Queued ' + (label || 'draft reply') + ' for ' + id) : 'Draft reply failed');
+    const fallbackOk = 'Queued ' + (label || 'draft reply') + ' — finished draft will appear in SIGN';
+    const msg = (data && data.ok)
+      ? ((data.message ? (data.message + ' — draft will appear in SIGN') : fallbackOk))
+      : ((data && (data.error || data.message)) || 'Draft reply failed');
     if (data.ok) closeInlinePopover();
     showFlash(msg, !data.ok);
     await refreshState();
   } catch (err) {
     showFlash('Error: ' + (err && err.message ? err.message : 'Draft reply failed'), true);
   } finally {
-    if (btn) btn.disabled = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
   }
 }
 
 function openDraftReplyPopover(anchorBtn, id, rev, label) {
   const lbl = label || 'Draft reply';
   mountInlinePopover(anchorBtn, (pop) => {
-    pop.innerHTML = '<div><strong>' + escapeHTML(lbl) + '</strong></div>' +
-      '<div class="muted" style="font-size:11px;margin-top:4px">Runs in an isolated 1-thread sandbox and stages a SHA-256 draft in SIGN. Leave blank to draft strictly from this thread and your rules (card summary is never injected).</div>' +
-      '<textarea maxlength="500" data-draft-dir="1" placeholder="Optional direction (e.g. accept Thu 2pm, keep it brief)…"></textarea>' +
-      '<div class="nm-route-hint"><span>Optional (max 500 chars)</span><span data-draft-count="1">0/500</span></div>' +
+    pop.innerHTML = '<div><strong>' + escapeHTML(lbl) + ' with custom note</strong></div>' +
+      '<div class="muted" style="font-size:11px;margin-top:4px">Generates a new SHA-256 draft in SIGN from this thread + read-only research. Add optional steering below, or click ' + escapeHTML(lbl) + ' directly for 1-click auto-drafting.</div>' +
+      '<textarea maxlength="500" data-draft-dir="1" placeholder="Optional steering note (e.g. assign back to Pod 1, or ask to snooze until Jan)…"></textarea>' +
+      '<div class="nm-route-hint"><span>Optional steering (max 500 chars)</span><span data-draft-count="1">0/500</span></div>' +
       '<div class="pop-actions">' +
       '<button type="button" class="btn btn-secondary btn-sm" data-draft-cancel="1">Cancel</button>' +
       '<button type="button" class="btn btn-primary-nm btn-sm" data-draft-submit="1">' + escapeHTML(lbl) + '</button>' +
@@ -4638,6 +4648,18 @@ function renderAllFromState(state) {
     if (bootCommit && state.buildCommit !== bootCommit) {
       bc.textContent = bootCommit + ' (reload for ' + state.buildCommit + ')';
       bc.style.color = 'var(--hq-warn-fg)';
+      const ae = document.activeElement;
+      const aeTag = ae ? String(ae.tagName || '').toUpperCase() : '';
+      const userEditing = Boolean(ae && (aeTag === 'TEXTAREA' || aeTag === 'INPUT' || aeTag === 'SELECT' || ae.isContentEditable));
+      if (!window.__hqReloadScheduled && !document.querySelector('.hq-popover') && !userEditing) {
+        window.__hqReloadScheduled = true;
+        window.location.reload();
+        return;
+      }
+      if (!window.__hqReloadNotified) {
+        window.__hqReloadNotified = true;
+        showFlash('Console updated to ' + state.buildCommit + ' — will reload once you finish editing.', false);
+      }
     } else {
       bc.textContent = state.buildCommit;
       bc.style.color = '';
