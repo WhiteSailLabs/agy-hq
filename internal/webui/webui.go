@@ -85,6 +85,7 @@ type DashboardState struct {
 	TodayTurns           []hooks.JournalEntry           `json:"todayTurns"`
 	Health               []doctor.CheckResult           `json:"health"`
 	PipelineHealth       kernel.PipelineHealthReport    `json:"pipelineHealth"`
+	RSIEvolution         RSIEvolutionDashboard          `json:"rsiEvolution,omitempty"`
 	ProactiveV3          ProactiveV3State               `json:"proactiveV3,omitempty"`
 	NeedsMe              *NeedsMeClientPayload          `json:"needsMe,omitempty"`
 	NeedsMeHTML          string                         `json:"needsMeHTML,omitempty"`
@@ -617,6 +618,7 @@ func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) *http.ServeM
 	registerProactiveV3Routes(mux, vaultDir, csrfToken)
 	registerMemoryRoutes(mux, vaultDir, csrfToken)
 	registerVoiceCallRoutes(mux, vaultDir, csrfToken)
+	registerRSIEvolutionRoutes(mux, vaultDir, csrfToken)
 	mux.HandleFunc("/api/watch/poll", handleWatchPoll(vaultDir, csrfToken))
 	mux.HandleFunc("/api/prepared/research", handlePreparedResearch(vaultDir, csrfToken))
 	registerCSRFPost(mux, vaultDir, csrfToken, "/api/mobile/revoke-all", false, func(_ postActionPayload) csrfPostResult {
@@ -856,6 +858,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		Quota:          quota,
 		Observability:  obsSum,
 		Memory:         BuildMemoryDashboard(vaultDir, now),
+		RSIEvolution:   BuildRSIEvolutionDashboard(vaultDir, now),
 		Pending:        pending,
 		Schedules:      schedules,
 		ActiveSpaces:   activeSpaces,

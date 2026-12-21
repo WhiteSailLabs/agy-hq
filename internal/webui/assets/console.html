@@ -1401,6 +1401,92 @@
   {{end}}
   {{end}}
 
+  <div id="ops-rsi-evolution-section">
+    <h2>
+      <span>RSI Multi-Horizon Evolution (<span id="ops-rsi-evo-count">{{.RSIEvolution.PendingCount}}</span> pending)</span>
+      <span class="muted h2-sub">{{.RSIEvolution.GovernanceMode}} · {{.RSIEvolution.CadenceDays}}d cadence · {{.RSIEvolution.CooldownDays}}d cooldown · zero SIGN clutter</span>
+    </h2>
+    <div class="card" style="margin-bottom:10px">
+      <div class="meta-row">
+        <div>
+          <strong>Clocks:</strong>
+          <span class="muted">Shadow: <code>{{if .RSIEvolution.Cursor.LastWeeklyShadowAt}}{{.RSIEvolution.Cursor.LastWeeklyShadowAt}}{{else}}pending{{end}}</code> · Brief: <code>{{if .RSIEvolution.Cursor.LastBiWeeklyPublishAt}}{{.RSIEvolution.Cursor.LastBiWeeklyPublishAt}}{{else}}pending{{end}}</code></span>
+        </div>
+        <div class="mem-badges">
+          <span class="badge badge-info">Weekly Replay Budget: {{.RSIEvolution.Cursor.WeeklyGateCallsUsed}}/{{.RSIEvolution.MaxGateCalls}}</span>
+          {{if .RSIEvolution.Cursor.LastError}}<span class="badge badge-warn">Last Note: {{.RSIEvolution.Cursor.LastError}}</span>{{end}}
+        </div>
+      </div>
+    </div>
+    {{if .RSIEvolution.Packets}}
+      {{range .RSIEvolution.Packets}}
+      <div class="card" data-evo-id="{{.ID}}" style="margin-bottom:10px">
+        <div class="meta-row">
+          <div>
+            <span class="badge badge-info">{{.Substrate}}</span>
+            <strong>{{.Title}}</strong>
+          </div>
+          <span class="badge {{if eq .Status "pending"}}badge-warn{{else if eq .Status "adopted"}}badge-pass{{else}}badge-info{{end}}">{{.Status}}</span>
+        </div>
+        <div class="muted" style="font-size:12px;margin-top:6px">
+          <strong>Persistence:</strong> {{.Persistence.DistinctStartDays}} start day(s) across {{.Persistence.DistinctISOWeeks}} ISO week(s) · {{.Persistence.DistinctConvs}} conv(s) ({{.Persistence.TotalOccurrences}}×) · surface <code>{{.Surface}}</code>
+        </div>
+        <div style="font-size:12.5px;margin-top:6px"><strong>Root Cause:</strong> {{.RootCauseSummary}}</div>
+        <div style="font-size:12.5px;margin-top:4px"><strong>Change:</strong> {{.BeforeAfterSummary}}</div>
+        <div class="muted" style="font-size:12px;margin-top:4px"><strong>Scope:</strong> {{.BlastRadius}}</div>
+        <div style="font-size:12px;margin-top:6px">
+          <strong>Offline Paired Replay (drift = 0):</strong>
+          <code>{{.ReplayScorecard.FailFixed}}/{{.ReplayScorecard.FailTotal}}</code> failures fixed ·
+          <code>{{.ReplayScorecard.PassRegressions}}/{{.ReplayScorecard.PassTotal}}</code> healthy regressions
+          {{if gt .ReplayScorecard.ProbesTotal 0}} · <code>{{.ReplayScorecard.ProbesPassed}}/{{.ReplayScorecard.ProbesTotal}}</code> Evolve-IPI probes{{end}}
+          · est. <strong>{{printf "%.1f" .ReplayScorecard.EstTurnsSavedPerWeek}} turns/wk</strong> (~{{printf "%.1f" .ReplayScorecard.EstMinsSavedPerWeek}} min/wk saved)
+        </div>
+        {{if .SessionReceipts}}
+        <div class="muted" style="font-size:11.5px;margin-top:4px">
+          <strong>Receipts:</strong>
+          {{range $i, $r := .SessionReceipts}}{{if $i}} · {{end}}<code>{{$r.Date}}</code> {{$r.Title}}{{end}}
+        </div>
+        {{end}}
+        <div class="muted" style="font-size:11.5px;margin-top:4px">{{.StabilityCommitment}}</div>
+        {{if eq .Status "pending"}}
+        <div class="actions" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+          {{if not $.MobileMode}}
+          <button type="button" class="btn btn-primary btn-sm" data-hq-action="rsi-evo-adopt" data-id="{{.ID}}">Adopt / Spawn Fix</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-hq-action="rsi-evo-watch" data-id="{{.ID}}">Keep Watching (14d)</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-hq-action="rsi-evo-dismiss" data-id="{{.ID}}">Dismiss — Intended</button>
+          {{else}}
+          <span class="muted" style="font-size:11px">Desktop-only decision (:4242 or <code>hq rsi evolution</code>)</span>
+          {{end}}
+        </div>
+        {{end}}
+      </div>
+      {{end}}
+    {{else}}
+      <div class="card muted" style="margin-bottom:10px">No replay-verified Evolution Packets pending (zero chatter until a multi-week cluster clears offline paired replay).</div>
+    {{end}}
+    {{if .RSIEvolution.Scorecards}}
+    <div class="tok-table-wrap" style="margin-bottom:14px">
+      <table class="tok-table">
+        <thead>
+          <tr><th>Adopted Rule / Surface</th><th>Age</th><th class="num">Causal Recurrence</th><th class="num">DiD Err Δ</th><th class="num">DiD Unc Tok Δ</th><th>Action</th></tr>
+        </thead>
+        <tbody>
+          {{range .RSIEvolution.Scorecards}}
+          <tr>
+            <td><code>{{.ArchiveID}}</code> · <span class="muted">{{.Surface}}</span></td>
+            <td>{{.DaysSinceAdoption}}d</td>
+            <td class="num">{{.CausalRecurrenceCount}}×</td>
+            <td class="num">{{printf "%+.1f" .DiDErrorDeltaPP}} pp</td>
+            <td class="num">{{printf "%+.0f" .DiDMedianUncTokDelta}}</td>
+            <td>{{if not $.MobileMode}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="rsi-rollback" data-id="{{.ArchiveID}}">Undo &amp; Tombstone</button>{{else}}<span class="muted">Desktop only</span>{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{end}}
+  </div>
+
   <div id="ops-would-route-section">
     <h2><span>Routing Dry-Run (<span id="ops-would-route-count">{{len .NeedsMeView.WouldRoute}}</span>)</span><span class="muted h2-sub">Read-Time Anchor Projection · RFC-0040</span></h2>
     <div id="ops-would-route-body">
@@ -3729,6 +3815,30 @@ document.addEventListener('click', function(ev) {
   }
   if (act === 'watch-poll') {
     triggerWatchPoll(btn, btn.getAttribute('data-connector') || '');
+    return;
+  }
+  if (act === 'rsi-evo-adopt' || act === 'rsi-evo-watch' || act === 'rsi-evo-dismiss' || act === 'rsi-rollback') {
+    if (!id) return;
+    const epMap = {
+      'rsi-evo-adopt': '/api/rsi/evolution/adopt',
+      'rsi-evo-watch': '/api/rsi/evolution/watch',
+      'rsi-evo-dismiss': '/api/rsi/evolution/dismiss',
+      'rsi-rollback': '/api/rsi/rollback',
+    };
+    btn.disabled = true;
+    hqFetch(epMap[act], {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-HQ-CSRF-Token': CSRF_TOKEN },
+      body: JSON.stringify({ id: id, csrf_token: CSRF_TOKEN }),
+    }).then(r => r.json()).then(data => {
+      if (data && data.ok) {
+        if (typeof showToast === 'function') showToast(data.message || 'Updated', 'ok');
+        setTimeout(() => window.location.reload(), 400);
+      } else {
+        btn.disabled = false;
+        if (typeof showToast === 'function') showToast((data && data.error) || 'Action failed', 'error');
+      }
+    }).catch(() => { btn.disabled = false; });
     return;
   }
   if (act === 'start-task' && id) {

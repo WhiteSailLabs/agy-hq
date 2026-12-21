@@ -1,6 +1,6 @@
 # RFC-0044: Multi-Horizon RSI Evolution — Persistence Filtering, Structural Substrates, Offline Paired Replay & Bi-Weekly Decision Packets
 
-- **Status:** Proposed Phase 1 RFC (Owner Decisions D1–D4 Locked; Awaiting Final Spec Review Before Phase 2 Code)
+- **Status:** Implemented (PRs 1–4 Complete; `CUJ-72` & Full CI Verified)
 - **Date:** 2026-12-21
 - **Baseline:** `agy-hq` `main` @ `cf3149b` (`v0.4.1-dev`, Vault schema `v16`) · Pure Go stdlib (`0` external deps)
 - **Companion Research:** [36 — Forensic Audit: Short-Horizon Oscillation, Non-Stationary Canaries & Why Human-Gated RSI Failed in Production](../research/36_rsi_governance_and_verification_failure_audit.md)

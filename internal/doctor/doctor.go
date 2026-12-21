@@ -640,14 +640,41 @@ func RunWithObs(vaultDir string, precomputedObs *obs.DashboardSummary) []CheckRe
 		})
 	}
 
-	// 20. Check RSI v2 Engine Health (RFC-0029)
+	// 20. Check Multi-Horizon RSI Evolution Health (RFC-0029 + RFC-0044)
 	rsiSt := rsi.GetStatus("", vaultDir)
+	rsiCfg := rsi.LoadGovernanceConfig(vaultDir)
+	rsiCur := rsi.LoadEvolutionCursor(vaultDir)
+	rsiPkts, _ := rsi.ListEvolutionPackets(vaultDir, false)
+	pendingEvo := 0
+	for _, p := range rsiPkts {
+		if p.Status == "pending" {
+			pendingEvo++
+		}
+	}
 	var rsiWarns []string
 	if _, err := os.Stat(filepath.Join(vaultDir, "memory", "rsi", "rules", "general.md")); err == nil {
 		rsiWarns = append(rsiWarns, "retired general.md overlay present (run 'hq rsi compact')")
 	}
-	if rsiSt.ActiveSkillRules > rsi.MaxGlobalActiveRules {
-		rsiWarns = append(rsiWarns, fmt.Sprintf("active rules %d > %d cap", rsiSt.ActiveSkillRules, rsi.MaxGlobalActiveRules))
+	if rulesEntries, rErr := os.ReadDir(filepath.Join(vaultDir, "memory", "rsi", "rules")); rErr == nil {
+		phantomCount := 0
+		for _, re := range rulesEntries {
+			if re.IsDir() || !strings.HasSuffix(re.Name(), ".md") {
+				continue
+			}
+			slug := strings.TrimSuffix(re.Name(), ".md")
+			if slug != "general" && !rsi.IsInstalledOrActiveSkill(vaultDir, slug) {
+				phantomCount++
+			}
+		}
+		if phantomCount > 0 {
+			rsiWarns = append(rsiWarns, fmt.Sprintf("%d phantom uninstalled-skill overlay(s) present (run 'hq rsi compact')", phantomCount))
+		}
+	}
+	if rsiSt.ActiveSkillRules > rsiCfg.MaxGlobalPromptRules {
+		rsiWarns = append(rsiWarns, fmt.Sprintf("active rules %d > %d cap", rsiSt.ActiveSkillRules, rsiCfg.MaxGlobalPromptRules))
+	}
+	if rsiCur.LastError != "" && rsiCfg.GovernanceMode == rsi.ModeMultiHorizonEvolution {
+		rsiWarns = append(rsiWarns, "last weekly replay note: "+rsiCur.LastError)
 	}
 	for _, rec := range rsiSt.Archive {
 		if rec.Status == "canary" && rec.HarmfulCount >= 2 {
@@ -664,8 +691,8 @@ func RunWithObs(vaultDir string, precomputedObs *obs.DashboardSummary) []CheckRe
 		results = append(results, CheckResult{
 			Name:   "RSI Engine Health",
 			Status: "PASS",
-			Detail: fmt.Sprintf("rules=%d/%d · canaries=%d · promoted=%d · tombstones=%d · advisories=%d",
-				rsiSt.ActiveSkillRules, rsi.MaxGlobalActiveRules, rsiSt.ActiveCanaries, rsiSt.PromotedPatches, rsiSt.RejectedTombstone, rsiSt.AdvisoryCount),
+			Detail: fmt.Sprintf("mode=%s · evolutionPending=%d · rules=%d/%d · promoted=%d · tombstones=%d",
+				rsiCfg.GovernanceMode, pendingEvo, rsiSt.ActiveSkillRules, rsiCfg.MaxGlobalPromptRules, rsiSt.PromotedPatches, rsiSt.RejectedTombstone),
 		})
 	}
 

@@ -153,6 +153,25 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 		st.NeedsMe = &nmCopy
 	}
 
+	if len(in.RSIEvolution.Packets) > 0 {
+		evoCopy := in.RSIEvolution
+		pkts := append(in.RSIEvolution.Packets[:0:0], in.RSIEvolution.Packets...)
+		for i := range pkts {
+			pkts[i].RootCauseSummary = scrubPathText(pkts[i].RootCauseSummary)
+			pkts[i].BeforeAfterSummary = scrubPathText(pkts[i].BeforeAfterSummary)
+			pkts[i].BlastRadius = scrubPathText(pkts[i].BlastRadius)
+			pkts[i].UnifiedDiffPreview = scrubPathText(pkts[i].UnifiedDiffPreview)
+			pkts[i].SpawnPrompt = scrubPathText(pkts[i].SpawnPrompt)
+			if strictRedacted {
+				pkts[i].UnifiedDiffPreview = ""
+				pkts[i].SpawnPrompt = ""
+				pkts[i].SessionReceipts = nil
+			}
+		}
+		evoCopy.Packets = pkts
+		st.RSIEvolution = evoCopy
+	}
+
 	if strictRedacted {
 		mem := in.Memory
 		mem.ActivePriorities = nil
