@@ -2165,6 +2165,9 @@ func TestCUJ17_AgentRSIMiningVerificationAndApproval(t *testing.T) {
 	if out, err := env.run("", "init"); err != nil {
 		t.Fatalf("hq init failed: %v (%s)", err, out)
 	}
+	if out, err := env.run("", "skill", "add", "gchat"); err != nil {
+		t.Fatalf("hq skill add gchat failed: %v (%s)", err, out)
+	}
 
 	// 1. Verify Phase 1 Telemetry Hardening (Defects A, B, C):
 	//    - Defect A: read_file output containing literal "Command exited with code 1" must NOT count as a tool error
