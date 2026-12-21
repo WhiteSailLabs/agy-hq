@@ -506,6 +506,42 @@ func Init(vaultDir, templateDir string) ([]string, error) {
 	return created, nil
 }
 
+// DefaultStaleGitIndexLockTTL is the inactivity age threshold after which CommitVault
+// may safely reclaim an abandoned regular-file .git/index.lock on lock contention.
+const DefaultStaleGitIndexLockTTL = 15 * time.Minute
+
+func isGitIndexLockError(output string) bool {
+	lower := strings.ToLower(output)
+	return strings.Contains(lower, "index.lock") &&
+		(strings.Contains(lower, "file exists") || strings.Contains(lower, "unable to create"))
+}
+
+func reclaimStaleGitIndexLock(vaultDir string, now time.Time) bool {
+	lockPath := filepath.Join(vaultDir, ".git", "index.lock")
+	info, err := os.Lstat(lockPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if now.Sub(info.ModTime()) < DefaultStaleGitIndexLockTTL {
+		return false
+	}
+	return os.Remove(lockPath) == nil
+}
+
+func runVaultGitWithStaleLockRetry(vaultDir string, now time.Time, args ...string) ([]byte, error) {
+	out, err := SanitizedGitCommand(vaultDir, args...).CombinedOutput()
+	if err == nil {
+		return out, nil
+	}
+	if isGitIndexLockError(string(out)) && reclaimStaleGitIndexLock(vaultDir, now) {
+		return SanitizedGitCommand(vaultDir, args...).CombinedOutput()
+	}
+	return out, err
+}
+
 // CommitVault stages and commits all pending changes inside the private Vault git repository.
 func CommitVault(vaultDir, message string) (bool, error) {
 	gitDir := filepath.Join(vaultDir, ".git")
@@ -522,10 +558,11 @@ func CommitVault(vaultDir, message string) (bool, error) {
 	if strings.TrimSpace(message) == "" {
 		message = fmt.Sprintf("chore(memory): consolidate vault %s", time.Now().Format("2006-01-02"))
 	}
-	if out, err := SanitizedGitCommand(vaultDir, "add", "-A").CombinedOutput(); err != nil {
+	now := time.Now()
+	if out, err := runVaultGitWithStaleLockRetry(vaultDir, now, "add", "-A"); err != nil {
 		return false, fmt.Errorf("git add: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
-	if out, err := SanitizedGitCommand(vaultDir, "commit", "-m", message).CombinedOutput(); err != nil {
+	if out, err := runVaultGitWithStaleLockRetry(vaultDir, now, "commit", "-m", message); err != nil {
 		return false, fmt.Errorf("git commit: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return true, nil

@@ -66,5 +66,5 @@ description: >-
      ```sh
      hq memory commit --message="chore(memory): nightly dreaming consolidation YYYY-MM-DD" --verification=full
      ```
-   - Use `--verification=partial` or `--verification=skipped` with `--note="..."` if any transcripts were unavailable. If this exits `5` (`DREAM_STALE_PLAN`), stop immediately with zero output.
+   - Use `--verification=partial` or `--verification=skipped` with `--note="..."` if any transcripts were unavailable. If this exits `5` (`DREAM_STALE_PLAN`), stop immediately with zero output. If it fails for another unrecoverable reason, file one `hq outbox add --tier=brief_rollup --critical --skill=sleep-consolidate --title="..." --summary="..."` item (which surfaces to the Morning Brief under `silent_delivery_ceiling`) and end cleanly without chat output.
    - **Silent Turn Finish:** End the turn cleanly without emitting chat responses, status banners, or completion summaries.

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestMemoryEngine_TopicDiscoveryAndFactLifecycle(t *testing.T) {
@@ -76,5 +77,45 @@ func TestMemoryEngine_TopicDiscoveryAndFactLifecycle(t *testing.T) {
 	}
 	if len(rep.StaleReferences) != 1 {
 		t.Fatalf("expected 1 stale reference for legacy-closed-task, got %+v", rep.StaleReferences)
+	}
+}
+
+func TestAuditMemoryOverdueTTLClearsAfterCompactFacts(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Now().UTC()
+	pastExpiry := now.Add(-48 * time.Hour).Format(time.RFC3339)
+
+	// Seed an uncompacted fact whose ExpiresAt has already elapsed (valid_to: null on disk).
+	_, _, err := AddFactWithOptions(vaultDir, AddFactOptions{
+		ID:        "fact-overdue-1",
+		Topic:     "events",
+		Statement: "Expired team demo",
+		ExpiresAt: pastExpiry,
+		Verified:  true,
+		Now:       now.Add(-72 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("AddFactWithOptions: %v", err)
+	}
+
+	// Before CompactFacts, AuditMemory must flag 1 unmaterialized overdue-TTL fact.
+	beforeRep, err := AuditMemory(vaultDir, nil)
+	if err != nil {
+		t.Fatalf("AuditMemory before compact: %v", err)
+	}
+	if beforeRep.OverdueTTLFactCount != 1 || beforeRep.ExpiredFactCount != 1 || beforeRep.ActiveFactCount != 0 {
+		t.Fatalf("before CompactFacts: want overdue=1 expired=1 active=0, got %+v", beforeRep)
+	}
+
+	// CompactFacts materializes valid_to = expires_at onto disk; OverdueTTLFactCount must drop to 0.
+	if _, _, err := CompactFacts(vaultDir); err != nil {
+		t.Fatalf("CompactFacts: %v", err)
+	}
+	afterRep, err := AuditMemory(vaultDir, nil)
+	if err != nil {
+		t.Fatalf("AuditMemory after compact: %v", err)
+	}
+	if afterRep.OverdueTTLFactCount != 0 || afterRep.ExpiredFactCount != 1 || afterRep.ActiveFactCount != 0 {
+		t.Fatalf("after CompactFacts: want overdue=0 expired=1 active=0, got %+v", afterRep)
 	}
 }

@@ -535,7 +535,7 @@ func EvaluateDreamLiveness(vaultDir string, now time.Time) DreamLivenessReport {
 
 	loc := now.Location()
 	activeDates := make(map[string]bool)
-	taintCache := make(map[string]bool)
+	batchTaint := taint.NewBatchChecker(vaultDir)
 	_ = WalkJournals(vaultDir, walkSince, false, func(_ string, rec JournalRecord) bool {
 		if rec.TaintedSession {
 			return true
@@ -554,12 +554,7 @@ func EvaluateDreamLiveness(vaultDir string, now time.Time) DreamLivenessReport {
 			return true
 		}
 		if cid := strings.TrimSpace(rec.ConversationID); cid != "" {
-			tainted, seen := taintCache[cid]
-			if !seen {
-				_, tainted = taint.Check(vaultDir, cid)
-				taintCache[cid] = tainted
-			}
-			if tainted {
+			if batchTaint.IsTainted(cid) {
 				return true
 			}
 		}

@@ -61,20 +61,9 @@ func CurrentSchemaStateVersion(vaultDir string) int {
 
 // SnapshotVault commits any uncommitted changes in local/.git as a restore point before migration/upgrade.
 func SnapshotVault(vaultDir, reason string) bool {
-	gitDir := filepath.Join(vaultDir, ".git")
-	if _, err := os.Stat(gitDir); err != nil {
-		return false
-	}
-	statusOut, err := SanitizedGitCommand(vaultDir, "status", "--porcelain").Output()
-	if err != nil || len(strings.TrimSpace(string(statusOut))) == 0 {
-		return false
-	}
-	_ = SanitizedGitCommand(vaultDir, "add", "-A").Run()
 	msg := fmt.Sprintf("chore(vault): pre-upgrade snapshot (%s)", reason)
-	if err := SanitizedGitCommand(vaultDir, "commit", "-m", msg).Run(); err != nil {
-		return false
-	}
-	return true
+	committed, err := CommitVault(vaultDir, msg)
+	return err == nil && committed
 }
 
 // Migrate performs idempotent, non-destructive schema and template migrations on local/.

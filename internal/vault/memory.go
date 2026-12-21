@@ -233,13 +233,18 @@ func LoadFactsState(vaultDir string) (active []Fact, expired []Fact, rawLines in
 // LoadFactsStateAt reads local/memory/facts.jsonl lock-free, deduplicating records by Fact.ID
 // and treating records with valid_to != nil or now > expires_at as expired in 0 tokens.
 func LoadFactsStateAt(vaultDir string, now time.Time) (active []Fact, expired []Fact, rawLines int, err error) {
+	active, expired, _, rawLines, err = loadFactsStateDetailedAt(vaultDir, now)
+	return active, expired, rawLines, err
+}
+
+func loadFactsStateDetailedAt(vaultDir string, now time.Time) (active []Fact, expired []Fact, overdueUnmaterialized int, rawLines int, err error) {
 	factsPath := filepath.Join(vaultDir, "memory", "facts.jsonl")
 	f, err := os.Open(factsPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil, 0, nil
+			return nil, nil, 0, 0, nil
 		}
-		return nil, nil, 0, err
+		return nil, nil, 0, 0, err
 	}
 	defer f.Close()
 
@@ -293,7 +298,7 @@ func LoadFactsStateAt(vaultDir string, now time.Time) (active []Fact, expired []
 		byKey[k] = item
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, nil, rawLines, err
+		return nil, nil, 0, rawLines, err
 	}
 
 	for _, k := range order {
@@ -301,6 +306,9 @@ func LoadFactsStateAt(vaultDir string, now time.Time) (active []Fact, expired []
 		if isFactExpiredAt(item, now) {
 			if item.ValidTo == nil || strings.TrimSpace(*item.ValidTo) == "" {
 				exp := strings.TrimSpace(item.ExpiresAt)
+				if exp != "" {
+					overdueUnmaterialized++
+				}
 				item.ValidTo = &exp
 			}
 			expired = append(expired, item)
@@ -309,7 +317,7 @@ func LoadFactsStateAt(vaultDir string, now time.Time) (active []Fact, expired []
 			active = append(active, item)
 		}
 	}
-	return active, expired, rawLines, nil
+	return active, expired, overdueUnmaterialized, rawLines, nil
 }
 
 // writeCanonicalFactsLocked atomically rewrites local/memory/facts.jsonl with 0600 permissions.
@@ -1415,21 +1423,15 @@ func auditMemoryInternal(vaultDir string, completedTaskSlugs []string, now time.
 		}
 	}
 
-	activeFacts, expiredFacts, rawFactLines, err := LoadFactsStateAt(vaultDir, now)
+	activeFacts, expiredFacts, overdueTTL, rawFactLines, err := loadFactsStateDetailedAt(vaultDir, now)
 	if err != nil {
 		return nil, memoryAuditData{}, err
 	}
 
-	overdueTTL := 0
 	var missingTTLEvents []string
 	for _, f := range activeFacts {
 		if strings.TrimSpace(f.ExpiresAt) == "" && StatementHasCalendarDate(f.Statement) {
 			missingTTLEvents = append(missingTTLEvents, f.ID)
-		}
-	}
-	for _, f := range expiredFacts {
-		if strings.TrimSpace(f.ExpiresAt) != "" && (f.ValidTo == nil || *f.ValidTo == f.ExpiresAt) {
-			overdueTTL++
 		}
 	}
 

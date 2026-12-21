@@ -541,6 +541,21 @@ func TestHandleStopSilentViolationOnlyCountsAutoWorkers(t *testing.T) {
 	if dr, ok := vault.LoadDreamRun(vaultDir); !ok || dr.SilentViolations != 1 {
 		t.Fatalf("expected [Auto] dream holder SilentViolations=1, got ok=%v run=%+v", ok, dr)
 	}
+
+	// 3. [Auto] sleep-consolidate holder yielding mid-turn while waiting on background tasks
+	// (fullyIdle=false) MUST NOT increment SilentViolations.
+	stopBgYieldIn, _ := json.Marshal(map[string]interface{}{
+		"conversationId": autoConv,
+		"lastResponse":   "Waiting on background compaction task before commit.",
+		"fullyIdle":      false,
+	})
+	out.Reset()
+	if err := HandleStop(bytes.NewReader(stopBgYieldIn), &out, vaultDir); err != nil {
+		t.Fatalf("HandleStop auto bg yield: %v", err)
+	}
+	if dr, ok := vault.LoadDreamRun(vaultDir); !ok || dr.SilentViolations != 1 {
+		t.Fatalf("mid-turn background yield must not increment SilentViolations, got ok=%v run=%+v", ok, dr)
+	}
 }
 
 func TestNoPromptBypassDenialBackgroundReadOnly(t *testing.T) {

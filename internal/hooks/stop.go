@@ -464,9 +464,13 @@ func HandleStop(r io.Reader, w io.Writer, vaultDir string) error {
 			}
 			if replyText != "" {
 				if silentDeliveryWorker {
-					// RFC-0033 §3.5: silent-delivery workers keep replies in the ledger only
-					// and record a measurable silentViolations count on the dream run.
-					_ = vault.RecordDreamSilentViolation(vaultDir, payload.ConversationID)
+					if !awaitingBackgroundTurn {
+						// RFC-0033 §3.5: silent-delivery workers keep replies in the ledger only
+						// and record a measurable silentViolations count on the dream run.
+						// Mid-turn yields while awaiting background hq tasks (e.g. compaction) are
+						// forced by runtimes that forbid empty turns and are not final violations.
+						_ = vault.RecordDreamSilentViolation(vaultDir, payload.ConversationID)
+					}
 				} else if enqCount, _ := channels.EnqueueTurnReplyIfCorrelated(vaultDir, payload.ConversationID, execNum, replyText, tm.CurrentTurnStartedAt, time.Now()); enqCount > 0 {
 					channels.BestEffortFlushLoopback(vaultDir, 150*time.Millisecond)
 				}

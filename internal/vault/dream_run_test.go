@@ -945,3 +945,56 @@ func TestBuildDreamPlanBatchExclusionParityAndTokensCoexistence(t *testing.T) {
 		t.Fatalf("expected corrupt ledger.jsonl to fail closed in taint.BatchChecker")
 	}
 }
+
+func TestCommitVaultReclaimsStaleIndexLockAndRespectsFreshLock(t *testing.T) {
+	vaultDir := initTestGitVault(t)
+	lockPath := filepath.Join(vaultDir, ".git", "index.lock")
+	if err := os.WriteFile(filepath.Join(vaultDir, "MEMORY.md"), []byte("# Memory\n- updated\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Fresh index.lock (< DefaultStaleGitIndexLockTTL) must NOT be deleted and CommitVault must fail.
+	if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CommitVault(vaultDir, "fresh-lock-should-fail"); err == nil {
+		t.Fatalf("expected CommitVault to fail while a fresh .git/index.lock exists")
+	}
+	if _, err := os.Lstat(lockPath); err != nil {
+		t.Fatalf("fresh .git/index.lock must not be removed: %v", err)
+	}
+
+	// 2. Symlink index.lock (even pointing to an old file) must NEVER be removed.
+	_ = os.Remove(lockPath)
+	decoy := filepath.Join(t.TempDir(), "old-decoy")
+	if err := os.WriteFile(decoy, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staleTS := time.Now().Add(-(DefaultStaleGitIndexLockTTL + 5*time.Minute))
+	_ = os.Chtimes(decoy, staleTS, staleTS)
+	if err := os.Symlink(decoy, lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CommitVault(vaultDir, "symlink-lock-should-fail"); err == nil {
+		t.Fatalf("expected CommitVault to fail when .git/index.lock is a symlink")
+	}
+	if info, err := os.Lstat(lockPath); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink .git/index.lock must remain untouched: info=%v err=%v", info, err)
+	}
+	_ = os.Remove(lockPath)
+
+	// 3. Stale regular index.lock (>= DefaultStaleGitIndexLockTTL) is reclaimed and CommitVault succeeds.
+	if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(lockPath, staleTS, staleTS); err != nil {
+		t.Fatal(err)
+	}
+	committed, err := CommitVault(vaultDir, "chore(memory): recover stale index lock")
+	if err != nil || !committed {
+		t.Fatalf("expected CommitVault to reclaim stale index.lock and commit, committed=%v err=%v", committed, err)
+	}
+	if _, err := os.Lstat(lockPath); !os.IsNotExist(err) {
+		t.Fatalf("expected stale index.lock to be removed, err=%v", err)
+	}
+}
