@@ -125,6 +125,136 @@ func ShowExternalHostSuffix(rawURL string, configuredHosts map[string]bool) bool
 	return !configuredHosts[host]
 }
 
+var reSafeLinkRuleCapture = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// MatchAndRenderLinkRuleURL validates a `url:<host>/<path>` ConnectorAnchor against owner-configured
+// `console.link_rules` URL templates by compiling each HTTPS non-redirector `rule.URL` into an anchored
+// reverse-template regex (`$1..$4` -> `([A-Za-z0-9._-]{1,64})`) and re-rendering the canonical URL
+// strictly from template literals and matched captures (RFC-0042 §3.1).
+// Never runs `rule.Pattern` against tainted prose and never forwards raw unvalidated path bytes.
+func MatchAndRenderLinkRuleURL(rawAnchor string, rules []ConsoleLinkRule) (canonicalURL, label string, ok bool) {
+	if len(rules) == 0 {
+		return "", "", false
+	}
+	rawAnchor = strings.TrimSpace(rawAnchor)
+	if !strings.HasPrefix(rawAnchor, "url:") {
+		return "", "", false
+	}
+	payload := strings.TrimPrefix(rawAnchor, "url:")
+	if payload == "" || strings.ContainsAny(payload, "%?#@ \t\r\n") || strings.Contains(payload, "..") || strings.Contains(payload, "//") {
+		return "", "", false
+	}
+	candidate := "https://" + payload
+	cu, err := url.Parse(candidate)
+	if err != nil || !strings.EqualFold(cu.Scheme, "https") || cu.User != nil || cu.Host == "" || cu.RawQuery != "" || cu.Fragment != "" || IsRedirectorPath(cu.Path) {
+		return "", "", false
+	}
+	// Normalize scheme + host lowercase while keeping path case intact for template matching.
+	normCand := "https://" + strings.ToLower(cu.Host) + cu.Path
+
+	for _, r := range rules {
+		tpl := strings.TrimSpace(r.URL)
+		if idx := strings.IndexByte(tpl, '#'); idx >= 0 {
+			tpl = tpl[:idx]
+		}
+		if !strings.HasPrefix(strings.ToLower(tpl), "https://") {
+			continue
+		}
+		if strings.ContainsAny(tpl, "?@% \t\r\n") || strings.Contains(tpl, "..") {
+			continue
+		}
+		sample := reLinkCapturePlaceholder.ReplaceAllString(tpl, "x")
+		su, sErr := url.Parse(sample)
+		if sErr != nil || !strings.EqualFold(su.Scheme, "https") || su.User != nil || su.Host == "" || su.RawQuery != "" || IsRedirectorPath(su.Path) {
+			continue
+		}
+		// Normalize scheme + host lowercase in template prefix so matching is host-case-insensitive.
+		schemeHostEnd := len("https://") + len(su.Host)
+		if len(tpl) >= len("https://") {
+			if slash := strings.IndexByte(tpl[len("https://"):], '/'); slash >= 0 {
+				hostPart := tpl[len("https://") : len("https://")+slash]
+				if !strings.Contains(hostPart, "$") {
+					tpl = "https://" + strings.ToLower(hostPart) + tpl[len("https://")+slash:]
+				}
+			} else if !strings.Contains(tpl[len("https://"):], "$") {
+				tpl = "https://" + strings.ToLower(tpl[len("https://"):])
+			}
+		}
+		_ = schemeHostEnd
+
+		// Compile anchored reverse-template regex from rule.URL literals + $1..$4 captures.
+		matches := reLinkCapturePlaceholder.FindAllStringIndex(tpl, -1)
+		if len(matches) == 0 {
+			continue
+		}
+		var rx strings.Builder
+		rx.WriteString("^")
+		pos := 0
+		var phNums []string
+		for _, loc := range matches {
+			rx.WriteString(regexp.QuoteMeta(tpl[pos:loc[0]]))
+			rx.WriteString(`([A-Za-z0-9._-]{1,64})`)
+			phNums = append(phNums, tpl[loc[0]:loc[1]])
+			pos = loc[1]
+		}
+		rx.WriteString(regexp.QuoteMeta(tpl[pos:]))
+		rx.WriteString("$")
+
+		re, cErr := regexp.Compile(rx.String())
+		if cErr != nil {
+			continue
+		}
+		sub := re.FindStringSubmatch(normCand)
+		if len(sub) != len(phNums)+1 {
+			continue
+		}
+		caps := make(map[string]string, len(phNums))
+		consistent := true
+		for i, ph := range phNums {
+			val := sub[i+1]
+			if !reSafeLinkRuleCapture.MatchString(val) || strings.Contains(val, "..") {
+				consistent = false
+				break
+			}
+			if prev, exists := caps[ph]; exists && prev != val {
+				consistent = false
+				break
+			}
+			caps[ph] = val
+		}
+		if !consistent {
+			continue
+		}
+		// Re-render strictly from template literals and validated capture groups.
+		var rendered strings.Builder
+		pos = 0
+		for i, loc := range matches {
+			rendered.WriteString(tpl[pos:loc[0]])
+			rendered.WriteString(caps[phNums[i]])
+			pos = loc[1]
+		}
+		rendered.WriteString(tpl[pos:])
+		outURL := rendered.String()
+		if strings.ContainsAny(outURL, "%?#@ \t\r\n") || strings.Contains(outURL, "..") {
+			continue
+		}
+		ou, oErr := url.Parse(outURL)
+		if oErr != nil || !strings.EqualFold(ou.Scheme, "https") || ou.User != nil || ou.Host == "" || ou.RawQuery != "" || ou.Fragment != "" || IsRedirectorPath(ou.Path) {
+			continue
+		}
+		lbl := strings.TrimSpace(r.Title)
+		if lbl != "" {
+			if c1 := caps["$1"]; c1 != "" {
+				lbl = lbl + " · " + c1
+			}
+		} else {
+			lbl = strings.ToLower(ou.Host) + ou.Path
+		}
+		return outURL, lbl, true
+	}
+	return "", "", false
+}
+
 // ParseConsoleLinkRules parses and validates the `console.link_rules` list from raw YAML.
 func ParseConsoleLinkRules(raw string) []ConsoleLinkRule {
 	var rules []ConsoleLinkRule

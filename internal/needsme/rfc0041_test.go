@@ -330,20 +330,21 @@ func TestRFC0041_DeepResearchActionScopeAndSignRT9Exclusion(t *testing.T) {
 			}
 		}
 
-		// DECIDE cards: ask card + wait-with-donor have deep_research; wait-without-donor omits it.
+		// DECIDE cards (RFC-0042 §2.1): unpinned ask emits deep_research (secondary when non-replyable, else overflow);
+		// derived D7 wait cards omit dead deep_research (routing to Start task / Open goal in Work instead).
 		var checkedAsk, checkedWaitDonor, checkedWaitNoDonor bool
 		for _, c := range view.Decide {
 			dr := findDeepResearch(c.Actions)
 			switch c.ID {
 			case "decide-ask-1":
 				checkedAsk = true
-				if dr == nil || dr.Label != "Deep Research" || dr.Slot != "overflow" || dr.Class != "mutate" || dr.Origin != "builtin" || dr.TargetKey != "decide-ask-1" {
+				if dr == nil || dr.Label != "Deep Research" || (dr.Slot != "secondary" && dr.Slot != "overflow") || dr.Class != "mutate" || dr.Origin != "builtin" || dr.TargetKey != "decide-ask-1" {
 					t.Fatalf("derive=%v unexpected deep_research on decide-ask-1: %+v", derive, dr)
 				}
 			case "wait:g1:w-donor":
 				checkedWaitDonor = true
-				if dr == nil || dr.TargetKey != "wait-donor-dr" || dr.Class != "mutate" || dr.Origin != "builtin" {
-					t.Fatalf("derive=%v unexpected deep_research on wait-with-donor: %+v", derive, dr)
+				if dr != nil {
+					t.Fatalf("derive=%v RFC-0042 Case D wait card must not emit dead deep_research: %+v", derive, dr)
 				}
 			case "wait:g1:w-nodonor":
 				checkedWaitNoDonor = true

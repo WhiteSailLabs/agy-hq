@@ -1,0 +1,222 @@
+package needsme
+
+import (
+	"testing"
+	"time"
+
+	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/outbox"
+	"github.com/zjshen14/agy-hq/internal/workspace"
+)
+
+func TestRFC0042_PR3_SlotGrammarCasesAB1B2B3CDEZeroDuplicates(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+
+	// Register tasks:
+	// - started-ask-task: started from card "ask-b1"
+	// - started-wait-task: started from wait "wait:g1:w1"
+	// - source-task: untainted emitter of "ask-b3"
+	// - writer-ws: active writer of workspace "ws-with-writer"
+	for _, tk := range []kernel.ActiveTask{
+		{
+			TaskSlug: "started-ask-task", Title: "[Task:core] Started from ask", Kind: "task", Scope: "core",
+			ConversationID: "conv-b1", Status: "active", SourceCardID: "ask-b1", LastUpdatedAt: now.Format(time.RFC3339),
+		},
+		{
+			TaskSlug: "started-wait-task", Title: "[Task:core] Follow up wait", Kind: "task", Scope: "core",
+			ConversationID: "conv-w1", Status: "active", SourceCardID: "wait:g1:w1", LastUpdatedAt: now.Format(time.RFC3339),
+		},
+		{
+			TaskSlug: "source-task", Title: "[Task:core] Source emitter", Kind: "task", Scope: "core",
+			ConversationID: "conv-b3", Status: "active", LastUpdatedAt: now.Format(time.RFC3339),
+		},
+		{
+			TaskSlug: "writer-ws", Title: "[Task:core] WS writer", Kind: "task", Scope: "core",
+			ConversationID: "conv-ws", Status: "active", LastUpdatedAt: now.Format(time.RFC3339),
+		},
+	} {
+		if err := kernel.RegisterTask(vaultDir, tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Verify sticky SourceCardID survives a subsequent RegisterTask merge (e.g. Stop hook).
+	if err := kernel.RegisterTask(vaultDir, kernel.ActiveTask{
+		TaskSlug:       "started-ask-task",
+		Title:          "[Task:core] Started from ask",
+		Kind:           "task",
+		Scope:          "core",
+		ConversationID: "conv-b1",
+		Status:         "active",
+		LastUpdatedAt:  now.Add(time.Minute).Format(time.RFC3339),
+		// SourceCardID intentionally empty to simulate Stop hook update.
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tasksAfterMerge, _ := kernel.ListTasks(vaultDir)
+	if live := FindLiveTaskBySourceCard(tasksAfterMerge, "ask-b1", now.Add(2*time.Minute)); live == nil || live.TaskSlug != "started-ask-task" {
+		t.Fatalf("sticky SourceCardID lost after RegisterTask merge: %+v", live)
+	}
+
+	// Seed Ask cards:
+	// - ask-b1: tainted replyable gmail ask with live started task (Case B1)
+	// - ask-b3: untainted ask from source-task (Case B3)
+	// - ask-c-reply: unpinned tainted replyable gmail ask (Case C -> Start task + Draft reply)
+	// - ask-c-local: unpinned untainted ask (Case C -> Start task + Deep Research, ZERO Safe reader!)
+	for _, it := range []outbox.OutboxItem{
+		{
+			ID: "ask-b1", Tier: outbox.TierInterrupt, Tainted: true, EmitterClass: "tainted", PrepCompleted: true,
+			Connector: "gmail", Account: "work", ThreadKey: "thr-b1", Title: "B1 thread",
+		},
+		{
+			ID: "ask-b3", Tier: outbox.TierInterrupt, Tainted: false, EmitterClass: "daemon", PrepCompleted: true,
+			SourceConvID: "conv-b3", Title: "B3 from source task",
+		},
+		{
+			ID: "ask-c-reply", Tier: outbox.TierInterrupt, Tainted: true, EmitterClass: "tainted", PrepCompleted: true,
+			Connector: "gmail", Account: "work", ThreadKey: "thr-c-reply", Title: "C replyable thread",
+			ConnectorAnchors: []string{"change:github:org/repo#123", "change:github:42"},
+		},
+		{
+			ID: "ask-c-local", Tier: outbox.TierInterrupt, Tainted: false, EmitterClass: "daemon", PrepCompleted: true,
+			Title: "C local ask",
+		},
+	} {
+		if _, _, err := outbox.Add(vaultDir, it, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	goals := []kernel.Goal{{
+		Slug: "g1", Title: "Goal 1", Status: "active",
+		WaitingOn: []kernel.WaitingOn{
+			{ID: "w1", Counterparty: "Bob", Status: "waiting", FollowUpAfter: now.Add(-2 * time.Hour).Format(time.RFC3339)},
+			{ID: "w2", Counterparty: "Cara", Status: "waiting", FollowUpAfter: now.Add(-2 * time.Hour).Format(time.RFC3339)},
+		},
+	}}
+	wsEntries := []workspace.SurfaceEntry{
+		{
+			Key: "core/git:/tmp/ws-writer", Name: "ws-with-writer", WriterTask: "writer-ws", NeedsOwner: 1,
+			Changes:     []workspace.SurfaceChange{{ID: "PR-1", NeedsOwner: true}},
+			RefreshedAt: now.Add(-2 * time.Hour).Format(time.RFC3339),
+		},
+		{
+			Key: "core/git:/tmp/ws-free", Name: "ws-free", NeedsOwner: 1,
+			Changes:     []workspace.SurfaceChange{{ID: "PR-2", NeedsOwner: true}},
+			RefreshedAt: now.Add(-2 * time.Hour).Format(time.RFC3339),
+		},
+	}
+
+	v, err := LoadView(vaultDir, now, ViewOptions{
+		DeriveActions: true,
+		Snapshot: &Snapshot{
+			Tasks:            tasksAfterMerge,
+			TasksLoaded:      true,
+			Goals:            goals,
+			GoalsLoaded:      true,
+			Workspaces:       wsEntries,
+			WorkspacesLoaded: true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	byID := map[string]Card{}
+	for _, c := range v.Decide {
+		byID[c.ID] = c
+		// Invariant: at most 1 primary, at most 1 secondary, and zero duplicate (verb,targetSlug,optionId) across visible+overflow.
+		primCnt, secCnt := 0, 0
+		seenKey := map[string]bool{}
+		for _, a := range c.Actions {
+			if a.Slot == "primary" {
+				primCnt++
+			} else if a.Slot == "secondary" {
+				secCnt++
+			}
+			if a.Slot == "primary" || a.Slot == "secondary" || a.Slot == "overflow" {
+				k := a.Verb + "|" + a.TargetSlug + "|" + a.OptionID + "|" + a.TargetKey
+				if seenKey[k] {
+					t.Fatalf("card %s has duplicate action %q across slots: %+v", c.ID, k, c.Actions)
+				}
+				seenKey[k] = true
+			}
+		}
+		if primCnt > 1 || secCnt > 1 {
+			t.Fatalf("card %s violated 1+1 slot grammar (primary=%d secondary=%d): %+v", c.ID, primCnt, secCnt, c.Actions)
+		}
+	}
+
+	slotVerb := func(c Card, slot string) (string, string) {
+		for _, a := range c.Actions {
+			if a.Slot == slot {
+				return a.Verb, a.Label
+			}
+		}
+		return "", ""
+	}
+
+	// Case B1 (ask): Open task primary, Draft reply secondary, ActiveTaskSlug set, Start another task in overflow.
+	b1 := byID["ask-b1"]
+	if b1.ActiveTaskSlug != "started-ask-task" || b1.ActiveTaskConvID != "conv-b1" {
+		t.Fatalf("ask-b1 missing ActiveTask projection: %+v", b1)
+	}
+	if v1, _ := slotVerb(b1, "primary"); v1 != "open_task" {
+		t.Fatalf("ask-b1 expected primary open_task, got %q", v1)
+	}
+	if v2, _ := slotVerb(b1, "secondary"); v2 != "draft_reply" {
+		t.Fatalf("ask-b1 expected secondary draft_reply, got %q", v2)
+	}
+
+	// Case B3 (untainted SourceConvID): Open <source task> primary, Start task secondary.
+	b3 := byID["ask-b3"]
+	if v1, _ := slotVerb(b3, "primary"); v1 != "open_task" {
+		t.Fatalf("ask-b3 expected primary open_task, got %q", v1)
+	}
+	if v2, _ := slotVerb(b3, "secondary"); v2 != "start_task" {
+		t.Fatalf("ask-b3 expected secondary start_task, got %q", v2)
+	}
+
+	// Case C (replyable gmail): Start task primary, Draft reply secondary, GitHub #123 chip extracted (bare digit 42 rejected).
+	cr := byID["ask-c-reply"]
+	if v1, _ := slotVerb(cr, "primary"); v1 != "start_task" {
+		t.Fatalf("ask-c-reply expected primary start_task, got %q", v1)
+	}
+	if v2, _ := slotVerb(cr, "secondary"); v2 != "draft_reply" {
+		t.Fatalf("ask-c-reply expected secondary draft_reply, got %q", v2)
+	}
+	if len(cr.StartTaskRefs) != 1 || cr.StartTaskRefs[0].Value != "org/repo#123" {
+		t.Fatalf("ask-c-reply expected GitHub #123 chip (bare digit 42 rejected), got %+v", cr.StartTaskRefs)
+	}
+
+	// Case C (untainted local): Start task primary, Deep Research secondary, ZERO Safe reader!
+	cl := byID["ask-c-local"]
+	if v1, _ := slotVerb(cl, "primary"); v1 != "start_task" {
+		t.Fatalf("ask-c-local expected primary start_task, got %q", v1)
+	}
+	if v2, _ := slotVerb(cl, "secondary"); v2 != "deep_research" {
+		t.Fatalf("ask-c-local expected secondary deep_research, got %q", v2)
+	}
+	for _, a := range cl.Actions {
+		if a.Verb == "open_thread" || a.Verb == "resume_review" {
+			t.Fatalf("untainted card must not emit open_thread/Safe reader: %+v", a)
+		}
+	}
+
+	// Case B1 (wait w1) & Case D (wait w2).
+	w1 := byID["wait:g1:w1"]
+	if w1.ActiveTaskSlug != "started-wait-task" {
+		t.Fatalf("wait:g1:w1 expected ActiveTaskSlug=started-wait-task, got %q", w1.ActiveTaskSlug)
+	}
+	if v1, _ := slotVerb(w1, "primary"); v1 != "open_task" {
+		t.Fatalf("wait:g1:w1 expected primary open_task, got %q", v1)
+	}
+	w2 := byID["wait:g1:w2"]
+	if v1, _ := slotVerb(w2, "primary"); v1 != "start_task" {
+		t.Fatalf("wait:g1:w2 expected primary start_task, got %q", v1)
+	}
+	if v2, _ := slotVerb(w2, "secondary"); v2 != "open_in_work" {
+		t.Fatalf("wait:g1:w2 expected secondary open_in_work, got %q", v2)
+	}
+}

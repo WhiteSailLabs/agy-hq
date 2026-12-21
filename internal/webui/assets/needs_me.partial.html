@@ -492,6 +492,9 @@
       {{- end}}
       {{- if $card.LikelyHandledHint}}<span class="nm-chip nm-chip-warn" data-likely-handled="1">Likely handled</span>{{- else if $card.MootHint}}<span class="nm-chip nm-chip-dashed">possibly outdated</span>{{end}}
       {{- if $card.DraftDiscarded}}<span class="nm-chip nm-chip-muted">draft discarded</span>{{end}}
+      {{- if $card.ActiveTaskSlug}}
+        <button type="button" class="nm-chip nm-chip-info nm-chip-btn" data-in-task="{{$card.ActiveTaskSlug}}" data-hq-action="open-task" data-conv="{{$card.ActiveTaskConvID}}" title="Open started task {{$card.ActiveTaskSlug}}">In task: {{$card.ActiveTaskSlug}}</button>
+      {{- end}}
       {{- if $card.InFlight}}
         {{- if eq $card.InFlight.Status "failed"}}
           <button type="button" class="nm-chip nm-chip-danger nm-chip-btn" data-inflight="{{$card.InFlight.Kind}}" data-inflight-status="failed" data-hq-action="{{if eq $card.InFlight.Kind "draft_reply"}}draft-reply{{else}}prepared-research{{end}}" data-id="{{$card.ID}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}" title="{{$card.InFlight.Error}}">Failed · Retry</button>
@@ -576,8 +579,12 @@
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="route-to-task" data-id="{{.TargetKey}}" data-slug="{{.TargetSlug}}" data-mode="{{.Mode}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
           {{- else if eq .Verb "route_pick"}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="route-pick" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
+          {{- else if eq .Verb "start_task"}}
+            <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="start-task" data-id="{{$card.ID}}" data-kind="{{$card.Kind}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}"{{if eq .Mode "allow_another"}} data-allow-another="1"{{end}}>{{.Label}}</button>
           {{- else if eq .Verb "draft_reply"}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="draft-reply" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}" data-label="{{.Label}}">{{.Label}}</button>
+          {{- else if eq .Verb "deep_research"}}
+            <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="prepared-research" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
           {{- else if eq .Verb "outbox_act"}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="outbox-act" data-id="{{.TargetKey}}" data-opt="{{.OptionID}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}{{$card.Rev}}{{end}}">{{.Label}}</button>
           {{- else if eq .Verb "restage_proposal"}}
@@ -623,6 +630,7 @@
         {{- else if eq .Verb "open_in_work"}}<button type="button" class="nm-menu-item" data-hq-action="open-in-work" data-target="{{.TargetKey}}">{{.Label}}</button>
         {{- else if eq .Verb "unlink_task"}}<button type="button" class="nm-menu-item" data-hq-action="unlink-task" data-anchor="{{.TargetKey}}" data-slug="{{.TargetSlug}}">{{.Label}}</button>
         {{- else if eq .Verb "mute_pulse"}}<button type="button" class="nm-menu-item" data-hq-action="mute-menu" data-id="{{$card.ID}}">{{.Label}}</button>
+        {{- else if eq .Verb "start_task"}}<button type="button" class="nm-menu-item" data-hq-action="start-task" data-id="{{$card.ID}}" data-kind="{{$card.Kind}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}"{{if eq .Mode "allow_another"}} data-allow-another="1"{{end}}>{{.Label}}</button>
         {{- else if eq .Verb "draft_reply"}}<button type="button" class="nm-menu-item" data-hq-action="draft-reply" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}" data-label="{{.Label}}">{{.Label}}</button>
         {{- else if eq .Verb "deep_research"}}<button type="button" class="nm-menu-item" data-hq-action="prepared-research" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
         {{- else if eq .Verb "copy_id"}}<button type="button" class="nm-menu-item" data-hq-action="copy-id" data-copy="{{.TargetKey}}">{{.Label}}</button>

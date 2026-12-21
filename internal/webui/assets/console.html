@@ -3261,6 +3261,125 @@ async function triggerWatchPoll(btn, connector) {
   }
 }
 
+async function submitStartTask(btn, id, kind, rev, instruction, refIndices, workspaceKey, allowAnother) {
+  if (btn) btn.disabled = true;
+  try {
+    const out = await hqPostJSON('/api/prepared/start-task', {
+      id: id,
+      kind: kind || 'ask',
+      itemRevision: Number(rev) || 1,
+      instruction: String(instruction || ''),
+      refIndices: Array.isArray(refIndices) ? refIndices : [],
+      workspaceKey: String(workspaceKey || ''),
+      allowAnother: Boolean(allowAnother)
+    });
+    const res = out.res;
+    const data = out.data || {};
+    if (res.status === 409 && data.code === 'already_started' && data.conversationId) {
+      closeInlinePopover();
+      showFlash((data.error || ('Task already started: ' + (data.taskSlug || ''))), false);
+      await refreshState();
+      openConversationOrFallback(data.conversationId, 'Existing task — open in host sidebar: ');
+      return;
+    }
+    if (res.status === 409 || data.conflict) {
+      closeInlinePopover();
+      showFlash((data && (data.error || data.message)) || 'Card updated — refreshed', true);
+      await refreshState();
+      return;
+    }
+    if (!data.ok) {
+      showFlash((data && (data.error || data.message)) || 'Start task failed', true);
+      return;
+    }
+    closeInlinePopover();
+    showFlash(data.message || ('Started task ' + (data.taskSlug || '')), false);
+    await refreshState();
+    if (data.conversationId) {
+      openConversationOrFallback(data.conversationId, 'Task started — open in host sidebar: ');
+    }
+  } catch (err) {
+    showFlash('Error: ' + (err && err.message ? err.message : 'Start task failed'), true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function openStartTaskPopover(anchorBtn, id, kind, rev, allowAnother) {
+  const nm = await ensureNeedsMeLoaded();
+  const meta = getNeedsMeMeta(id);
+  const k = kind || meta.kind || 'ask';
+  const trustTier = meta.startTaskTrustTier || (meta.tainted ? 'tainted' : 'untainted_auto');
+  const summary = String(meta.summary || '').trim();
+  const titleText = String(meta.title || '').trim();
+  const refs = Array.isArray(meta.startTaskRefs) ? meta.startTaskRefs : [];
+  const workspaces = Array.isArray(nm.availableWorkspaces) && nm.availableWorkspaces.length > 0
+    ? nm.availableWorkspaces
+    : [{ key: '', label: 'Vault (default)', kind: 'vault' }];
+  const defaultWSKey = (k === 'workspace' && meta.wsKey) ? String(meta.wsKey) : '';
+  const initialInstr = (trustTier === 'untainted_trusted')
+    ? (summary ? (titleText ? (titleText + ' — ' + summary) : summary) : titleText).slice(0, 500)
+    : '';
+  mountInlinePopover(anchorBtn, (pop) => {
+    const refBoxTitle = trustTier === 'tainted'
+      ? 'Unverified external summary — NOT sent to new task'
+      : 'Card summary (reference only)';
+    const refBox = (summary || titleText)
+      ? ('<div class="nm-route-unverified"><div><strong>' + escapeHTML(refBoxTitle) + '</strong></div><div>' + escapeHTML(summary || titleText) + '</div></div>')
+      : '';
+    let chipsHtml = '';
+    if (refs.length > 0) {
+      chipsHtml = '<div style="margin-top:8px"><div class="muted" style="font-size:11px;margin-bottom:4px">Optional whitelisted references (external content remains untrusted data):</div>' +
+        refs.map(r => '<label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:2px 0"><input type="checkbox" data-start-ref="' + Number(r.index) + '"> <code>' + escapeHTML(r.label || r.value) + '</code></label>').join('') +
+        '</div>';
+    }
+    const wsHtml = '<div class="hq-popover-row" style="margin-top:8px"><label class="muted" style="font-size:11px;white-space:nowrap">Workspace:</label><select data-start-ws="1">' +
+      workspaces.map(w => '<option value="' + escapeHTML(w.key || '') + '"' + ((w.key || '') === defaultWSKey ? ' selected' : '') + '>' + escapeHTML(w.label || w.key || 'Vault (default)') + '</option>').join('') +
+      '</select></div>';
+    pop.innerHTML = '<div><strong>' + (allowAnother ? 'Start another task' : 'Start task') + '</strong></div>' +
+      refBox +
+      '<textarea maxlength="500" data-start-instr="1" placeholder="' + (trustTier === 'tainted' ? 'Write your own instruction for the new untainted task (required, 1–500 chars)…' : 'Confirm or edit the instruction for the new task (1–500 chars)…') + '"></textarea>' +
+      '<div class="nm-route-hint"><span>Only your instruction + checked whitelisted refs are sent. Card stays open with In task badge.</span><span data-start-count="1">0/500</span></div>' +
+      chipsHtml +
+      wsHtml +
+      '<div class="pop-actions">' +
+      '<button type="button" class="btn btn-secondary btn-sm" data-start-cancel="1">Cancel</button>' +
+      '<button type="button" class="btn btn-primary-nm btn-sm" data-start-submit="1">' + (allowAnother ? 'Start another task' : 'Start task') + '</button>' +
+      '</div>';
+    const ta = pop.querySelector('[data-start-instr]');
+    const cnt = pop.querySelector('[data-start-count]');
+    const wsSel = pop.querySelector('[data-start-ws]');
+    const subBtn = pop.querySelector('[data-start-submit]');
+    const updateCnt = () => {
+      const n = ta ? Array.from(ta.value).length : 0;
+      if (cnt) cnt.textContent = n + '/500';
+    };
+    const collectRefs = () => {
+      const out = [];
+      pop.querySelectorAll('[data-start-ref]').forEach(cb => {
+        if (cb.checked) out.push(Number(cb.getAttribute('data-start-ref')));
+      });
+      return out;
+    };
+    const doSubmit = () => {
+      const v = ta ? ta.value.trim() : '';
+      if (!v) { showFlash('Write a short instruction before starting a task.', true); if (ta) ta.focus(); return; }
+      submitStartTask(subBtn, id, k, rev, v, collectRefs(), wsSel ? wsSel.value : '', allowAnother);
+    };
+    if (ta) {
+      ta.value = initialInstr;
+      updateCnt();
+      ta.addEventListener('input', updateCnt);
+      ta.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeInlinePopover();
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); doSubmit(); }
+      });
+    }
+    pop.querySelector('[data-start-cancel]').addEventListener('click', closeInlinePopover);
+    subBtn.addEventListener('click', doSubmit);
+  });
+}
+
 async function submitDraftReply(btn, id, rev, direction, label) {
   if (btn) btn.disabled = true;
   try {
@@ -3545,6 +3664,14 @@ document.addEventListener('click', function(ev) {
   }
   if (act === 'watch-poll') {
     triggerWatchPoll(btn, btn.getAttribute('data-connector') || '');
+    return;
+  }
+  if (act === 'start-task' && id) {
+    const kind = btn.getAttribute('data-kind') || 'ask';
+    const rev = parseInt(btn.getAttribute('data-rev') || '0', 10) || (getNeedsMeMeta(id).itemRev || 1);
+    const allowAnother = btn.getAttribute('data-allow-another') === '1';
+    const hostAnchor = btn.closest('[data-card-id], .card') || btn;
+    openStartTaskPopover(hostAnchor, id, kind, rev, allowAnother);
     return;
   }
   if (act === 'draft-reply' && id) {

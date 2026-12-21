@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -39,8 +40,113 @@ import (
 	"github.com/zjshen14/agy-hq/internal/voice"
 	"github.com/zjshen14/agy-hq/internal/watcher"
 	"github.com/zjshen14/agy-hq/internal/webui"
+	"github.com/zjshen14/agy-hq/internal/workspace"
 	"github.com/zjshen14/agy-hq/internal/worktree"
 )
+
+// spawnStartTaskWithWorkspace implements webui.HandlerOptions.WorkspaceTaskSpawner (RFC-0042 §3.1):
+// delegates git worktree creation (`repo:<path>`) or provider workspace attachment (`ws.Key`) while
+// keeping webui decoupled from worktree/provider acquisition and cmd/hq/main.go under H5-F ceiling.
+func spawnStartTaskWithWorkspace(vaultDir string, req webui.WorkspaceTaskSpawnRequest) (webui.WorkspaceTaskSpawnResult, error) {
+	createdAt := time.Now().UTC().Format(time.RFC3339)
+	prompt := req.Prompt
+	var wtDir, repoRoot string
+	var bindings []workspace.Binding
+
+	if req.RepoRoot != "" {
+		wtPath, err := worktree.Add(vaultDir, req.RepoRoot, req.TaskSlug, "")
+		if err != nil {
+			return webui.WorkspaceTaskSpawnResult{}, fmt.Errorf("create worktree: %w", err)
+		}
+		wtDir = wtPath
+		repoRoot = req.RepoRoot
+		prompt = fmt.Sprintf("Work inside the isolated git worktree at `%s`.\n\n%s", wtDir, req.Prompt)
+	} else if req.SurfaceEntry != nil {
+		se := req.SurfaceEntry
+		if se.Provider != "" && se.Provider != workspace.CoreGitProviderID {
+			acq, err := kernel.AcquireWorkspace(vaultDir, kernel.WorkspaceAcquireOptions{
+				Provider:      se.Provider,
+				WorkspaceID:   se.WorkspaceID,
+				Name:          req.TaskSlug,
+				TaskSlug:      req.TaskSlug,
+				Role:          workspace.RolePrimary,
+				LeaseEnforced: true,
+				Now:           time.Now(),
+			})
+			if err != nil {
+				return webui.WorkspaceTaskSpawnResult{}, fmt.Errorf("acquire workspace %s: %w", se.Key, err)
+			}
+			bindings = []workspace.Binding{acq.Binding}
+			prompt = workspaceSpawnPrompt(acq, req.Prompt)
+		} else if se.WorkDir != "" {
+			wtDir = se.WorkDir
+			prompt = fmt.Sprintf("Work inside the existing git worktree at `%s`.\n\n%s", wtDir, req.Prompt)
+		}
+	}
+
+	var (
+		regMu          sync.Mutex
+		registered     bool
+		registeredSlug string
+	)
+	register := func(rawID string) {
+		cid := strings.TrimSpace(kernel.ExtractUUID(rawID))
+		if cid == "" {
+			cid = strings.TrimSpace(rawID)
+		}
+		if cid == "" {
+			return
+		}
+		regMu.Lock()
+		defer regMu.Unlock()
+		if registered {
+			return
+		}
+		slug := kernel.UniqueTaskSlug(vaultDir, req.TaskSlug, cid)
+		if rErr := kernel.RegisterTask(vaultDir, kernel.ActiveTask{
+			TaskSlug:       slug,
+			Title:          req.Title,
+			Kind:           "task",
+			Scope:          req.Scope,
+			Tier:           req.Tier,
+			Model:          req.ModelID,
+			WorktreeDir:    wtDir,
+			RepoRoot:       repoRoot,
+			Workspaces:     bindings,
+			ConversationID: cid,
+			CreatedAt:      createdAt,
+			LastUpdatedAt:  time.Now().UTC().Format(time.RFC3339),
+			LastSummary:    req.Prompt,
+			Status:         "active",
+			SourceCardID:   req.SourceCardID,
+		}); rErr == nil {
+			registered = true
+			registeredSlug = slug
+		}
+	}
+
+	out, err := kernel.SpawnTaskWithOptions(vaultDir, "manual-spawn:"+req.TaskSlug, "swe-pulse", req.Title, prompt, req.ModelID, false, kernel.SpawnTaskOptions{
+		OnCascadeCreated: register,
+	})
+	if err != nil {
+		return webui.WorkspaceTaskSpawnResult{}, err
+	}
+	cid := strings.TrimSpace(kernel.ExtractUUID(out))
+	if cid == "" {
+		cid = strings.TrimSpace(out)
+	}
+	register(cid)
+	regMu.Lock()
+	slugOut := registeredSlug
+	regMu.Unlock()
+	if slugOut == "" {
+		slugOut = req.TaskSlug
+	}
+	return webui.WorkspaceTaskSpawnResult{
+		ConversationID: cid,
+		TaskSlug:       slugOut,
+	}, nil
+}
 
 func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 	if cmdName == "daemon" && len(args) >= 1 && !strings.HasPrefix(args[0], "-") {
@@ -483,7 +589,10 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 		}
 	}
 
-	handler := webui.NewHandlerWithOptions(vaultDir, webui.HandlerOptions{ReadOnly: *readOnly})
+	handler := webui.NewHandlerWithOptions(vaultDir, webui.HandlerOptions{
+		ReadOnly:             *readOnly,
+		WorkspaceTaskSpawner: spawnStartTaskWithWorkspace,
+	})
 	newBoundedHTTPServer := func(listen string) *http.Server {
 		return &http.Server{
 			Addr:              listen,

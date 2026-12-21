@@ -20,41 +20,44 @@ import (
 	"github.com/zjshen14/agy-hq/internal/pulse"
 	"github.com/zjshen14/agy-hq/internal/radar"
 	"github.com/zjshen14/agy-hq/internal/rsi"
+	"github.com/zjshen14/agy-hq/internal/workspace"
 )
 
 // NeedsMeClientPayload is the compact JSON payload served on GET /api/state alongside needsMeHTML/needsMeHash.
 type NeedsMeClientPayload struct {
-	Counts           needsme.Counts                 `json:"counts"`
-	ClearedToday     needsme.ClearedToday           `json:"clearedToday"`
-	MetaByID         map[string]needsme.ItemMeta    `json:"metaById,omitempty"`
-	ActiveMutes      []pulse.Mute                   `json:"activeMutes,omitempty"`
-	Hidden           map[string]int                 `json:"hidden,omitempty"`
-	WouldAutoClose   int                            `json:"wouldAutoClose"`
-	EligibleTasks    []needsme.EligibleTaskOption   `json:"eligibleTasks,omitempty"`
-	WouldRoute       []needsme.WouldRouteRow        `json:"wouldRoute,omitempty"`
-	UnmatchedChanges []string                       `json:"unmatchedChanges,omitempty"`
-	FiledUpdates     map[string][]needsme.ItemEntry `json:"filedUpdates,omitempty"`
-	SuppressedLinks  []kernel.TaskSuppress          `json:"suppressedLinks,omitempty"`
-	FiledRules       []kernel.FiledRule             `json:"filedRules,omitempty"`
-	PipelineHealth   *kernel.PipelineHealthReport   `json:"pipelineHealth,omitempty"`
+	Counts              needsme.Counts                 `json:"counts"`
+	ClearedToday        needsme.ClearedToday           `json:"clearedToday"`
+	MetaByID            map[string]needsme.ItemMeta    `json:"metaById,omitempty"`
+	ActiveMutes         []pulse.Mute                   `json:"activeMutes,omitempty"`
+	Hidden              map[string]int                 `json:"hidden,omitempty"`
+	WouldAutoClose      int                            `json:"wouldAutoClose"`
+	EligibleTasks       []needsme.EligibleTaskOption   `json:"eligibleTasks,omitempty"`
+	WouldRoute          []needsme.WouldRouteRow        `json:"wouldRoute,omitempty"`
+	UnmatchedChanges    []string                       `json:"unmatchedChanges,omitempty"`
+	FiledUpdates        map[string][]needsme.ItemEntry `json:"filedUpdates,omitempty"`
+	SuppressedLinks     []kernel.TaskSuppress          `json:"suppressedLinks,omitempty"`
+	FiledRules          []kernel.FiledRule             `json:"filedRules,omitempty"`
+	AvailableWorkspaces []WorkspaceOption              `json:"availableWorkspaces,omitempty"`
+	PipelineHealth      *kernel.PipelineHealthReport   `json:"pipelineHealth,omitempty"`
 }
 
-func buildNeedsMePayload(v needsme.View, ph kernel.PipelineHealthReport) *NeedsMeClientPayload {
+func buildNeedsMePayload(vaultDir string, v needsme.View, wsEntries []workspace.SurfaceEntry, ph kernel.PipelineHealthReport) *NeedsMeClientPayload {
 	phCopy := ph
 	return &NeedsMeClientPayload{
-		Counts:           v.Counts,
-		ClearedToday:     v.ClearedToday,
-		MetaByID:         v.MetaByID,
-		ActiveMutes:      v.ActiveMutes,
-		Hidden:           v.Hidden,
-		WouldAutoClose:   v.WouldAutoClose,
-		EligibleTasks:    v.EligibleTasks,
-		WouldRoute:       v.WouldRoute,
-		UnmatchedChanges: v.UnmatchedChanges,
-		FiledUpdates:     v.FiledUpdates,
-		SuppressedLinks:  v.SuppressedLinks,
-		FiledRules:       v.FiledRules,
-		PipelineHealth:   &phCopy,
+		Counts:              v.Counts,
+		ClearedToday:        v.ClearedToday,
+		MetaByID:            v.MetaByID,
+		ActiveMutes:         v.ActiveMutes,
+		Hidden:              v.Hidden,
+		WouldAutoClose:      v.WouldAutoClose,
+		EligibleTasks:       v.EligibleTasks,
+		WouldRoute:          v.WouldRoute,
+		UnmatchedChanges:    v.UnmatchedChanges,
+		FiledUpdates:        v.FiledUpdates,
+		SuppressedLinks:     v.SuppressedLinks,
+		FiledRules:          v.FiledRules,
+		AvailableWorkspaces: ListAvailableStartTaskWorkspaces(vaultDir, wsEntries),
+		PipelineHealth:      &phCopy,
 	}
 }
 

@@ -135,7 +135,8 @@ connectors:
 	}
 
 	// 5. Lease and finalize without staging -> drops immediately (MaxAttempts=1), ZERO watcher poison, projects "failed" & updates card.Rev!
-	batches, _, err := events.LeaseNextBatches(vaultDir, now, 5*time.Minute)
+	leaseNow := time.Now().UTC().Add(2 * time.Second)
+	batches, _, err := events.LeaseNextBatches(vaultDir, leaseNow, 5*time.Minute)
 	if err != nil || len(batches) == 0 {
 		t.Fatalf("LeaseNextBatches: len=%d err=%v", len(batches), err)
 	}

@@ -394,6 +394,14 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 			writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
 		}
+		if !item.Tainted {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"ok":    false,
+				"code":  "untainted_use_start_task",
+				"error": "Safe reader is for external tainted threads only; use Start task for local cards.",
+			})
+			return
+		}
 		itemRev := item.Revision
 		if itemRev < 1 {
 			itemRev = 1
@@ -414,7 +422,7 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 				}
 			}
 		}
-		spec := buildOpenThreadSpec(vaultDir, item)
+		spec := buildOpenThreadSpec(item)
 		const tier = "standard"
 		modelID := routing.Resolve(vaultDir, routing.Request{ExplicitTier: tier, Prompt: spec.Prompt}).ModelID
 		createdAt := time.Now().UTC().Format(time.RFC3339)
@@ -524,77 +532,27 @@ func taintReaderAnchor(vaultDir string, item outbox.OutboxItem, id string) strin
 	return "item:" + id
 }
 
-func buildOpenThreadSpec(vaultDir string, item outbox.OutboxItem) openThreadSpec {
+func buildOpenThreadSpec(item outbox.OutboxItem) openThreadSpec {
 	itemID := strings.TrimSpace(item.ID)
 	idSlug := kernel.SanitizeSlug(itemID, 64)
 	if idSlug == "" {
 		idSlug = "item"
 	}
-	if item.Tainted {
-		// PR-2b: strictly opaque itemID only — NEVER leak title, summary, connector,
-		// account, raw thread_key, scope, or suggestedSlug into title, slug, summary, or prompt.
-		const scope = "prepared"
-		slug := scope + "-" + idSlug
-		title := kernel.SanitizeTaskTitle(fmt.Sprintf("[Task:%s] Review %s", scope, itemID), slug)
-		prompt := fmt.Sprintf(
-			"Review prepared item `%s`. Run `hq watch read --outbox-id=%s` to inspect the staged thread in Ring-0 quarantined reader mode.",
-			itemID, itemID,
-		)
-		return openThreadSpec{
-			Slug:    slug,
-			Scope:   scope,
-			Title:   title,
-			Summary: "Reviewing prepared item " + itemID,
-			Prompt:  prompt,
-		}
-	}
-	scope := kernel.SanitizeSlug(item.Scope, 64)
-	if scope == "" || scope == "conv" {
-		scope = "prepared"
-	}
-	slug := kernel.SanitizeSlug(item.SuggestedSlug, 64)
-	if slug == "" || strings.HasPrefix(slug, "conv-") {
-		slug = scope + "-" + idSlug
-	}
-	rawTitle := strings.TrimSpace(item.Title)
-	if rawTitle == "" {
-		rawTitle = "Prepared Item " + itemID
-	}
-	bodyTitle := store.TruncateRunesWithSuffix(rawTitle, 80, "...")
-	prefixedTitle := rawTitle
-	if !strings.HasPrefix(prefixedTitle, "[Task:") {
-		prefixedTitle = fmt.Sprintf("[Task:%s] %s", scope, prefixedTitle)
-	}
-	title := kernel.SanitizeTaskTitle(prefixedTitle, slug)
-	summary := bodyTitle
-	for _, cand := range []string{item.InShort, item.PrepSummary, item.Summary} {
-		if s := strings.TrimSpace(cand); s != "" {
-			summary = s
-			break
-		}
-	}
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "Continuing trusted local prepared item `%s`: **%s**\n\n", itemID, bodyTitle)
-	if s := strings.TrimSpace(item.InShort); s != "" {
-		fmt.Fprintf(&sb, "**In short:** %s\n\n", s)
-	}
-	if s := strings.TrimSpace(item.PrepSummary); s != "" {
-		fmt.Fprintf(&sb, "**Prep summary:** %s\n\n", s)
-	} else if s := strings.TrimSpace(item.Summary); s != "" {
-		fmt.Fprintf(&sb, "%s\n\n", s)
-	}
-	if reSafeBriefID.MatchString(itemID) && !strings.Contains(itemID, "..") {
-		mdPath := filepath.Join(outbox.BriefDir(vaultDir), itemID+".md")
-		if raw, err := os.ReadFile(mdPath); err == nil && len(raw) > 0 {
-			sb.WriteString(store.TruncateRunesWithSuffix(strings.TrimSpace(string(raw)), 2000, "\n...(truncated)"))
-		}
-	}
+	// PR-2b + RFC-0042 §1.1: Safe reader is strictly tainted-only with opaque itemID — NEVER leak
+	// title, summary, connector, account, raw thread_key, scope, or suggestedSlug into title, slug, or prompt.
+	const scope = "prepared"
+	slug := scope + "-" + idSlug
+	title := kernel.SanitizeTaskTitle(fmt.Sprintf("[Task:%s] Review %s", scope, itemID), slug)
+	prompt := fmt.Sprintf(
+		"Review prepared item `%s`. Run `hq watch read --outbox-id=%s` to inspect the staged thread in Ring-0 quarantined reader mode.",
+		itemID, itemID,
+	)
 	return openThreadSpec{
 		Slug:    slug,
 		Scope:   scope,
 		Title:   title,
-		Summary: summary,
-		Prompt:  strings.TrimSpace(sb.String()),
+		Summary: "Reviewing prepared item " + itemID,
+		Prompt:  prompt,
 	}
 }
 

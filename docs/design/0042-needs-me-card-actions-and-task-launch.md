@@ -1,6 +1,6 @@
 # RFC-0042: Needs Me Action Model Consolidation — Orthogonal Card Verbs, Air-Gapped `Start task` & Isolated `Draft reply`
 
-- **Status:** Revised Phase 1 RFC (Rev 3 — All Round-1 & Round-2 Adversarial Review P0/P1/P2 Findings Resolved; Owner Decisions D1–D3 Locked)
+- **Status:** Implemented (Rev 3 — PR 1–PR 3 Landed; Owner Decisions D1–D3 Implemented)
 - **Baseline:** `agy-hq` `main` @ `370b808` · Pure Go stdlib (`0` external deps)
 - **Amends / Completes:** [RFC-0038](./0038-live-radar-extensible-signals-and-work-ahead.md), [RFC-0039](./0039-needs-me-redesign.md), [RFC-0040](./0040-needs-me-dynamic-actions-and-routing.md), [RFC-0041](./0041-holistic-proactive-chief-of-staff.md)
 - **Locked Decisions:**

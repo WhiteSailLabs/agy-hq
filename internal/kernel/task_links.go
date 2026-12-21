@@ -411,6 +411,51 @@ func FinalizeRoute(vaultDir, itemID string, itemRev int, taskSlug, status, errMs
 	})
 }
 
+// UpsertTaskPinNoOverwrite records pins[anchor] = taskSlug under RankTasks = 75 ONLY when no
+// existing live (active/idle, non-archived/completed/cancelled/fenced) task already holds pins[anchor]
+// (RFC-0042 §3.1). Non-fatal caller semantics: returns (true, nil) if written, (false, nil) if preserved.
+func UpsertTaskPinNoOverwrite(vaultDir, anchor, taskSlug string, now time.Time) (bool, error) {
+	anchor = strings.TrimSpace(anchor)
+	taskSlug = strings.TrimSpace(taskSlug)
+	if strings.TrimSpace(vaultDir) == "" || anchor == "" || taskSlug == "" {
+		return false, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	nowStr := now.Format(time.RFC3339)
+	written := false
+	err := withTasksLock(vaultDir, func() error {
+		tasks, _ := ListTasks(vaultDir)
+		tl, err := loadTaskLinksUnlocked(vaultDir)
+		if err != nil {
+			return err
+		}
+		if existing, ok := tl.Pins[anchor]; ok && strings.TrimSpace(existing.TaskSlug) != "" {
+			if existing.TaskSlug == taskSlug {
+				return nil
+			}
+			for _, tk := range tasks {
+				if tk.TaskSlug != existing.TaskSlug {
+					continue
+				}
+				st := tk.EffectiveStatus(now)
+				if (st == "active" || st == "idle") && !tk.Ephemeral && strings.TrimSpace(tk.FencedAt) == "" && strings.TrimSpace(tk.ConversationID) != "" {
+					// Preserve existing live pin without overwriting.
+					return nil
+				}
+			}
+		}
+		tl.Pins[anchor] = TaskPin{TaskSlug: taskSlug, At: nowStr}
+		delete(tl.Suppress, anchor+"|"+taskSlug)
+		written = true
+		return saveTaskLinksUnlocked(vaultDir, tl, tasks, now)
+	})
+	return written, err
+}
+
 // RecordReaderSeen monotonically raises readerSeen[convID+"|"+itemID].LastSeenRev under `RankTasks = 75`.
 func RecordReaderSeen(vaultDir, convID, itemID string, itemRev int, now time.Time) error {
 	convID = strings.TrimSpace(convID)

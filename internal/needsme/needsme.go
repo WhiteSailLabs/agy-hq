@@ -110,6 +110,7 @@ type ViewOptions struct {
 	TaskLinks          *kernel.TaskLinks
 	IsConnectorHealthy outbox.ConnectorHealthFunc
 	EnrichProposal     func(*approvals.Proposal)
+	MatchLinkRuleURL   func(rawAnchor string) (canonicalURL, label string, ok bool)
 }
 
 // Counts holds the single-source-of-truth KPI formulas computed once in Go (RFC-0039 §6.1).
@@ -266,6 +267,9 @@ type Card struct {
 	MatchTier            string                        `json:"matchTier,omitempty"`
 	RouteCandidates      []RouteCandidate              `json:"routeCandidates,omitempty"`
 	InFlight             *InFlightInfo                 `json:"inFlight,omitempty"`
+	ActiveTaskSlug       string                        `json:"activeTaskSlug,omitempty"`
+	ActiveTaskConvID     string                        `json:"activeTaskConvId,omitempty"`
+	StartTaskRefs        []StartTaskRef                `json:"startTaskRefs,omitempty"`
 
 	// Sort keys (unexported).
 	sortOverdue   bool
@@ -278,32 +282,36 @@ type Card struct {
 
 // ItemMeta holds lightweight client-side popover metadata across all lanes.
 type ItemMeta struct {
-	ID             string           `json:"id"`
-	Rev            string           `json:"rev"`
-	ItemRev        int              `json:"itemRev,omitempty"`
-	Kind           string           `json:"kind"` // ask | wait | workspace | stale | fyi | notice | idea | snoozed
-	Title          string           `json:"title,omitempty"`
-	Summary        string           `json:"summary,omitempty"`
-	Status         string           `json:"status,omitempty"`
-	Tainted        bool             `json:"tainted,omitempty"`
-	Mutable        bool             `json:"mutable,omitempty"`
-	Connector      string           `json:"connector,omitempty"`
-	Account        string           `json:"account,omitempty"`
-	ThreadKey      string           `json:"threadKey,omitempty"`
-	EntityKey      string           `json:"entityKey,omitempty"`
-	GoalSlug       string           `json:"goalSlug,omitempty"`
-	WaitID         string           `json:"waitId,omitempty"`
-	WSKey          string           `json:"wsKey,omitempty"`
-	WSName         string           `json:"wsName,omitempty"`
-	WSCreatedAt    string           `json:"wsCreatedAt,omitempty"`
-	MuteKey        string           `json:"muteKey,omitempty"`
-	Detector       string           `json:"detector,omitempty"`
-	MutedChangeIDs []string         `json:"mutedChangeIds,omitempty"`
-	MatchSummary   string           `json:"matchSummary,omitempty"`
-	MatchedSlug    string           `json:"matchedSlug,omitempty"`
-	MatchedAnchor  string           `json:"matchedAnchor,omitempty"`
-	ThreadAnchor   string           `json:"threadAnchor,omitempty"`
-	Candidates     []RouteCandidate `json:"candidates,omitempty"`
+	ID                 string           `json:"id"`
+	Rev                string           `json:"rev"`
+	ItemRev            int              `json:"itemRev,omitempty"`
+	Kind               string           `json:"kind"` // ask | wait | workspace | stale | fyi | notice | idea | snoozed
+	Title              string           `json:"title,omitempty"`
+	Summary            string           `json:"summary,omitempty"`
+	Status             string           `json:"status,omitempty"`
+	Tainted            bool             `json:"tainted,omitempty"`
+	Mutable            bool             `json:"mutable,omitempty"`
+	Connector          string           `json:"connector,omitempty"`
+	Account            string           `json:"account,omitempty"`
+	ThreadKey          string           `json:"threadKey,omitempty"`
+	EntityKey          string           `json:"entityKey,omitempty"`
+	GoalSlug           string           `json:"goalSlug,omitempty"`
+	WaitID             string           `json:"waitId,omitempty"`
+	WSKey              string           `json:"wsKey,omitempty"`
+	WSName             string           `json:"wsName,omitempty"`
+	WSCreatedAt        string           `json:"wsCreatedAt,omitempty"`
+	MuteKey            string           `json:"muteKey,omitempty"`
+	Detector           string           `json:"detector,omitempty"`
+	MutedChangeIDs     []string         `json:"mutedChangeIds,omitempty"`
+	MatchSummary       string           `json:"matchSummary,omitempty"`
+	MatchedSlug        string           `json:"matchedSlug,omitempty"`
+	MatchedAnchor      string           `json:"matchedAnchor,omitempty"`
+	ThreadAnchor       string           `json:"threadAnchor,omitempty"`
+	Candidates         []RouteCandidate `json:"candidates,omitempty"`
+	StartTaskTrustTier string           `json:"startTaskTrustTier,omitempty"`
+	StartTaskRefs      []StartTaskRef   `json:"startTaskRefs,omitempty"`
+	ActiveTaskSlug     string           `json:"activeTaskSlug,omitempty"`
+	ActiveTaskConvID   string           `json:"activeTaskConvId,omitempty"`
 }
 
 // View is the complete pure-read Needs Me projection.
@@ -592,7 +600,7 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 		switch res.Disposition {
 		case outbox.DispAsk:
 			view.RenderedItemCount++
-			card := buildAskCard(entry, now)
+			card := buildAskCard(entry, opts.MatchLinkRuleURL, now)
 			view.Decide = append(view.Decide, card)
 			view.MetaByID[card.ID] = buildAskMeta(entry, card, "ask")
 		case outbox.DispAskStale:

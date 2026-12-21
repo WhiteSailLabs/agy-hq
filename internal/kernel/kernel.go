@@ -128,6 +128,8 @@ type ActiveTask struct {
 	Workspaces []workspace.Binding `json:"workspaces,omitempty"`
 	// ReaderFor marks a dedicated quarantined side-reader task with its canonical target key (set-once in RegisterTask).
 	ReaderFor string `json:"readerFor,omitempty"`
+	// SourceCardID records the DECIDE card ID that launched this task via Start task (sticky in RegisterTask, RFC-0042 D1).
+	SourceCardID string `json:"sourceCardId,omitempty"`
 }
 
 // EffectiveKind returns "task", "subagent", or "auto", inferring from TaskSlug/Title when Kind is empty.
@@ -767,6 +769,9 @@ func RegisterTask(vaultDir string, task ActiveTask) error {
 				}
 				if strings.TrimSpace(tasks[i].ReaderFor) != "" {
 					inTask.ReaderFor = tasks[i].ReaderFor
+				}
+				if strings.TrimSpace(tasks[i].SourceCardID) != "" {
+					inTask.SourceCardID = tasks[i].SourceCardID
 				}
 				inTask.Title = SanitizeTaskTitle(inTask.Title, inTask.TaskSlug)
 				inTask.Kind = inTask.EffectiveKind()

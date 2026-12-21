@@ -42,6 +42,25 @@ func effectiveEvidence(it outbox.OutboxItem) []outbox.EvidenceRef {
 	return ev
 }
 
+func hasSafeReader(it outbox.OutboxItem) bool {
+	return it.Tainted && strings.TrimSpace(it.Connector) != "" && strings.TrimSpace(it.ThreadKey) != ""
+}
+
+func startTaskAction(cardID, mode, slot, label string) CardAction {
+	if label == "" {
+		label = "Start task"
+	}
+	return CardAction{
+		Verb:      "start_task",
+		Label:     label,
+		Slot:      slot,
+		Class:     "mutate",
+		Origin:    "builtin",
+		Mode:      mode,
+		TargetKey: cardID,
+	}
+}
+
 func deepResearchAction(itemID, slot string) CardAction {
 	return CardAction{
 		Verb:      "deep_research",
@@ -86,45 +105,42 @@ func buildItemEntry(it outbox.OutboxItem, res outbox.ClassifyResult, now time.Ti
 	inNextBrief := it.Tier == outbox.TierBriefRollup && (it.Status == outbox.StatusPending || res.DueWake)
 	recommendation := store.TruncateRunesWithSuffix(strings.TrimSpace(it.PrepSummary), 160, "...")
 	// Closed Ring-0 actions on LATER & Stale cards; strictly excluded from SIGN donors (RT-9).
-	openLabel := "Open thread"
-	staleOpenLabel := "Open"
-	if it.Tainted {
-		openLabel = "Safe reader"
-		staleOpenLabel = "Safe reader"
-	}
+	// PR 3 (§1.1): emit open_thread ("Safe reader") strictly on tainted cards with connector + thread.
 	var actions []CardAction
 	switch res.Disposition {
 	case outbox.DispAskStale:
-		actions = []CardAction{
-			{
+		if hasSafeReader(it) {
+			actions = append(actions, CardAction{
 				Verb:      "open_thread",
-				Label:     staleOpenLabel,
+				Label:     "Safe reader",
 				Slot:      "secondary",
 				Class:     "nav",
 				Origin:    "builtin",
 				TargetKey: it.ID,
-			},
-			{
-				Verb:      "resolve_item",
-				Label:     "Done",
-				Slot:      "quiet",
-				Class:     "mutate",
-				Origin:    "builtin",
-				TargetKey: it.ID,
-			},
+			})
 		}
+		actions = append(actions, CardAction{
+			Verb:      "resolve_item",
+			Label:     "Done",
+			Slot:      "quiet",
+			Class:     "mutate",
+			Origin:    "builtin",
+			TargetKey: it.ID,
+		})
 	case outbox.DispFYI:
-		actions = []CardAction{
-			{
+		if hasSafeReader(it) {
+			actions = append(actions, CardAction{
 				Verb:      "open_thread",
-				Label:     openLabel,
+				Label:     "Safe reader",
 				Slot:      "secondary",
 				Class:     "nav",
 				Origin:    "builtin",
 				TargetKey: it.ID,
-			},
+			})
+		}
+		actions = append(actions,
 			deepResearchAction(it.ID, "quiet"),
-			{
+			CardAction{
 				Verb:      "resolve_item",
 				Label:     "Done",
 				Slot:      "quiet",
@@ -132,7 +148,7 @@ func buildItemEntry(it outbox.OutboxItem, res outbox.ClassifyResult, now time.Ti
 				Origin:    "builtin",
 				TargetKey: it.ID,
 			},
-			{
+			CardAction{
 				Verb:      "not_useful",
 				Label:     "Not useful",
 				Slot:      "quiet",
@@ -140,7 +156,7 @@ func buildItemEntry(it outbox.OutboxItem, res outbox.ClassifyResult, now time.Ti
 				Origin:    "builtin",
 				TargetKey: it.ID,
 			},
-		}
+		)
 	case outbox.DispNotice:
 		actions = []CardAction{
 			deepResearchAction(it.ID, "quiet"),
@@ -445,15 +461,17 @@ func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, rela
 	}
 	var evidence []outbox.EvidenceRef
 	if donor != nil {
-		actions = append(actions, CardAction{
-			Verb:      "open_thread",
-			Label:     "Inspect thread",
-			Slot:      "quiet",
-			Class:     "nav",
-			Origin:    "builtin",
-			TargetKey: donor.Item.ID,
-			StaticCLI: "Review prepared item " + donor.Item.ID,
-		})
+		if hasSafeReader(donor.Item) {
+			actions = append(actions, CardAction{
+				Verb:      "open_thread",
+				Label:     "Inspect thread",
+				Slot:      "quiet",
+				Class:     "nav",
+				Origin:    "builtin",
+				TargetKey: donor.Item.ID,
+				StaticCLI: "Review prepared item " + donor.Item.ID,
+			})
+		}
 		evidence = donor.InlineEvidence
 	}
 	actions = append(actions, CardAction{
@@ -543,7 +561,7 @@ func buildTimedOutCards(vaultDir string, recs []approvals.InterventionRecord, do
 	return out
 }
 
-func buildAskCard(entry ItemEntry, now time.Time) Card {
+func buildAskCard(entry ItemEntry, matchLinkRuleURL func(string) (string, string, bool), now time.Time) Card {
 	it := entry.Item
 	inShort := strings.TrimSpace(it.InShort)
 	prepSummary := strings.TrimSpace(it.PrepSummary)
@@ -602,6 +620,7 @@ func buildAskCard(entry ItemEntry, now time.Time) Card {
 		}
 	}
 	actions := buildAskActions(it, entry.Result.LiveDecisions, entry.ExtraEvidence, mutable, muteKey)
+	startRefs := ExtractStartTaskRefs(it, matchLinkRuleURL)
 	freshTS, _ := outbox.FreshClock(it)
 	cpItem := it
 	return Card{
@@ -640,6 +659,7 @@ func buildAskCard(entry ItemEntry, now time.Time) Card {
 		MuteKey:              muteKey,
 		Item:                 &cpItem,
 		Actions:              actions,
+		StartTaskRefs:        startRefs,
 		sortOverdue:          overdue,
 		sortDueSoon:          dueSoon,
 		sortDeadline:         dlTS,
@@ -666,34 +686,18 @@ func buildAskActions(it outbox.OutboxItem, liveDecs []outbox.DecisionOption, ext
 		return false
 	})
 	var actions []CardAction
-	openLabel := "Open thread"
-	if it.Tainted {
-		openLabel = "Safe reader"
-	}
-	openThread := CardAction{
-		Verb:      "open_thread",
-		Label:     openLabel,
-		Class:     "nav",
-		Origin:    "builtin",
-		TargetKey: it.ID,
-		StaticCLI: "Review prepared item " + it.ID,
-	}
+	startAct := startTaskAction(it.ID, "ask", "primary", "Start task")
 	if len(cons) == 0 {
-		openThread.Slot = "primary"
-		actions = append(actions, openThread)
+		// Case C default unpinned ask: Primary = Start task, Secondary = Deep Research (displaced by route/draft/reader in deriveViewRouting).
+		actions = append(actions, startAct, deepResearchAction(it.ID, "secondary"))
 	} else {
-		actions = append(actions, decisionToCardAction(it.ID, cons[0], "primary"))
-		if len(cons) >= 2 {
-			actions = append(actions, decisionToCardAction(it.ID, cons[1], "secondary"))
-			openThread.Slot = "overflow"
-			actions = append(actions, openThread)
-			for _, extra := range cons[2:] {
-				actions = append(actions, decisionToCardAction(it.ID, extra, "overflow"))
-			}
-		} else {
-			openThread.Slot = "secondary"
-			actions = append(actions, openThread)
+		// Case A stored consequential decision: Primary = recommended outbox_act, Secondary = Start task, extra outbox_act in overflow.
+		startAct.Slot = "secondary"
+		actions = append(actions, decisionToCardAction(it.ID, cons[0], "primary"), startAct)
+		for _, extra := range cons[1:] {
+			actions = append(actions, decisionToCardAction(it.ID, extra, "overflow"))
 		}
+		actions = append(actions, deepResearchAction(it.ID, "overflow"))
 	}
 	actions = append(actions,
 		CardAction{
@@ -715,6 +719,17 @@ func buildAskActions(it outbox.OutboxItem, liveDecs []outbox.DecisionOption, ext
 			StaticCLI: "hq outbox resolve " + it.ID,
 		},
 	)
+	if hasSafeReader(it) {
+		actions = append(actions, CardAction{
+			Verb:      "open_thread",
+			Label:     "Safe reader",
+			Slot:      "overflow",
+			Class:     "nav",
+			Origin:    "builtin",
+			TargetKey: it.ID,
+			StaticCLI: "Review prepared item " + it.ID,
+		})
+	}
 	for _, ev := range extraEv {
 		actions = append(actions, CardAction{
 			Verb:      "open_source",
@@ -737,7 +752,6 @@ func buildAskActions(it outbox.OutboxItem, liveDecs []outbox.DecisionOption, ext
 		})
 	}
 	actions = append(actions,
-		deepResearchAction(it.ID, "overflow"),
 		CardAction{
 			Verb:      "copy_id",
 			Label:     "Copy item ID",
@@ -796,55 +810,43 @@ func buildWaitCard(ow kernel.OverdueWaitingSummary, donor *ItemEntry, now time.T
 			}
 		}
 	}
+	// Case D (RFC-0042 §2.1): Primary = Re-open expired reply (if expired offer) else Start task (kind=wait);
+	// Secondary = Open goal in Work; Overflow = Start task (if displaced) + Copy ID (+ Open space in deriveViewRouting).
 	var actions []CardAction
 	if restageOpt != nil {
-		actions = append(actions, CardAction{
-			Verb:       "restage_proposal",
-			Label:      "Re-open expired reply",
-			Slot:       "primary",
-			Class:      "sign",
-			Origin:     "stored",
-			OptionID:   restageOpt.ID,
-			ProposalID: restageOpt.ProposalID,
-			StaticCLI:  "hq approvals restage " + restageOpt.ProposalID,
-			TargetKey:  donor.Item.ID,
-		})
-		openLabel := "Open thread"
-		if donor.Item.Tainted {
-			openLabel = "Safe reader"
-		}
-		actions = append(actions, CardAction{
-			Verb:      "open_thread",
-			Label:     openLabel,
-			Slot:      "secondary",
-			Class:     "nav",
-			Origin:    "builtin",
-			TargetKey: donor.Item.ID,
-			StaticCLI: "Review prepared item " + donor.Item.ID,
-		})
-	} else if donor != nil {
-		openLabel := "Open thread"
-		if donor.Item.Tainted {
-			openLabel = "Safe reader"
-		}
-		actions = append(actions, CardAction{
-			Verb:      "open_thread",
-			Label:     openLabel,
-			Slot:      "primary",
-			Class:     "nav",
-			Origin:    "builtin",
-			TargetKey: donor.Item.ID,
-			StaticCLI: "Review prepared item " + donor.Item.ID,
-		})
+		actions = append(actions,
+			CardAction{
+				Verb:       "restage_proposal",
+				Label:      "Re-open expired reply",
+				Slot:       "primary",
+				Class:      "sign",
+				Origin:     "stored",
+				OptionID:   restageOpt.ID,
+				ProposalID: restageOpt.ProposalID,
+				StaticCLI:  "hq approvals restage " + restageOpt.ProposalID,
+				TargetKey:  donor.Item.ID,
+			},
+			CardAction{
+				Verb:      "open_in_work",
+				Label:     "Open goal in Work",
+				Slot:      "secondary",
+				Class:     "nav",
+				Origin:    "builtin",
+				TargetKey: "goal:" + ow.GoalSlug,
+			},
+		)
 	} else {
-		actions = append(actions, CardAction{
-			Verb:      "open_in_work",
-			Label:     "Open goal in Work",
-			Slot:      "primary",
-			Class:     "nav",
-			Origin:    "builtin",
-			TargetKey: "goal:" + ow.GoalSlug,
-		})
+		actions = append(actions,
+			startTaskAction(cardID, "wait", "primary", "Start task"),
+			CardAction{
+				Verb:      "open_in_work",
+				Label:     "Open goal in Work",
+				Slot:      "secondary",
+				Class:     "nav",
+				Origin:    "builtin",
+				TargetKey: "goal:" + ow.GoalSlug,
+			},
+		)
 	}
 	actions = append(actions,
 		CardAction{
@@ -864,22 +866,22 @@ func buildWaitCard(ow kernel.OverdueWaitingSummary, donor *ItemEntry, now time.T
 			TargetKey: cardID,
 		},
 	)
+	if restageOpt != nil {
+		actions = append(actions, startTaskAction(cardID, "wait", "overflow", "Start task"))
+	}
+	actions = append(actions, CardAction{
+		Verb:      "copy_id",
+		Label:     "Copy ID",
+		Slot:      "overflow",
+		Class:     "nav",
+		Origin:    "builtin",
+		TargetKey: cardID,
+	})
 	var recommendation string
 	var likelyHandled bool
 	if donor != nil {
 		recommendation = store.TruncateRunesWithSuffix(strings.TrimSpace(donor.Item.PrepSummary), 160, "...")
 		likelyHandled = donor.Item.LikelyHandledHint
-		actions = append(actions,
-			CardAction{
-				Verb:      "open_in_work",
-				Label:     "Open goal in Work",
-				Slot:      "overflow",
-				Class:     "nav",
-				Origin:    "builtin",
-				TargetKey: "goal:" + ow.GoalSlug,
-			},
-			deepResearchAction(donor.Item.ID, "overflow"),
-		)
 	}
 	title := fmt.Sprintf("Waiting on %s", strings.TrimSpace(w.Counterparty))
 	if strings.TrimSpace(w.Summary) != "" {
@@ -958,6 +960,7 @@ func buildWorkspaceCard(ws workspace.SurfaceEntry, needIDs []string, firstSeen, 
 		ageAt = ts.UTC().Format(time.RFC3339)
 		ageFallback = formatStableTime(ts, now.Location())
 	}
+	// Case E (RFC-0042 §2.1): Primary = Open in Work; Secondary = Start task (workspace, replaced by Open <writer-task> if live).
 	actions := []CardAction{
 		{
 			Verb:      "open_in_work",
@@ -967,6 +970,7 @@ func buildWorkspaceCard(ws workspace.SurfaceEntry, needIDs []string, firstSeen, 
 			Origin:    "builtin",
 			TargetKey: ws.Key,
 		},
+		startTaskAction(cardID, "workspace", "secondary", "Start task"),
 		{
 			Verb:      "snooze_derived",
 			Label:     "Snooze",
@@ -985,7 +989,7 @@ func buildWorkspaceCard(ws workspace.SurfaceEntry, needIDs []string, firstSeen, 
 		},
 		{
 			Verb:      "copy_id",
-			Label:     "Copy workspace name",
+			Label:     "Copy workspace",
 			Slot:      "overflow",
 			Class:     "nav",
 			Origin:    "builtin",
@@ -1018,21 +1022,23 @@ func buildWorkspaceCard(ws workspace.SurfaceEntry, needIDs []string, firstSeen, 
 func buildAskMeta(entry ItemEntry, card Card, kind string) ItemMeta {
 	it := entry.Item
 	return ItemMeta{
-		ID:        it.ID,
-		Rev:       card.Rev,
-		ItemRev:   it.Revision,
-		Kind:      kind,
-		Title:     card.Title,
-		Summary:   card.Body,
-		Status:    it.Status,
-		Tainted:   it.Tainted,
-		Mutable:   card.Mutable,
-		Connector: it.Connector,
-		Account:   it.Account,
-		ThreadKey: it.ThreadKey,
-		EntityKey: it.EntityKey,
-		MuteKey:   card.MuteKey,
-		Detector:  it.Detector,
+		ID:                 it.ID,
+		Rev:                card.Rev,
+		ItemRev:            it.Revision,
+		Kind:               kind,
+		Title:              card.Title,
+		Summary:            card.Body,
+		Status:             it.Status,
+		Tainted:            it.Tainted,
+		Mutable:            card.Mutable,
+		Connector:          it.Connector,
+		Account:            it.Account,
+		ThreadKey:          it.ThreadKey,
+		EntityKey:          it.EntityKey,
+		MuteKey:            card.MuteKey,
+		Detector:           it.Detector,
+		StartTaskTrustTier: StartTaskTrustTier(it),
+		StartTaskRefs:      card.StartTaskRefs,
 	}
 }
 
@@ -1064,33 +1070,37 @@ func buildItemMeta(entry ItemEntry, kind string) ItemMeta {
 
 func buildWaitMeta(ow kernel.OverdueWaitingSummary, card Card) ItemMeta {
 	return ItemMeta{
-		ID:        card.ID,
-		Rev:       card.Rev,
-		Kind:      "wait",
-		Title:     card.Title,
-		Mutable:   true,
-		GoalSlug:  ow.GoalSlug,
-		WaitID:    ow.Waiting.ID,
-		MuteKey:   card.MuteKey,
-		Detector:  "D7:waiting_sla_breach",
-		Connector: ow.Waiting.Connector,
-		Account:   ow.Waiting.Account,
-		ThreadKey: ow.Waiting.ThreadKey,
+		ID:                 card.ID,
+		Rev:                card.Rev,
+		Kind:               "wait",
+		Title:              card.Title,
+		Summary:            card.Body,
+		Mutable:            true,
+		GoalSlug:           ow.GoalSlug,
+		WaitID:             ow.Waiting.ID,
+		MuteKey:            card.MuteKey,
+		Detector:           "D7:waiting_sla_breach",
+		Connector:          ow.Waiting.Connector,
+		Account:            ow.Waiting.Account,
+		ThreadKey:          ow.Waiting.ThreadKey,
+		StartTaskTrustTier: "untainted_trusted",
 	}
 }
 
 func buildWorkspaceMeta(ws workspace.SurfaceEntry, needIDs []string, card Card) ItemMeta {
 	return ItemMeta{
-		ID:             card.ID,
-		Rev:            card.Rev,
-		Kind:           "workspace",
-		Title:          card.Title,
-		Mutable:        true,
-		WSKey:          ws.Key,
-		WSName:         card.Title,
-		WSCreatedAt:    ws.CreatedAt,
-		MuteKey:        card.MuteKey,
-		Detector:       "D9:workspace_review_pulse",
-		MutedChangeIDs: needIDs,
+		ID:                 card.ID,
+		Rev:                card.Rev,
+		Kind:               "workspace",
+		Title:              card.Title,
+		Summary:            fmt.Sprintf("Review pending workspace changes on %s", card.Title),
+		Mutable:            true,
+		WSKey:              ws.Key,
+		WSName:             card.Title,
+		WSCreatedAt:        ws.CreatedAt,
+		MuteKey:            card.MuteKey,
+		Detector:           "D9:workspace_review_pulse",
+		MutedChangeIDs:     needIDs,
+		StartTaskTrustTier: "untainted_trusted",
 	}
 }

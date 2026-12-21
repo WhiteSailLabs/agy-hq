@@ -14,6 +14,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/outbox"
+	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/taint"
 	"github.com/zjshen14/agy-hq/internal/watcher"
 	"github.com/zjshen14/agy-hq/internal/workspace"
@@ -43,6 +44,32 @@ func sanitizeRouteNote(raw string) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+func buildUntaintedRoutePrompt(vaultDir string, item outbox.OutboxItem) string {
+	itemID := strings.TrimSpace(item.ID)
+	rawTitle := strings.TrimSpace(item.Title)
+	if rawTitle == "" {
+		rawTitle = "Prepared Item " + itemID
+	}
+	bodyTitle := store.TruncateRunesWithSuffix(rawTitle, 80, "...")
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Continuing trusted local prepared item `%s`: **%s**\n\n", itemID, bodyTitle)
+	if s := strings.TrimSpace(item.InShort); s != "" {
+		fmt.Fprintf(&sb, "**In short:** %s\n\n", s)
+	}
+	if s := strings.TrimSpace(item.PrepSummary); s != "" {
+		fmt.Fprintf(&sb, "**Prep summary:** %s\n\n", s)
+	} else if s := strings.TrimSpace(item.Summary); s != "" {
+		fmt.Fprintf(&sb, "%s\n\n", s)
+	}
+	if reSafeBriefID.MatchString(itemID) && !strings.Contains(itemID, "..") {
+		mdPath := filepath.Join(outbox.BriefDir(vaultDir), itemID+".md")
+		if raw, err := os.ReadFile(mdPath); err == nil && len(raw) > 0 {
+			sb.WriteString(store.TruncateRunesWithSuffix(strings.TrimSpace(string(raw)), 2000, "\n...(truncated)"))
+		}
+	}
+	return strings.TrimSpace(sb.String())
 }
 
 func loadPendingSetAndForwards(vaultDir string, now time.Time) (map[string]bool, map[string]string) {
@@ -287,8 +314,7 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 				envelope += "\n\nOwner note: " + cleanNote
 			}
 		default:
-			spec := buildOpenThreadSpec(vaultDir, item)
-			envelope = spec.Prompt
+			envelope = buildUntaintedRoutePrompt(vaultDir, item)
 			if cleanNote != "" {
 				envelope += "\n\nOwner note: " + cleanNote
 			}
@@ -321,11 +347,7 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 			return
 		}
 
-		emitter := outbox.EffectiveEmitterClass(item)
-		canPin := !dec.IsReader &&
-			strings.TrimSpace(res.Target.ReaderFor) == "" &&
-			plan.ThreadAnchor != "" &&
-			(item.Tainted || emitter == "daemon")
+		canPin := !dec.IsReader && needsme.CanAutoPinThreadTask(item, plan.ThreadAnchor, res.Target)
 		readerConvID := ""
 		if dec.IsReader {
 			readerConvID = targetConv

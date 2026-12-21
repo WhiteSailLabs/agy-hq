@@ -170,7 +170,7 @@ func NewMobileGatewayHandler(vaultDir string, opts MobileGatewayOptions) (http.H
 	}
 
 	internalCSRF := store.RandomHex(16)
-	internalMux := newConsoleMux(vaultDir, internalCSRF, false)
+	internalMux := newConsoleMux(vaultDir, internalCSRF, HandlerOptions{})
 
 	forwardInternal := func(w http.ResponseWriter, r *http.Request, bodyBytes []byte) {
 		cloned := r.Clone(r.Context())

@@ -296,6 +296,9 @@ func wantsJSONResponse(r *http.Request) bool {
 type HandlerOptions struct {
 	// ReadOnly rejects all mutating HTTP requests (POST/PUT/PATCH/DELETE) with 403 Forbidden.
 	ReadOnly bool
+	// WorkspaceTaskSpawner optionally delegates workspace/worktree creation + session launch for
+	// Start task when a non-default workspaceKey is chosen (RFC-0042 §3.1, wired from cmd/hq/ops_cli.go).
+	WorkspaceTaskSpawner func(vaultDir string, req WorkspaceTaskSpawnRequest) (WorkspaceTaskSpawnResult, error)
 }
 
 // NewHandler creates the HTTP mux for the HQ Console side pane and API.
@@ -306,7 +309,7 @@ func NewHandler(vaultDir string) http.Handler {
 // NewHandlerWithOptions creates the HTTP mux for the HQ Console side pane and API with explicit HandlerOptions.
 func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 	csrfToken := store.RandomHex(16)
-	mux := newConsoleMux(vaultDir, csrfToken, opts.ReadOnly)
+	mux := newConsoleMux(vaultDir, csrfToken, opts)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isLoopbackHostHeader(r.Host) || HasForwardedProxyHeaders(r) {
 			writeForbidden(w, r, "host_forbidden", "forbidden: non-loopback Host or forwarded proxy header rejected on :4242 (VC-10)")
@@ -320,7 +323,7 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 	})
 }
 
-func newConsoleMux(vaultDir, csrfToken string, readOnly bool) *http.ServeMux {
+func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) *http.ServeMux {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -329,7 +332,7 @@ func newConsoleMux(vaultDir, csrfToken string, readOnly bool) *http.ServeMux {
 			"version":            version.Version,
 			"commit":             version.EffectiveCommit(),
 			"vaultSchemaVersion": vault.CurrentSchemaVersion,
-			"readOnly":           readOnly,
+			"readOnly":           opts.ReadOnly,
 		})
 	})
 
@@ -623,6 +626,7 @@ func newConsoleMux(vaultDir, csrfToken string, readOnly bool) *http.ServeMux {
 		}
 		return csrfPostResult{OK: true, Message: fmt.Sprintf("Revoked %d mobile device(s)", n), Extra: map[string]interface{}{"revoked": n}}
 	})
+	mux.HandleFunc("/api/prepared/start-task", handlePreparedStartTask(vaultDir, csrfToken, opts.WorkspaceTaskSpawner))
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		state := loadStateCached(vaultDir)
@@ -808,6 +812,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 			activeGoals = append(activeGoals, g)
 		}
 	}
+	linkRules := LoadConsoleLinkRules(vaultDir)
 	nmView, _ := needsme.LoadView(vaultDir, now, needsme.ViewOptions{
 		DeriveActions: true,
 		Hints:         loadTopicHints(vaultDir),
@@ -821,6 +826,9 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		},
 		EnrichProposal: func(p *approvals.Proposal) {
 			enrichPendingDraftPayload(vaultDir, p)
+		},
+		MatchLinkRuleURL: func(rawAnchor string) (string, string, bool) {
+			return MatchAndRenderLinkRuleURL(rawAnchor, linkRules)
 		},
 	})
 	pending := nmView.Pending
@@ -844,7 +852,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		VaultDir:       vaultDir,
 		UpdatedAt:      now.Format("15:04:05"),
 		BuildCommit:    shortBuildCommit(),
-		LinkRules:      LoadConsoleLinkRules(vaultDir),
+		LinkRules:      linkRules,
 		Quota:          quota,
 		Observability:  obsSum,
 		Memory:         BuildMemoryDashboard(vaultDir, now),
@@ -862,7 +870,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		TodayTurns:     turns,
 		Health:         health,
 		PipelineHealth: pipelineHealth,
-		NeedsMe:        buildNeedsMePayload(nmView, pipelineHealth),
+		NeedsMe:        buildNeedsMePayload(vaultDir, nmView, wsEntries, pipelineHealth),
 		NeedsMeView:    nmView,
 		FlashResult:    flashMsg,
 		IDEReachable:   kernel.HasReachableLSSession(vaultDir),

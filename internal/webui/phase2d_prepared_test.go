@@ -258,21 +258,10 @@ func TestPhase2DPreparedFeedEndpointsAndSecurity(t *testing.T) {
 	if firstStill, ok := kernel.FindTaskByConversationID(vaultDir, "11111111-1111-4111-8111-111111111111"); !ok || firstStill.TaskSlug != "prepared-prep-1" {
 		t.Fatalf("second open-thread overwrote first task: ok=%v task=%+v", ok, firstStill)
 	}
-	// Untainted item pre-loads body and uses [Task:<scope>] convention (also via fallback return path when onCreated is skipped).
-	nextConvID = "33333333-3333-4333-8333-333333333333"
-	preparedThreadSpawner = func(_, title, prompt, _ string, requireLS bool, _ func(string)) (string, error) {
-		gotTitle, gotPrompt, gotRequireLS = title, prompt, requireLS
-		return nextConvID, nil
-	}
-	if rr := postJSON("/api/prepared/open-thread", `{"id":"`+localItem.ID+`"}`); rr.Code != http.StatusOK {
-		t.Fatalf("open-thread local failed: %d %s", rr.Code, rr.Body.String())
-	}
-	if gotTitle != "[Task:prepared] Trusted Local Brief" || !strings.Contains(gotPrompt, "Trusted details here.") {
-		t.Fatalf("expected untainted brief pre-loaded with [Task:prepared] title, got title=%q prompt=%q", gotTitle, gotPrompt)
-	}
-	localTask, found := kernel.FindTaskByConversationID(vaultDir, nextConvID)
-	if !found || localTask.TaskSlug != "prepared-prep-local-1" || localTask.Title != "[Task:prepared] Trusted Local Brief" || localTask.Scope != "prepared" {
-		t.Fatalf("unexpected local task metadata: found=%v task=%+v", found, localTask)
+	// RFC-0042 PR 3: untainted cards reject /api/prepared/open-thread (400 untainted_use_start_task)
+	// and launch via /api/prepared/start-task instead.
+	if rr := postJSON("/api/prepared/open-thread", `{"id":"`+localItem.ID+`"}`); rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "untainted_use_start_task") {
+		t.Fatalf("expected 400 untainted_use_start_task for untainted open-thread, got %d %s", rr.Code, rr.Body.String())
 	}
 
 	// 5. Resolve + Undo + Snooze + Not Useful (PR-4: only userNote written to explicit.md).
@@ -367,33 +356,8 @@ func TestPhase2DConsoleSocketPrecedenceAndListen(t *testing.T) {
 func TestBuildOpenThreadSpecNaming(t *testing.T) {
 	vaultDir := t.TempDir()
 
-	scoped := buildOpenThreadSpec(vaultDir, outbox.OutboxItem{
-		ID:            "prep-scoped",
-		Scope:         "Finance",
-		SuggestedSlug: "Q4 Tax Check",
-		Title:         "Review quarterly estimate",
-		Summary:       "Due next Friday",
-	})
-	if scoped.Scope != "finance" || scoped.Slug != "q4-tax-check" || scoped.Title != "[Task:finance] Review quarterly estimate" || scoped.Summary != "Due next Friday" {
-		t.Fatalf("unexpected scoped spec: %+v", scoped)
-	}
-
-	alreadyPrefixed := buildOpenThreadSpec(vaultDir, outbox.OutboxItem{
-		ID:            "prep-ops",
-		Scope:         "ops",
-		SuggestedSlug: "conv-deadbeef",
-		Title:         "[Task:ops] Rotate staging cert",
-	})
-	if alreadyPrefixed.Title != "[Task:ops] Rotate staging cert" || alreadyPrefixed.Slug != "ops-prep-ops" {
-		t.Fatalf("unexpected already-prefixed spec: %+v", alreadyPrefixed)
-	}
-
-	empty := buildOpenThreadSpec(vaultDir, outbox.OutboxItem{ID: "prep-empty"})
-	if empty.Scope != "prepared" || empty.Slug != "prepared-prep-empty" || empty.Title != "[Task:prepared] Prepared Item prep-empty" {
-		t.Fatalf("unexpected empty spec: %+v", empty)
-	}
-
-	tainted := buildOpenThreadSpec(vaultDir, outbox.OutboxItem{
+	// RFC-0042 PR 3: buildOpenThreadSpec is strictly tainted-only Safe reader (opaque itemID only).
+	tainted := buildOpenThreadSpec(outbox.OutboxItem{
 		ID:            "idea-999-abcdef01",
 		Tainted:       true,
 		Scope:         "private-scope",
@@ -404,6 +368,16 @@ func TestBuildOpenThreadSpecNaming(t *testing.T) {
 	})
 	if tainted.Scope != "prepared" || tainted.Slug != "prepared-idea-999-abcdef01" || tainted.Title != "[Task:prepared] Review idea-999-abcdef01" || tainted.Summary != "Reviewing prepared item idea-999-abcdef01" {
 		t.Fatalf("unexpected tainted spec: %+v", tainted)
+	}
+
+	// Untainted direct routing prompt retains trusted local context cleanly.
+	localPrompt := buildUntaintedRoutePrompt(vaultDir, outbox.OutboxItem{
+		ID:      "prep-scoped",
+		Title:   "Review quarterly estimate",
+		Summary: "Due next Friday",
+	})
+	if !strings.Contains(localPrompt, "Review quarterly estimate") || !strings.Contains(localPrompt, "Due next Friday") {
+		t.Fatalf("unexpected untainted route prompt: %q", localPrompt)
 	}
 }
 
