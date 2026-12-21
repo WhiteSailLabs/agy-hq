@@ -482,9 +482,185 @@ func lookupAccountInstanceCI(rc connector.ResolvedConnector, acct string) (strin
 	return acct, connector.AccountInstance{}, false
 }
 
-func checkStagedOwnerRepliedLast(vaultDir, conn, acct, normTK string, baseTime time.Time, now time.Time) (bool, string) {
-	rc, err := connector.Resolve(vaultDir, conn)
-	if err != nil {
+type corroborationGoalWait struct {
+	goalID    string
+	conn      string
+	acct      string
+	normTK    string
+	repliedAt time.Time
+	hasTS     bool
+}
+
+type corroborationWSChange struct {
+	id         string
+	idLow      string
+	urlLow     string
+	stateLow   string
+	needsOwner bool
+	updatedAt  time.Time
+	hasTS      bool
+}
+
+// corroborationSnapshot preloads shared vault ledgers once for batch AutoSettleCorroboratedCards
+// (avoiding O(cards * ledger_size) repeated disk/JSON unmarshaling across hundreds of open cards).
+type corroborationSnapshot struct {
+	connectors        map[string]connector.ResolvedConnector
+	persistedOutbound map[string]string
+	interventions     map[string][]approvals.InterventionRecord // "<conn>:<normTK>" -> approved records (newest-first)
+	repliedGoals      map[string][]corroborationGoalWait        // "<conn>:<normTK>" -> replied waiting-on records
+	wsChanges         []corroborationWSChange
+}
+
+func loadCorroborationSnapshot(vaultDir string, now time.Time) *corroborationSnapshot {
+	snap := &corroborationSnapshot{
+		connectors:        make(map[string]connector.ResolvedConnector),
+		persistedOutbound: loadOutboundWatermarks(vaultDir, now),
+		interventions:     make(map[string][]approvals.InterventionRecord),
+		repliedGoals:      make(map[string][]corroborationGoalWait),
+	}
+	if conns, err := connector.ListConnectors(vaultDir); err == nil {
+		for _, rc := range conns {
+			snap.connectors[strings.ToLower(strings.TrimSpace(rc.ID))] = rc
+		}
+	}
+	if recs, err := approvals.LoadInterventions(vaultDir); err == nil && len(recs) > 0 {
+		for i := len(recs) - 1; i >= 0; i-- {
+			rec := recs[i]
+			if rec.Decision != "approved" {
+				continue
+			}
+			c := strings.ToLower(strings.TrimSpace(rec.Proposal.TargetConnector))
+			if c == "" {
+				continue
+			}
+			ntk := taint.NormThreadKey(c, rec.Proposal.TargetThreadKey)
+			if ntk == "" {
+				continue
+			}
+			key := c + ":" + ntk
+			snap.interventions[key] = append(snap.interventions[key], rec)
+		}
+	}
+	goalsPath := filepath.Join(vaultDir, "memory", "goals.json")
+	goalsLock := filepath.Join(vaultDir, "memory", ".goals.lock")
+	if _, err := os.Stat(goalsPath); err == nil {
+		_ = store.With(context.Background(), store.RankGoals, goalsLock, func(_ context.Context) error {
+			raw, rErr := os.ReadFile(goalsPath)
+			if rErr != nil || len(raw) == 0 {
+				return nil
+			}
+			var goals []struct {
+				ID        string `json:"id"`
+				Slug      string `json:"slug"`
+				WaitingOn []struct {
+					Status        string `json:"status"`
+					Connector     string `json:"connector"`
+					Channel       string `json:"channel"`
+					Account       string `json:"account"`
+					ThreadKey     string `json:"threadKey"`
+					ThreadOrSpace string `json:"threadOrSpace"`
+					RepliedAt     string `json:"repliedAt"`
+				} `json:"waitingOn"`
+			}
+			if json.Unmarshal(raw, &goals) != nil {
+				return nil
+			}
+			for _, g := range goals {
+				gid := strings.TrimSpace(g.ID)
+				if gid == "" {
+					gid = strings.TrimSpace(g.Slug)
+				}
+				for _, w := range g.WaitingOn {
+					if !strings.EqualFold(strings.TrimSpace(w.Status), "replied") {
+						continue
+					}
+					wConn := strings.ToLower(strings.TrimSpace(w.Connector))
+					if wConn == "" {
+						wConn = strings.ToLower(strings.TrimSpace(w.Channel))
+					}
+					if wConn == "" {
+						continue
+					}
+					wTK := strings.TrimSpace(w.ThreadKey)
+					if wTK == "" {
+						wTK = strings.TrimSpace(w.ThreadOrSpace)
+					}
+					ntk := taint.NormThreadKey(wConn, wTK)
+					if ntk == "" {
+						continue
+					}
+					rTS, pErr := parseStageTime(w.RepliedAt)
+					key := wConn + ":" + ntk
+					snap.repliedGoals[key] = append(snap.repliedGoals[key], corroborationGoalWait{
+						goalID:    gid,
+						conn:      wConn,
+						acct:      strings.TrimSpace(w.Account),
+						normTK:    ntk,
+						repliedAt: rTS,
+						hasTS:     pErr == nil,
+					})
+				}
+			}
+			return nil
+		})
+	}
+	wsPath := filepath.Join(vaultDir, "memory", "workspaces.json")
+	wsLock := filepath.Join(vaultDir, "memory", ".workspaces.lock")
+	if _, err := os.Stat(wsPath); err == nil {
+		_ = store.With(context.Background(), store.RankWorkspaces, wsLock, func(_ context.Context) error {
+			raw, rErr := os.ReadFile(wsPath)
+			if rErr != nil || len(raw) == 0 {
+				return nil
+			}
+			var ledger struct {
+				Entries map[string]struct {
+					Status struct {
+						Changes []struct {
+							ID         string `json:"id"`
+							State      string `json:"state"`
+							NeedsOwner bool   `json:"needs_owner"`
+							URL        string `json:"url"`
+							UpdatedAt  string `json:"updated_at"`
+						} `json:"changes"`
+					} `json:"status"`
+				} `json:"entries"`
+			}
+			if json.Unmarshal(raw, &ledger) != nil {
+				return nil
+			}
+			for _, entry := range ledger.Entries {
+				for _, ch := range entry.Status.Changes {
+					if ch.NeedsOwner {
+						continue
+					}
+					uTS, pErr := parseStageTime(ch.UpdatedAt)
+					snap.wsChanges = append(snap.wsChanges, corroborationWSChange{
+						id:         ch.ID,
+						idLow:      strings.ToLower(strings.TrimSpace(ch.ID)),
+						urlLow:     strings.ToLower(strings.TrimSpace(ch.URL)),
+						stateLow:   strings.ToLower(strings.TrimSpace(ch.State)),
+						needsOwner: ch.NeedsOwner,
+						updatedAt:  uTS,
+						hasTS:      pErr == nil && strings.TrimSpace(ch.UpdatedAt) != "",
+					})
+				}
+			}
+			return nil
+		})
+	}
+	return snap
+}
+
+func checkStagedOwnerRepliedLast(vaultDir, conn, acct, normTK string, baseTime time.Time, now time.Time, snap *corroborationSnapshot) (bool, string) {
+	var rc connector.ResolvedConnector
+	var okRC bool
+	if snap != nil {
+		rc, okRC = snap.connectors[conn]
+	} else if resolved, err := connector.Resolve(vaultDir, conn); err == nil {
+		rc = resolved
+		okRC = true
+	}
+	if !okRC {
 		return false, ""
 	}
 	realAcct, accCfg, _ := lookupAccountInstanceCI(rc, acct)
@@ -520,8 +696,33 @@ func checkStagedOwnerRepliedLast(vaultDir, conn, acct, normTK string, baseTime t
 	return true, fmt.Sprintf("owner_replied_last:%s", latest.ItemID)
 }
 
-func checkInterventionCorroboration(vaultDir, conn, acct, normTK string, proposalIDs []string, baseTime time.Time) (bool, string) {
-	recs, err := approvals.LoadInterventions(vaultDir)
+func checkInterventionCorroboration(vaultDir, conn, acct, normTK string, proposalIDs []string, baseTime time.Time, snap *corroborationSnapshot) (bool, string) {
+	var recs []approvals.InterventionRecord
+	if snap != nil {
+		recs = snap.interventions[conn+":"+normTK]
+		if len(recs) == 0 {
+			return false, ""
+		}
+		propSet := sliceSet(proposalIDs)
+		for _, rec := range recs {
+			recAcct := strings.TrimSpace(rec.Proposal.TargetAccount)
+			if recAcct != "" && acct != "" && !strings.EqualFold(recAcct, acct) {
+				continue
+			}
+			if propSet[rec.Proposal.ID] {
+				return true, "intervention_approved:" + rec.Proposal.ID
+			}
+			if baseTime.IsZero() {
+				return true, "intervention_approved:" + rec.Proposal.ID
+			}
+			if ts, pErr := parseStageTime(rec.Timestamp); pErr == nil && !ts.Before(baseTime) {
+				return true, "intervention_approved:" + rec.Proposal.ID
+			}
+		}
+		return false, ""
+	}
+	var err error
+	recs, err = approvals.LoadInterventions(vaultDir)
 	if err != nil || len(recs) == 0 {
 		return false, ""
 	}
@@ -554,7 +755,20 @@ func checkInterventionCorroboration(vaultDir, conn, acct, normTK string, proposa
 	return false, ""
 }
 
-func checkGoalsRepliedCorroboration(vaultDir, conn, acct, normTK string, baseTime time.Time) (bool, string) {
+func checkGoalsRepliedCorroboration(vaultDir, conn, acct, normTK string, baseTime time.Time, snap *corroborationSnapshot) (bool, string) {
+	if snap != nil {
+		waits := snap.repliedGoals[conn+":"+normTK]
+		for _, w := range waits {
+			if w.acct != "" && acct != "" && !strings.EqualFold(w.acct, acct) {
+				continue
+			}
+			if !baseTime.IsZero() && (!w.hasTS || w.repliedAt.Before(baseTime)) {
+				continue
+			}
+			return true, "goal_waiting_replied:" + w.goalID
+		}
+		return false, ""
+	}
 	goalsPath := filepath.Join(vaultDir, "memory", "goals.json")
 	goalsLock := filepath.Join(vaultDir, "memory", ".goals.lock")
 	if _, err := os.Stat(goalsPath); err != nil {
@@ -626,7 +840,49 @@ func checkGoalsRepliedCorroboration(vaultDir, conn, acct, normTK string, baseTim
 	return matched, evidence
 }
 
-func checkWorkspacesCorroboration(vaultDir, normTK string, anchors []string, baseTime time.Time) (bool, string) {
+func checkWorkspacesCorroboration(vaultDir, normTK string, anchors []string, baseTime time.Time, snap *corroborationSnapshot) (bool, string) {
+	if snap != nil {
+		if len(snap.wsChanges) == 0 {
+			return false, ""
+		}
+		targetTokens := make(map[string]bool, 1+len(anchors))
+		if normTK != "" {
+			targetTokens[strings.ToLower(normTK)] = true
+		}
+		for _, a := range anchors {
+			if ta := strings.ToLower(strings.TrimSpace(a)); ta != "" {
+				targetTokens[ta] = true
+			}
+		}
+		for _, ch := range snap.wsChanges {
+			if !targetTokens[ch.idLow] && (ch.urlLow == "" || !targetTokens[ch.urlLow]) {
+				hit := false
+				if ch.urlLow != "" {
+					for tok := range targetTokens {
+						if len(tok) >= 4 && strings.HasSuffix(ch.urlLow, "/"+tok) {
+							hit = true
+							break
+						}
+					}
+				}
+				if !hit {
+					continue
+				}
+			}
+			switch ch.stateLow {
+			case "landed", "abandoned", "approved":
+				if !baseTime.IsZero() && ch.hasTS && ch.updatedAt.Before(baseTime) {
+					continue
+				}
+				return true, fmt.Sprintf("workspace_change_%s:%s", ch.stateLow, ch.id)
+			default:
+				if !baseTime.IsZero() && ch.hasTS && !ch.updatedAt.Before(baseTime) {
+					return true, fmt.Sprintf("workspace_needs_owner_cleared:%s", ch.id)
+				}
+			}
+		}
+		return false, ""
+	}
 	wsPath := filepath.Join(vaultDir, "memory", "workspaces.json")
 	wsLock := filepath.Join(vaultDir, "memory", ".workspaces.lock")
 	if _, err := os.Stat(wsPath); err != nil {
@@ -713,7 +969,7 @@ func checkWorkspacesCorroboration(vaultDir, normTK string, anchors []string, bas
 	return matched, evidence
 }
 
-func verifyCardCorroborationInternal(vaultDir string, card outbox.OutboxItem, liveOutbound map[string]string, liveItemMeta map[string]map[string]string, now time.Time) (bool, string) {
+func verifyCardCorroborationInternal(vaultDir string, card outbox.OutboxItem, liveOutbound map[string]string, liveItemMeta map[string]map[string]string, snap *corroborationSnapshot, now time.Time) (bool, string) {
 	if !card.Tainted || strings.TrimSpace(card.Connector) == "" || strings.TrimSpace(card.ThreadKey) == "" {
 		return false, ""
 	}
@@ -721,7 +977,18 @@ func verifyCardCorroborationInternal(vaultDir string, card outbox.OutboxItem, li
 		now = time.Now().UTC()
 	}
 	conn := strings.ToLower(strings.TrimSpace(card.Connector))
-	acct := ResolveDefaultAccount(vaultDir, conn, card.Account)
+	acct := strings.TrimSpace(card.Account)
+	if acct == "" {
+		if snap != nil {
+			if rc, ok := snap.connectors[conn]; ok && strings.TrimSpace(rc.Instance.DefaultAccount) != "" {
+				acct = strings.TrimSpace(rc.Instance.DefaultAccount)
+			} else {
+				acct = "default"
+			}
+		} else {
+			acct = ResolveDefaultAccount(vaultDir, conn, card.Account)
+		}
+	}
 	normTK := taint.NormThreadKey(conn, card.ThreadKey)
 	if normTK == "" {
 		return false, ""
@@ -739,7 +1006,7 @@ func verifyCardCorroborationInternal(vaultDir string, card outbox.OutboxItem, li
 	}
 
 	// 2. owner_replied_last from staged QuarantinedThread.Messages + account email.
-	if ok, ev := checkStagedOwnerRepliedLast(vaultDir, conn, acct, normTK, baseTime, now); ok {
+	if ok, ev := checkStagedOwnerRepliedLast(vaultDir, conn, acct, normTK, baseTime, now, snap); ok {
 		return true, ev
 	}
 
@@ -764,7 +1031,13 @@ func verifyCardCorroborationInternal(vaultDir string, card outbox.OutboxItem, li
 	if ok, ev := checkOutbound(liveOutbound); ok {
 		return true, ev
 	}
-	if ok, ev := checkOutbound(loadOutboundWatermarks(vaultDir, now)); ok {
+	persistedWM := map[string]string(nil)
+	if snap != nil {
+		persistedWM = snap.persistedOutbound
+	} else {
+		persistedWM = loadOutboundWatermarks(vaultDir, now)
+	}
+	if ok, ev := checkOutbound(persistedWM); ok {
 		return true, ev
 	}
 
@@ -784,17 +1057,17 @@ func verifyCardCorroborationInternal(vaultDir string, card outbox.OutboxItem, li
 	}
 
 	// 5. interventions.jsonl approved/reconciled for exact (conn, acct, normTK).
-	if ok, ev := checkInterventionCorroboration(vaultDir, conn, acct, normTK, card.ProposalIDs, baseTime); ok {
+	if ok, ev := checkInterventionCorroboration(vaultDir, conn, acct, normTK, card.ProposalIDs, baseTime, snap); ok {
 		return true, ev
 	}
 
 	// 6. goals.json waitingOn marked replied for exact (conn, acct, normTK).
-	if ok, ev := checkGoalsRepliedCorroboration(vaultDir, conn, acct, normTK, baseTime); ok {
+	if ok, ev := checkGoalsRepliedCorroboration(vaultDir, conn, acct, normTK, baseTime, snap); ok {
 		return true, ev
 	}
 
 	// 7. workspaces.json change with NeedsOwner == false & terminal/resolved state.
-	if ok, ev := checkWorkspacesCorroboration(vaultDir, normTK, card.ConnectorAnchors, baseTime); ok {
+	if ok, ev := checkWorkspacesCorroboration(vaultDir, normTK, card.ConnectorAnchors, baseTime, snap); ok {
 		return true, ev
 	}
 
@@ -806,7 +1079,7 @@ func verifyCardCorroborationInternal(vaultDir string, card outbox.OutboxItem, li
 // terminal metadata, interventions.jsonl, goals.json, and workspaces.json (RFC-0041 §3.5).
 // Must be called strictly outside store.RankWatcher and store.RankOutbox.
 func VerifyCardSettlementCorroboration(vaultDir string, card outbox.OutboxItem, now time.Time) (bool, string) {
-	return verifyCardCorroborationInternal(vaultDir, card, nil, nil, now)
+	return verifyCardCorroborationInternal(vaultDir, card, nil, nil, nil, now)
 }
 
 func hasTier0CorroborationForThread(vaultDir, conn, acct, threadKey, eventCreatedAt string, now time.Time) bool {
@@ -827,7 +1100,7 @@ func hasTier0CorroborationForThread(vaultDir, conn, acct, threadKey, eventCreate
 		CreatedAt:     baseTS,
 		SourceEventAt: baseTS,
 	}
-	ok, _ := verifyCardCorroborationInternal(vaultDir, synthetic, nil, nil, now)
+	ok, _ := verifyCardCorroborationInternal(vaultDir, synthetic, nil, nil, nil, now)
 	return ok
 }
 
@@ -916,9 +1189,10 @@ func AutoSettleCorroboratedCards(ctx context.Context, vaultDir string, liveItemM
 		saveOutboundWatermarks(vaultDir, liveOutbound, now)
 	}
 
+	snap := loadCorroborationSnapshot(vaultDir, now)
 	settled := 0
 	for _, card := range openTainted {
-		if ok, evidence := verifyCardCorroborationInternal(vaultDir, card, liveOutbound, liveItemMeta, now); ok {
+		if ok, evidence := verifyCardCorroborationInternal(vaultDir, card, liveOutbound, liveItemMeta, snap, now); ok {
 			if _, closed, sErr := outbox.SettleCard(vaultDir, card.ID, "tier0_auto_settled", evidence, true, now); sErr == nil && closed {
 				settled++
 			}
