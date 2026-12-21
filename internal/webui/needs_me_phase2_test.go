@@ -129,6 +129,12 @@ func TestNeedsMeRFC0041RecommendationLikelyHandledDeepResearchAndAntiSpoof(t *te
 				InlineEvidence: []outbox.EvidenceRef{
 					{Label: "Read doc", URL: "https://docs.example.org/spec?ref=1"},
 				},
+				Actions: []needsme.CardAction{
+					{Verb: "open_thread", Label: "Safe reader", Slot: "secondary", Class: "nav", Origin: "builtin", TargetKey: "fyi-1"},
+					{Verb: "deep_research", Label: "Deep Research", Slot: "quiet", Class: "mutate", Origin: "builtin", TargetKey: "fyi-1"},
+					{Verb: "resolve_item", Label: "Done", Slot: "quiet", Class: "mutate", Origin: "builtin", TargetKey: "fyi-1"},
+					{Verb: "not_useful", Label: "Not useful", Slot: "quiet", Class: "mutate", Origin: "builtin", TargetKey: "fyi-1"},
+				},
 			}},
 			Notices: []needsme.ItemEntry{{
 				Item: outbox.OutboxItem{
@@ -141,6 +147,11 @@ func TestNeedsMeRFC0041RecommendationLikelyHandledDeepResearchAndAntiSpoof(t *te
 				Rev: "1",
 				InlineEvidence: []outbox.EvidenceRef{
 					{Label: "Build log", URL: "https://ci.example.net/builds/9"},
+				},
+				Actions: []needsme.CardAction{
+					{Verb: "deep_research", Label: "Deep Research", Slot: "quiet", Class: "mutate", Origin: "builtin", TargetKey: "not-1"},
+					{Verb: "resolve_item", Label: "Done", Slot: "quiet", Class: "mutate", Origin: "builtin", TargetKey: "not-1"},
+					{Verb: "not_useful", Label: "Not useful", Slot: "quiet", Class: "mutate", Origin: "builtin", TargetKey: "not-1"},
 				},
 			}},
 		},

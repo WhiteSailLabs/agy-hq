@@ -39,6 +39,92 @@ func LoadConsoleLinkRules(vaultDir string) []ConsoleLinkRule {
 	return ParseConsoleLinkRules(string(raw))
 }
 
+// ConfiguredLinkHosts returns the set of lowercase HTTPS hostnames configured
+// in `<vaultDir>/config.yaml` under `console.link_rules`.
+func ConfiguredLinkHosts(vaultDir string) map[string]bool {
+	return ConfiguredLinkHostsFromRules(LoadConsoleLinkRules(vaultDir))
+}
+
+// ConfiguredLinkHostsFromRules extracts lowercase HTTPS hostnames from validated
+// ConsoleLinkRule URL templates (excluding http://, sidecar://, and userinfo URLs).
+func ConfiguredLinkHostsFromRules(rules []ConsoleLinkRule) map[string]bool {
+	if len(rules) == 0 {
+		return nil
+	}
+	hosts := make(map[string]bool, len(rules))
+	for _, r := range rules {
+		sample := reLinkCapturePlaceholder.ReplaceAllString(strings.TrimSpace(r.URL), "x")
+		u, err := url.Parse(sample)
+		if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
+			continue
+		}
+		if h := strings.ToLower(strings.TrimSpace(u.Hostname())); h != "" {
+			hosts[h] = true
+		}
+	}
+	if len(hosts) == 0 {
+		return nil
+	}
+	return hosts
+}
+
+// IsRedirectorPath reports whether a URL path matches a known open-redirector
+// endpoint (`/url`, `/redirect`, `/out`) that requires explicit confirmation
+// even on configured hosts.
+func IsRedirectorPath(rawPath string) bool {
+	p := strings.ToLower(strings.TrimSpace(rawPath))
+	if p == "" {
+		return false
+	}
+	for _, prefix := range []string{"/url", "/redirect", "/out"} {
+		if p == prefix || strings.HasPrefix(p, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// NeedsExternalConfirm reports whether clicking rawURL should prompt for inline
+// confirmation: always true for redirector paths (even on configured hosts), and
+// true for URLs with query parameters on unconfigured hosts.
+func NeedsExternalConfirm(rawURL string, configuredHosts map[string]bool) bool {
+	s := strings.TrimSpace(rawURL)
+	u, err := url.Parse(s)
+	if err != nil {
+		return true
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return false
+	}
+	if IsRedirectorPath(u.Path) {
+		return true
+	}
+	if !urlHasQuery(s) {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	return host == "" || !configuredHosts[host]
+}
+
+// ShowExternalHostSuffix reports whether an inline `(<host>)` anti-spoofing suffix
+// should be displayed next to a link: omitted for non-redirector links on owner-configured
+// HTTPS hosts, retained for unconfigured hosts and redirector paths.
+func ShowExternalHostSuffix(rawURL string, configuredHosts map[string]bool) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return false
+	}
+	if IsRedirectorPath(u.Path) {
+		return true
+	}
+	return !configuredHosts[host]
+}
+
 // ParseConsoleLinkRules parses and validates the `console.link_rules` list from raw YAML.
 func ParseConsoleLinkRules(raw string) []ConsoleLinkRule {
 	var rules []ConsoleLinkRule

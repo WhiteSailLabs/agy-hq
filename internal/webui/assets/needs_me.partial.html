@@ -1,6 +1,7 @@
 {{define "needs_me"}}
 {{- $v := .NeedsMeView -}}
 {{- $c := $v.Counts -}}
+{{- $knownHosts := .ConfiguredLinkHosts -}}
 <div class="nm-wrap" id="nm-wrap" data-nm-count="{{$c.N}}">
   <div class="nm-summary-bar" id="nm-summary-bar">
     <span class="nm-sum-item nm-sum-strong">Needs you: <strong>{{$c.N}}</strong></span>
@@ -112,7 +113,7 @@
     <div class="nm-cards" id="nm-decide-list">
       {{- range $idx, $card := $v.Decide}}
         {{- if lt $idx 5}}
-          {{template "nm_decide_card" (dict "Card" $card)}}
+          {{template "nm_decide_card" (dict "Card" $card "KnownHosts" $knownHosts)}}
         {{- end}}
       {{- end}}
     </div>
@@ -122,7 +123,7 @@
       <div class="nm-cards nm-more-cards">
         {{- range $idx, $card := $v.Decide}}
           {{- if ge $idx 5}}
-            {{template "nm_decide_card" (dict "Card" $card)}}
+            {{template "nm_decide_card" (dict "Card" $card "KnownHosts" $knownHosts)}}
           {{- end}}
         {{- end}}
       </div>
@@ -147,8 +148,13 @@
             {{- if .Item.InShort}}<div class="muted hq-md" data-hq-md="inline"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.Item.InShort}}</div>{{end}}
           </div>
           <div class="nm-subrow-actions">
-            <button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-open-thread" data-id="{{.Item.ID}}">Open</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-resolve" data-id="{{.Item.ID}}">Done</button>
+            {{- range .Actions}}
+              {{- if eq .Verb "open_thread"}}
+                <button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>
+              {{- else if eq .Verb "resolve_item"}}
+                <button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-resolve" data-id="{{.TargetKey}}">{{.Label}}</button>
+              {{- end}}
+            {{- end}}
           </div>
         </div>
         {{- end}}
@@ -192,21 +198,31 @@
           <div class="nm-ev-upd-row">
             {{- range .InlineEvidence}}
             {{- $host := urlHost .URL}}
-            <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}" title="External link: {{.URL}}"{{if $host}} data-hq-host="{{$host}}"{{end}}{{if urlHasQuery .URL}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if $host}} <span class="muted">({{$host}})</span>{{end}}</button>
+            <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}" title="External link: {{.URL}}"{{if $host}} data-hq-host="{{$host}}"{{end}}{{if needsExtConfirm .URL $knownHosts}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if showExtHost .URL $knownHosts}} <span class="muted">({{$host}})</span>{{end}}</button>
             {{- end}}
           </div>
           {{- end}}
           <div class="nm-brief-host" data-brief-host="{{.Item.ID}}"></div>
+          {{- $fyiEntry := .}}
           <div class="nm-actions nm-actions-compact">
             <div class="nm-actions-left">
-              <button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-open-thread" data-id="{{.Item.ID}}">Open thread</button>
+              {{- range $fyiEntry.Actions}}
+                {{- if or (eq .Slot "primary") (eq .Slot "secondary")}}
+                  {{- if eq .Verb "open_thread"}}<button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>{{end}}
+                {{- end}}
+              {{- end}}
             </div>
             <div class="nm-actions-right">
-              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-research" data-id="{{.Item.ID}}" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">Deep Research</button>
-              {{- if .RouteAction}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="route-to-task" data-id="{{.RouteAction.TargetKey}}" data-slug="{{.RouteAction.TargetSlug}}" data-mode="{{.RouteAction.Mode}}" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">{{.RouteAction.Label}}</button>{{end}}
-              {{- if and .FileAnchor .MatchedSlug (not .Item.Critical)}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="file-rule" data-id="{{.Item.ID}}" data-anchor="{{.FileAnchor}}" data-slug="{{.MatchedSlug}}">File ▾</button>{{end}}
-              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{.Item.ID}}">Done</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-not-useful" data-id="{{.Item.ID}}">Not useful</button>
+              {{- range $fyiEntry.Actions}}
+                {{- if eq .Slot "quiet"}}
+                  {{- if eq .Verb "deep_research"}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-research" data-id="{{.TargetKey}}" data-rev="{{if $fyiEntry.Item.Revision}}{{$fyiEntry.Item.Revision}}{{else}}1{{end}}">{{.Label}}</button>
+                  {{- else if eq .Verb "resolve_item"}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{.TargetKey}}">{{.Label}}</button>
+                  {{- else if eq .Verb "not_useful"}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-not-useful" data-id="{{.TargetKey}}">{{.Label}}</button>
+                  {{- end}}
+                {{- end}}
+              {{- end}}
+              {{- if $fyiEntry.RouteAction}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="route-to-task" data-id="{{$fyiEntry.RouteAction.TargetKey}}" data-slug="{{$fyiEntry.RouteAction.TargetSlug}}" data-mode="{{$fyiEntry.RouteAction.Mode}}" data-rev="{{if $fyiEntry.Item.Revision}}{{$fyiEntry.Item.Revision}}{{else}}1{{end}}">{{$fyiEntry.RouteAction.Label}}</button>{{end}}
+              {{- if and $fyiEntry.FileAnchor $fyiEntry.MatchedSlug (not $fyiEntry.Item.Critical)}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="file-rule" data-id="{{$fyiEntry.Item.ID}}" data-anchor="{{$fyiEntry.FileAnchor}}" data-slug="{{$fyiEntry.MatchedSlug}}">File ▾</button>{{end}}
             </div>
           </div>
         </div>
@@ -230,18 +246,24 @@
           <div class="nm-ev-upd-row">
             {{- range .InlineEvidence}}
             {{- $host := urlHost .URL}}
-            <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}" title="External link: {{.URL}}"{{if $host}} data-hq-host="{{$host}}"{{end}}{{if urlHasQuery .URL}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if $host}} <span class="muted">({{$host}})</span>{{end}}</button>
+            <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}" title="External link: {{.URL}}"{{if $host}} data-hq-host="{{$host}}"{{end}}{{if needsExtConfirm .URL $knownHosts}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if showExtHost .URL $knownHosts}} <span class="muted">({{$host}})</span>{{end}}</button>
             {{- end}}
           </div>
           {{- end}}
+          {{- $notEntry := .}}
           <div class="nm-actions nm-actions-compact">
             <div class="nm-actions-left"></div>
             <div class="nm-actions-right">
-              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-research" data-id="{{.Item.ID}}" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">Deep Research</button>
-              {{- if .RouteAction}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="route-to-task" data-id="{{.RouteAction.TargetKey}}" data-slug="{{.RouteAction.TargetSlug}}" data-mode="{{.RouteAction.Mode}}" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">{{.RouteAction.Label}}</button>{{end}}
-              {{- if and .FileAnchor .MatchedSlug (not .Item.Critical)}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="file-rule" data-id="{{.Item.ID}}" data-anchor="{{.FileAnchor}}" data-slug="{{.MatchedSlug}}">File ▾</button>{{end}}
-              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{.Item.ID}}">Done</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-not-useful" data-id="{{.Item.ID}}">Not useful</button>
+              {{- range $notEntry.Actions}}
+                {{- if eq .Slot "quiet"}}
+                  {{- if eq .Verb "deep_research"}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-research" data-id="{{.TargetKey}}" data-rev="{{if $notEntry.Item.Revision}}{{$notEntry.Item.Revision}}{{else}}1{{end}}">{{.Label}}</button>
+                  {{- else if eq .Verb "resolve_item"}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{.TargetKey}}">{{.Label}}</button>
+                  {{- else if eq .Verb "not_useful"}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-not-useful" data-id="{{.TargetKey}}">{{.Label}}</button>
+                  {{- end}}
+                {{- end}}
+              {{- end}}
+              {{- if $notEntry.RouteAction}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="route-to-task" data-id="{{$notEntry.RouteAction.TargetKey}}" data-slug="{{$notEntry.RouteAction.TargetSlug}}" data-mode="{{$notEntry.RouteAction.Mode}}" data-rev="{{if $notEntry.Item.Revision}}{{$notEntry.Item.Revision}}{{else}}1{{end}}">{{$notEntry.RouteAction.Label}}</button>{{end}}
+              {{- if and $notEntry.FileAnchor $notEntry.MatchedSlug (not $notEntry.Item.Critical)}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="file-rule" data-id="{{$notEntry.Item.ID}}" data-anchor="{{$notEntry.FileAnchor}}" data-slug="{{$notEntry.MatchedSlug}}">File ▾</button>{{end}}
             </div>
           </div>
         </div>
@@ -260,15 +282,25 @@
           </div>
           <div class="nm-title-row"><strong class="hq-md" data-hq-md="inline"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.Item.Title}}</strong></div>
           {{- if .Item.Summary}}<div class="nm-body hq-md" data-hq-md="block"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.Item.Summary}}</div>{{end}}
+          {{- $ideaEntry := .}}
           <div class="nm-actions nm-actions-compact">
             <div class="nm-actions-left">
-              <button type="button" class="btn btn-approve btn-sm" data-hq-action="idea-action" data-id="{{.Item.ID}}" data-idea-op="promote">Promote</button>
-              <button type="button" class="btn btn-secondary btn-sm" data-hq-action="idea-action" data-id="{{.Item.ID}}" data-idea-op="snooze">Snooze 24h</button>
+              {{- range $ideaEntry.Actions}}
+                {{- if eq .Verb "promote_idea"}}<button type="button" class="btn btn-approve btn-sm" data-hq-action="idea-action" data-id="{{.TargetKey}}" data-idea-op="promote">{{.Label}}</button>
+                {{- else if eq .Verb "snooze_idea"}}<button type="button" class="btn btn-secondary btn-sm" data-hq-action="idea-action" data-id="{{.TargetKey}}" data-idea-op="snooze">{{.Label}}</button>
+                {{- end}}
+              {{- end}}
             </div>
             <div class="nm-actions-right">
-              {{- if .RouteAction}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="route-to-task" data-id="{{.RouteAction.TargetKey}}" data-slug="{{.RouteAction.TargetSlug}}" data-mode="{{.RouteAction.Mode}}" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">{{.RouteAction.Label}}</button>{{end}}
-              {{- if and .FileAnchor .MatchedSlug (not .Item.Critical)}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="file-rule" data-id="{{.Item.ID}}" data-anchor="{{.FileAnchor}}" data-slug="{{.MatchedSlug}}">File ▾</button>{{end}}
-              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="idea-action" data-id="{{.Item.ID}}" data-idea-op="dismiss">Dismiss</button>
+              {{- range $ideaEntry.Actions}}
+                {{- if eq .Slot "quiet"}}
+                  {{- if eq .Verb "deep_research"}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-research" data-id="{{.TargetKey}}" data-rev="{{if $ideaEntry.Item.Revision}}{{$ideaEntry.Item.Revision}}{{else}}1{{end}}">{{.Label}}</button>
+                  {{- else if eq .Verb "dismiss_idea"}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="idea-action" data-id="{{.TargetKey}}" data-idea-op="dismiss">{{.Label}}</button>
+                  {{- end}}
+                {{- end}}
+              {{- end}}
+              {{- if $ideaEntry.RouteAction}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="route-to-task" data-id="{{$ideaEntry.RouteAction.TargetKey}}" data-slug="{{$ideaEntry.RouteAction.TargetSlug}}" data-mode="{{$ideaEntry.RouteAction.Mode}}" data-rev="{{if $ideaEntry.Item.Revision}}{{$ideaEntry.Item.Revision}}{{else}}1{{end}}">{{$ideaEntry.RouteAction.Label}}</button>{{end}}
+              {{- if and $ideaEntry.FileAnchor $ideaEntry.MatchedSlug (not $ideaEntry.Item.Critical)}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="file-rule" data-id="{{$ideaEntry.Item.ID}}" data-anchor="{{$ideaEntry.FileAnchor}}" data-slug="{{$ideaEntry.MatchedSlug}}">File ▾</button>{{end}}
             </div>
           </div>
         </div>
@@ -438,6 +470,7 @@
 
 {{define "nm_decide_card"}}
 {{- $card := .Card -}}
+{{- $knownHosts := .KnownHosts -}}
 <div class="card nm-card {{if $card.Tainted}}nm-rail-dashed{{else}}nm-rail-solid{{end}} nm-tone-{{$card.RailTone}}" data-card-id="{{$card.ID}}" data-card-key="{{$card.ID}}:{{$card.Rev}}">
   <div class="nm-card-top">
     <div class="nm-eyebrow">
@@ -489,7 +522,7 @@
     </ul>
     {{- end}}
   {{- else}}
-    {{- if and $card.Body (ne $card.Body $card.Recommendation)}}<div class="nm-body hq-md" data-hq-md="block"{{if $card.Tainted}} data-hq-tainted="1"{{end}}>{{$card.Body}}</div>{{end}}
+    {{- if and $card.Body (not $card.BodyIsRecommendation) (ne $card.Body $card.Recommendation)}}<div class="nm-body hq-md" data-hq-md="block"{{if $card.Tainted}} data-hq-tainted="1"{{end}}>{{$card.Body}}</div>{{end}}
     {{- if $card.WhyNow}}<div class="muted nm-why">Why now: <span class="hq-md" data-hq-md="inline"{{if $card.Tainted}} data-hq-tainted="1"{{end}}>{{$card.WhyNow}}</span></div>{{end}}
     {{- if $card.SignalLabels}}
     <div class="nm-chips nm-sig-row">{{range $card.SignalLabels}}<span class="nm-pill-muted">{{.}}</span>{{end}}</div>
@@ -498,7 +531,7 @@
     <div class="nm-ev-upd-row">
       {{- range $card.InlineEvidence}}
       {{- $host := urlHost .URL}}
-      <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}" title="External link: {{.URL}}"{{if $host}} data-hq-host="{{$host}}"{{end}}{{if urlHasQuery .URL}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if $host}} <span class="muted">({{$host}})</span>{{end}}</button>
+      <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}" title="External link: {{.URL}}"{{if $host}} data-hq-host="{{$host}}"{{end}}{{if needsExtConfirm .URL $knownHosts}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if showExtHost .URL $knownHosts}} <span class="muted">({{$host}})</span>{{end}}</button>
       {{- end}}
       {{- if $card.Updates}}
       <details class="nm-inline-details"><summary>Updates ({{len $card.Updates}})</summary>
@@ -569,7 +602,7 @@
         {{- else if eq .Verb "route_to_task"}}<button type="button" class="nm-menu-item" data-hq-action="route-to-task" data-id="{{.TargetKey}}" data-slug="{{.TargetSlug}}" data-mode="{{.Mode}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
         {{- else if eq .Verb "route_pick"}}<button type="button" class="nm-menu-item" data-hq-action="route-pick" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
         {{- else if or (eq .Verb "open_thread") (eq .Verb "resume_review")}}<button type="button" class="nm-menu-item" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>
-        {{- else if eq .Verb "open_source"}}{{- $host := urlHost .TargetKey}}<button type="button" class="nm-menu-item" data-hq-action="open-external" data-url="{{.TargetKey}}" title="External link: {{.TargetKey}}"{{if $host}} data-hq-host="{{$host}}"{{end}}{{if urlHasQuery .TargetKey}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if $host}} <span class="muted">({{$host}})</span>{{end}}</button>
+        {{- else if eq .Verb "open_source"}}{{- $host := urlHost .TargetKey}}<button type="button" class="nm-menu-item" data-hq-action="open-external" data-url="{{.TargetKey}}" title="External link: {{.TargetKey}}"{{if $host}} data-hq-host="{{$host}}"{{end}}{{if needsExtConfirm .TargetKey $knownHosts}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if showExtHost .TargetKey $knownHosts}} <span class="muted">({{$host}})</span>{{end}}</button>
         {{- else if eq .Verb "open_space"}}<button type="button" class="nm-menu-item" data-hq-action="open-space" data-url="{{.TargetKey}}">↗ {{.Label}}</button>
         {{- else if eq .Verb "open_in_work"}}<button type="button" class="nm-menu-item" data-hq-action="open-in-work" data-target="{{.TargetKey}}">{{.Label}}</button>
         {{- else if eq .Verb "unlink_task"}}<button type="button" class="nm-menu-item" data-hq-action="unlink-task" data-anchor="{{.TargetKey}}" data-slug="{{.TargetSlug}}">{{.Label}}</button>

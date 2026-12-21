@@ -221,49 +221,50 @@ type TimedOutCard struct {
 
 // Card represents one counted row in the DECIDE lane (outbox ask, derived wait, or derived workspace).
 type Card struct {
-	ID                string                        `json:"id"`
-	Kind              string                        `json:"kind"` // ask | wait | workspace
-	Rev               string                        `json:"rev"`  // opaque string for keyed patching (<rev>.<ad>)
-	ItemRev           int                           `json:"itemRev,omitempty"`
-	Title             string                        `json:"title"`
-	Recommendation    string                        `json:"recommendation,omitempty"`
-	Body              string                        `json:"body,omitempty"`
-	WhyNow            string                        `json:"whyNow,omitempty"`
-	SourceTag         string                        `json:"sourceTag,omitempty"`
-	Tainted           bool                          `json:"tainted,omitempty"`
-	Critical          bool                          `json:"critical,omitempty"`
-	RailTone          string                        `json:"railTone"` // danger | warn | neutral
-	Overdue           bool                          `json:"overdue,omitempty"`
-	DueSoon           bool                          `json:"dueSoon,omitempty"`
-	Urgent            bool                          `json:"urgent,omitempty"`
-	DeadlineAt        string                        `json:"deadlineAt,omitempty"`
-	DeadlineText      string                        `json:"deadlineText,omitempty"`
-	DeadlineChip      string                        `json:"deadlineChip,omitempty"` // overdue | due | claimed
-	MootHint          bool                          `json:"mootHint,omitempty"`
-	LikelyHandledHint bool                          `json:"likelyHandledHint,omitempty"`
-	DraftDiscarded    bool                          `json:"draftDiscarded,omitempty"`
-	AgeAt             string                        `json:"ageAt,omitempty"`
-	AgeFallback       string                        `json:"ageFallback,omitempty"`
-	HasBrief          bool                          `json:"hasBrief,omitempty"`
-	BriefItemID       string                        `json:"briefItemId,omitempty"`
-	SignalLabels      []string                      `json:"signalLabels,omitempty"`
-	InlineEvidence    []outbox.EvidenceRef          `json:"inlineEvidence,omitempty"`
-	ExtraEvidence     []outbox.EvidenceRef          `json:"extraEvidence,omitempty"`
-	Updates           []outbox.ItemUpdate           `json:"updates,omitempty"`
-	Status            string                        `json:"status,omitempty"`
-	Mutable           bool                          `json:"mutable,omitempty"`
-	MuteKey           string                        `json:"muteKey,omitempty"`
-	AbsorbKey         string                        `json:"absorbKey,omitempty"`
-	Item              *outbox.OutboxItem            `json:"item,omitempty"`
-	Wait              *kernel.OverdueWaitingSummary `json:"wait,omitempty"`
-	Workspace         *workspace.SurfaceEntry       `json:"workspace,omitempty"`
-	Donor             *ItemEntry                    `json:"donor,omitempty"`
-	Actions           []CardAction                  `json:"actions,omitempty"`
-	MatchSummary      string                        `json:"matchSummary,omitempty"`
-	MatchedSlug       string                        `json:"matchedSlug,omitempty"`
-	MatchedAnchor     string                        `json:"matchedAnchor,omitempty"`
-	MatchTier         string                        `json:"matchTier,omitempty"`
-	RouteCandidates   []RouteCandidate              `json:"routeCandidates,omitempty"`
+	ID                   string                        `json:"id"`
+	Kind                 string                        `json:"kind"` // ask | wait | workspace
+	Rev                  string                        `json:"rev"`  // opaque string for keyed patching (<rev>.<ad>)
+	ItemRev              int                           `json:"itemRev,omitempty"`
+	Title                string                        `json:"title"`
+	Recommendation       string                        `json:"recommendation,omitempty"`
+	Body                 string                        `json:"body,omitempty"`
+	BodyIsRecommendation bool                          `json:"bodyIsRecommendation,omitempty"`
+	WhyNow               string                        `json:"whyNow,omitempty"`
+	SourceTag            string                        `json:"sourceTag,omitempty"`
+	Tainted              bool                          `json:"tainted,omitempty"`
+	Critical             bool                          `json:"critical,omitempty"`
+	RailTone             string                        `json:"railTone"` // danger | warn | neutral
+	Overdue              bool                          `json:"overdue,omitempty"`
+	DueSoon              bool                          `json:"dueSoon,omitempty"`
+	Urgent               bool                          `json:"urgent,omitempty"`
+	DeadlineAt           string                        `json:"deadlineAt,omitempty"`
+	DeadlineText         string                        `json:"deadlineText,omitempty"`
+	DeadlineChip         string                        `json:"deadlineChip,omitempty"` // overdue | due | claimed
+	MootHint             bool                          `json:"mootHint,omitempty"`
+	LikelyHandledHint    bool                          `json:"likelyHandledHint,omitempty"`
+	DraftDiscarded       bool                          `json:"draftDiscarded,omitempty"`
+	AgeAt                string                        `json:"ageAt,omitempty"`
+	AgeFallback          string                        `json:"ageFallback,omitempty"`
+	HasBrief             bool                          `json:"hasBrief,omitempty"`
+	BriefItemID          string                        `json:"briefItemId,omitempty"`
+	SignalLabels         []string                      `json:"signalLabels,omitempty"`
+	InlineEvidence       []outbox.EvidenceRef          `json:"inlineEvidence,omitempty"`
+	ExtraEvidence        []outbox.EvidenceRef          `json:"extraEvidence,omitempty"`
+	Updates              []outbox.ItemUpdate           `json:"updates,omitempty"`
+	Status               string                        `json:"status,omitempty"`
+	Mutable              bool                          `json:"mutable,omitempty"`
+	MuteKey              string                        `json:"muteKey,omitempty"`
+	AbsorbKey            string                        `json:"absorbKey,omitempty"`
+	Item                 *outbox.OutboxItem            `json:"item,omitempty"`
+	Wait                 *kernel.OverdueWaitingSummary `json:"wait,omitempty"`
+	Workspace            *workspace.SurfaceEntry       `json:"workspace,omitempty"`
+	Donor                *ItemEntry                    `json:"donor,omitempty"`
+	Actions              []CardAction                  `json:"actions,omitempty"`
+	MatchSummary         string                        `json:"matchSummary,omitempty"`
+	MatchedSlug          string                        `json:"matchedSlug,omitempty"`
+	MatchedAnchor        string                        `json:"matchedAnchor,omitempty"`
+	MatchTier            string                        `json:"matchTier,omitempty"`
+	RouteCandidates      []RouteCandidate              `json:"routeCandidates,omitempty"`
 
 	// Sort keys (unexported).
 	sortOverdue   bool

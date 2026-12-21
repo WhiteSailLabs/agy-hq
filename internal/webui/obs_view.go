@@ -206,5 +206,7 @@ func consoleTemplateFuncs() template.FuncMap {
 		"pipelineHealthView": buildPipelineHealthView,
 		"urlHost":            extractURLHost,
 		"urlHasQuery":        urlHasQuery,
+		"showExtHost":        ShowExternalHostSuffix,
+		"needsExtConfirm":    NeedsExternalConfirm,
 	}
 }

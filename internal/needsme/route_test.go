@@ -192,7 +192,7 @@ func TestPhaseA_SignConstantLabelAndOpenTaskAndResumeReview(t *testing.T) {
 		t.Fatalf("expected constant SignOpenSourceTaskLabel open_task on SIGN row")
 	}
 
-	// Tainted card t1 upgrades Open thread -> Resume review, skipping fail-closed reader.
+	// Tainted card t1 upgrades Safe reader -> Resume reader, skipping fail-closed reader.
 	var gotT1, gotLocal *Card
 	for i := range v.Decide {
 		if v.Decide[i].ID == "t1" {
@@ -207,7 +207,7 @@ func TestPhaseA_SignConstantLabelAndOpenTaskAndResumeReview(t *testing.T) {
 	}
 	foundResume := false
 	for _, a := range gotT1.Actions {
-		if a.Verb == "resume_review" && a.Label == "Resume review" && a.TargetSlug == "prepared-t1" {
+		if a.Verb == "resume_review" && a.Label == "Resume reader" && a.TargetSlug == "prepared-t1" {
 			foundResume = true
 		}
 	}
@@ -304,7 +304,7 @@ func TestPhaseB_TierMatrixDecayTiesAndLater(t *testing.T) {
 		},
 	}
 
-	// 1. Pinned tainted card with no stored decision promotes route_to_task to primary, moves open_thread to secondary as "Review separately".
+	// 1. Pinned tainted card with no stored decision promotes route_to_task to primary, moves open_thread to secondary as "Safe reader".
 	_, _, _ = outbox.Add(vaultDir, outbox.OutboxItem{
 		ID: "pin-1", Tier: outbox.TierInterrupt, Tainted: true, EmitterClass: "tainted", PrepCompleted: true,
 		Connector: "gmail", Account: "work", ThreadKey: "thr-pin", Title: "Pinned mail",
@@ -353,17 +353,17 @@ func TestPhaseB_TierMatrixDecayTiesAndLater(t *testing.T) {
 	}
 	// pin-1
 	p1 := byID["pin-1"]
-	var gotPrimRoute, gotRevSep bool
+	var gotPrimRoute, gotSafeReader bool
 	for _, a := range p1.Actions {
 		if a.Slot == "primary" && a.Verb == "route_to_task" && a.TargetSlug == "task-pinned" && a.Mode == "popover_note" {
 			gotPrimRoute = true
 		}
-		if a.Slot == "secondary" && a.Verb == "open_thread" && a.Label == "Review separately" {
-			gotRevSep = true
+		if a.Slot == "secondary" && a.Verb == "open_thread" && a.Label == "Safe reader" {
+			gotSafeReader = true
 		}
 	}
-	if !gotPrimRoute || !gotRevSep {
-		t.Fatalf("pin-1 expected primary route_to_task + secondary Review separately, got %+v", p1.Actions)
+	if !gotPrimRoute || !gotSafeReader {
+		t.Fatalf("pin-1 expected primary route_to_task + secondary Safe reader, got %+v", p1.Actions)
 	}
 	// tie-1
 	t1 := byID["tie-1"]

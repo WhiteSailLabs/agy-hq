@@ -85,11 +85,122 @@ func buildItemEntry(it outbox.OutboxItem, res outbox.ClassifyResult, now time.Ti
 	}
 	inNextBrief := it.Tier == outbox.TierBriefRollup && (it.Status == outbox.StatusPending || res.DueWake)
 	recommendation := store.TruncateRunesWithSuffix(strings.TrimSpace(it.PrepSummary), 160, "...")
-	// Closed Ring-0 deep_research verb on LATER cards only; strictly excluded from SIGN donors (RT-9).
+	// Closed Ring-0 actions on LATER & Stale cards; strictly excluded from SIGN donors (RT-9).
+	openLabel := "Open thread"
+	staleOpenLabel := "Open"
+	if it.Tainted {
+		openLabel = "Safe reader"
+		staleOpenLabel = "Safe reader"
+	}
 	var actions []CardAction
 	switch res.Disposition {
-	case outbox.DispFYI, outbox.DispNotice, outbox.DispIdea, outbox.DispSnoozed:
-		actions = []CardAction{deepResearchAction(it.ID, "quiet")}
+	case outbox.DispAskStale:
+		actions = []CardAction{
+			{
+				Verb:      "open_thread",
+				Label:     staleOpenLabel,
+				Slot:      "secondary",
+				Class:     "nav",
+				Origin:    "builtin",
+				TargetKey: it.ID,
+			},
+			{
+				Verb:      "resolve_item",
+				Label:     "Done",
+				Slot:      "quiet",
+				Class:     "mutate",
+				Origin:    "builtin",
+				TargetKey: it.ID,
+			},
+		}
+	case outbox.DispFYI:
+		actions = []CardAction{
+			{
+				Verb:      "open_thread",
+				Label:     openLabel,
+				Slot:      "secondary",
+				Class:     "nav",
+				Origin:    "builtin",
+				TargetKey: it.ID,
+			},
+			deepResearchAction(it.ID, "quiet"),
+			{
+				Verb:      "resolve_item",
+				Label:     "Done",
+				Slot:      "quiet",
+				Class:     "mutate",
+				Origin:    "builtin",
+				TargetKey: it.ID,
+			},
+			{
+				Verb:      "not_useful",
+				Label:     "Not useful",
+				Slot:      "quiet",
+				Class:     "mutate",
+				Origin:    "builtin",
+				TargetKey: it.ID,
+			},
+		}
+	case outbox.DispNotice:
+		actions = []CardAction{
+			deepResearchAction(it.ID, "quiet"),
+			{
+				Verb:      "resolve_item",
+				Label:     "Done",
+				Slot:      "quiet",
+				Class:     "mutate",
+				Origin:    "builtin",
+				TargetKey: it.ID,
+			},
+			{
+				Verb:      "not_useful",
+				Label:     "Not useful",
+				Slot:      "quiet",
+				Class:     "mutate",
+				Origin:    "builtin",
+				TargetKey: it.ID,
+			},
+		}
+	case outbox.DispIdea:
+		actions = []CardAction{
+			{
+				Verb:      "promote_idea",
+				Label:     "Promote",
+				Slot:      "primary",
+				Class:     "mutate",
+				Origin:    "builtin",
+				TargetKey: it.ID,
+			},
+			{
+				Verb:      "snooze_idea",
+				Label:     "Snooze 24h",
+				Slot:      "secondary",
+				Class:     "mutate",
+				Origin:    "builtin",
+				TargetKey: it.ID,
+			},
+			deepResearchAction(it.ID, "quiet"),
+			{
+				Verb:      "dismiss_idea",
+				Label:     "Dismiss",
+				Slot:      "quiet",
+				Class:     "mutate",
+				Origin:    "builtin",
+				TargetKey: it.ID,
+			},
+		}
+	case outbox.DispSnoozed:
+		actions = []CardAction{
+			{
+				Verb:      "wake_item",
+				Label:     "Wake now",
+				Slot:      "secondary",
+				Class:     "mutate",
+				Origin:    "builtin",
+				TargetKey: it.ID,
+			},
+			deepResearchAction(it.ID, "quiet"),
+		}
 	}
 	return ItemEntry{
 		Item:              it,
@@ -336,7 +447,7 @@ func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, rela
 	if donor != nil {
 		actions = append(actions, CardAction{
 			Verb:      "open_thread",
-			Label:     "Open thread",
+			Label:     "Inspect thread",
 			Slot:      "quiet",
 			Class:     "nav",
 			Origin:    "builtin",
@@ -434,10 +545,16 @@ func buildTimedOutCards(vaultDir string, recs []approvals.InterventionRecord, do
 
 func buildAskCard(entry ItemEntry, now time.Time) Card {
 	it := entry.Item
-	recommendation := store.TruncateRunesWithSuffix(strings.TrimSpace(it.PrepSummary), 160, "...")
-	body := strings.TrimSpace(it.InShort)
+	inShort := strings.TrimSpace(it.InShort)
+	prepSummary := strings.TrimSpace(it.PrepSummary)
+	bodyIsRec := inShort == "" && prepSummary != ""
+	recommendation := store.TruncateRunesWithSuffix(prepSummary, 160, "...")
+	if bodyIsRec {
+		recommendation = prepSummary
+	}
+	body := inShort
 	if body == "" {
-		body = strings.TrimSpace(it.PrepSummary)
+		body = prepSummary
 	}
 	if body == "" {
 		body = store.TruncateRunesWithSuffix(strings.TrimSpace(it.Summary), 280, "...")
@@ -488,46 +605,47 @@ func buildAskCard(entry ItemEntry, now time.Time) Card {
 	freshTS, _ := outbox.FreshClock(it)
 	cpItem := it
 	return Card{
-		ID:                it.ID,
-		Kind:              "ask",
-		Rev:               entry.Rev,
-		ItemRev:           it.Revision,
-		Title:             strings.TrimSpace(it.Title),
-		Recommendation:    recommendation,
-		Body:              body,
-		WhyNow:            entry.CleanWhyNow,
-		SourceTag:         entry.SourceTag,
-		Tainted:           it.Tainted,
-		Critical:          it.Critical,
-		RailTone:          railTone,
-		Overdue:           overdue,
-		DueSoon:           dueSoon,
-		Urgent:            urgent,
-		DeadlineAt:        dlAt,
-		DeadlineText:      dlText,
-		DeadlineChip:      dlChip,
-		MootHint:          entry.Result.MootHint,
-		LikelyHandledHint: it.LikelyHandledHint,
-		DraftDiscarded:    entry.Result.DraftDiscarded,
-		AgeAt:             entry.AgeAt,
-		AgeFallback:       entry.AgeFallback,
-		HasBrief:          entry.HasBrief,
-		BriefItemID:       it.ID,
-		SignalLabels:      entry.SignalLabels,
-		InlineEvidence:    entry.InlineEvidence,
-		ExtraEvidence:     entry.ExtraEvidence,
-		Updates:           it.Updates,
-		Status:            it.Status,
-		Mutable:           mutable,
-		MuteKey:           muteKey,
-		Item:              &cpItem,
-		Actions:           actions,
-		sortOverdue:       overdue,
-		sortDueSoon:       dueSoon,
-		sortDeadline:      dlTS,
-		sortCritTrust:     it.Critical && !it.Tainted,
-		sortFresh:         freshTS,
-		sortRelevance:     it.RelevanceScore,
+		ID:                   it.ID,
+		Kind:                 "ask",
+		Rev:                  entry.Rev,
+		ItemRev:              it.Revision,
+		Title:                strings.TrimSpace(it.Title),
+		Recommendation:       recommendation,
+		Body:                 body,
+		BodyIsRecommendation: bodyIsRec,
+		WhyNow:               entry.CleanWhyNow,
+		SourceTag:            entry.SourceTag,
+		Tainted:              it.Tainted,
+		Critical:             it.Critical,
+		RailTone:             railTone,
+		Overdue:              overdue,
+		DueSoon:              dueSoon,
+		Urgent:               urgent,
+		DeadlineAt:           dlAt,
+		DeadlineText:         dlText,
+		DeadlineChip:         dlChip,
+		MootHint:             entry.Result.MootHint,
+		LikelyHandledHint:    it.LikelyHandledHint,
+		DraftDiscarded:       entry.Result.DraftDiscarded,
+		AgeAt:                entry.AgeAt,
+		AgeFallback:          entry.AgeFallback,
+		HasBrief:             entry.HasBrief,
+		BriefItemID:          it.ID,
+		SignalLabels:         entry.SignalLabels,
+		InlineEvidence:       entry.InlineEvidence,
+		ExtraEvidence:        entry.ExtraEvidence,
+		Updates:              it.Updates,
+		Status:               it.Status,
+		Mutable:              mutable,
+		MuteKey:              muteKey,
+		Item:                 &cpItem,
+		Actions:              actions,
+		sortOverdue:          overdue,
+		sortDueSoon:          dueSoon,
+		sortDeadline:         dlTS,
+		sortCritTrust:        it.Critical && !it.Tainted,
+		sortFresh:            freshTS,
+		sortRelevance:        it.RelevanceScore,
 	}
 }
 
@@ -548,9 +666,13 @@ func buildAskActions(it outbox.OutboxItem, liveDecs []outbox.DecisionOption, ext
 		return false
 	})
 	var actions []CardAction
+	openLabel := "Open thread"
+	if it.Tainted {
+		openLabel = "Safe reader"
+	}
 	openThread := CardAction{
 		Verb:      "open_thread",
-		Label:     "Open thread",
+		Label:     openLabel,
 		Class:     "nav",
 		Origin:    "builtin",
 		TargetKey: it.ID,
@@ -687,9 +809,13 @@ func buildWaitCard(ow kernel.OverdueWaitingSummary, donor *ItemEntry, now time.T
 			StaticCLI:  "hq approvals restage " + restageOpt.ProposalID,
 			TargetKey:  donor.Item.ID,
 		})
+		openLabel := "Open thread"
+		if donor.Item.Tainted {
+			openLabel = "Safe reader"
+		}
 		actions = append(actions, CardAction{
 			Verb:      "open_thread",
-			Label:     "Open thread",
+			Label:     openLabel,
 			Slot:      "secondary",
 			Class:     "nav",
 			Origin:    "builtin",
@@ -697,9 +823,13 @@ func buildWaitCard(ow kernel.OverdueWaitingSummary, donor *ItemEntry, now time.T
 			StaticCLI: "Review prepared item " + donor.Item.ID,
 		})
 	} else if donor != nil {
+		openLabel := "Open thread"
+		if donor.Item.Tainted {
+			openLabel = "Safe reader"
+		}
 		actions = append(actions, CardAction{
 			Verb:      "open_thread",
-			Label:     "Open thread",
+			Label:     openLabel,
 			Slot:      "primary",
 			Class:     "nav",
 			Origin:    "builtin",

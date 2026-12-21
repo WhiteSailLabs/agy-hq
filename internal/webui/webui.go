@@ -67,6 +67,7 @@ type DashboardState struct {
 	UpdatedAt            string                         `json:"updatedAt"`
 	BuildCommit          string                         `json:"buildCommit,omitempty"`
 	LinkRules            []ConsoleLinkRule              `json:"linkRules,omitempty"`
+	ConfiguredLinkHosts  map[string]bool                `json:"-"`
 	Quota                kernel.QuotaState              `json:"quota"`
 	Observability        obs.DashboardSummary           `json:"observability"`
 	Memory               MemoryDashboardSummary         `json:"memory,omitempty"`

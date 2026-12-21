@@ -1219,7 +1219,7 @@ func deriveViewRouting(
 				for ai := range card.Actions {
 					if card.Actions[ai].Verb == "open_thread" {
 						card.Actions[ai].Verb = "resume_review"
-						card.Actions[ai].Label = "Resume review"
+						card.Actions[ai].Label = "Resume reader"
 						card.Actions[ai].Origin = "derived"
 						card.Actions[ai].Mode = "direct"
 						card.Actions[ai].TargetSlug = plan.ReuseReader.TaskSlug
@@ -1280,7 +1280,11 @@ func deriveViewRouting(
 					if card.Actions[ai].Slot == "primary" {
 						card.Actions[ai].Slot = "secondary"
 						if card.Actions[ai].Verb == "open_thread" {
-							card.Actions[ai].Label = "Review separately"
+							if it.Tainted {
+								card.Actions[ai].Label = "Safe reader"
+							} else {
+								card.Actions[ai].Label = "Review separately"
+							}
 						}
 					}
 				}

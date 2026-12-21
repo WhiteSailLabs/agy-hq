@@ -1718,7 +1718,9 @@ function setLinkRules(rules) {
       try {
         const sample = r.url.replace(/\$([1-4])/g, 'x');
         const su = new URL(sample);
-        if (su.hostname) hosts.add(su.hostname.toLowerCase());
+        if (su.protocol === 'https:' && su.hostname && !su.username && !su.password) {
+          hosts.add(su.hostname.toLowerCase());
+        }
       } catch (e) {}
     } catch (e) {}
   }
@@ -1726,11 +1728,30 @@ function setLinkRules(rules) {
   configuredLinkHosts = hosts;
 }
 
+function isRedirectorURL(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    const p = (u.pathname || '').toLowerCase();
+    return p === '/url' || p.startsWith('/url/') ||
+      p === '/redirect' || p.startsWith('/redirect/') ||
+      p === '/out' || p.startsWith('/out/');
+  } catch (e) {
+    return false;
+  }
+}
+
+function showExternalHostSuffix(sanitized) {
+  if (!sanitized || sanitized.kind !== 'external' || !sanitized.host) return false;
+  if (isRedirectorURL(sanitized.href)) return true;
+  return !configuredLinkHosts.has(sanitized.host);
+}
+
 function needsExternalLinkConfirm(rawUrl) {
   try {
     const s = String(rawUrl || '').trim();
     const u = new URL(s);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    if (isRedirectorURL(s)) return true;
     const host = (u.hostname || '').toLowerCase();
     const hasQuery = Boolean(u.search && u.search.length > 1) || s.includes('?');
     if (!hasQuery) return false;
@@ -1753,9 +1774,12 @@ function openExternalLinkWithConfirm(anchorEl, rawUrl, tainted) {
   const san = sanitizeLinkURL(rawUrl, Boolean(tainted));
   if (!san || san.kind !== 'external') return;
   if (needsExternalLinkConfirm(san.href)) {
+    const msg = isRedirectorURL(san.href)
+      ? ('Open redirect link on ' + san.host + '? (' + san.href + ')')
+      : ('Open external link to unconfigured host ' + san.host + ' with query parameters? (' + san.href + ')');
     hqInlineConfirm(
       anchorEl,
-      'Open external link to unconfigured host ' + san.host + ' with query parameters? (' + san.href + ')',
+      msg,
       'Open external link',
       () => openExternalURLDirect(san.href)
     );
@@ -1883,7 +1907,9 @@ function formatLinkTag(rawLabel, rawUrl, opts, depth) {
   let spoofSuffix = '';
   let extraAttrs = '';
   if (tainted && sanitized.kind === 'external' && sanitized.host) {
-    spoofSuffix = ' <span class="muted">(' + escapeHTML(sanitized.host) + ')</span>';
+    if (showExternalHostSuffix(sanitized)) {
+      spoofSuffix = ' <span class="muted">(' + escapeHTML(sanitized.host) + ')</span>';
+    }
     extraAttrs += ' data-hq-tainted="1" data-hq-host="' + escapeHTML(sanitized.host) + '"';
     if (needsExternalLinkConfirm(sanitized.href)) {
       extraAttrs += ' data-hq-confirm-external="1"';
@@ -1932,7 +1958,9 @@ function renderRichInline(text, opts, depth) {
                 let codeExtraAttrs = '';
                 let codeSuffix = '';
                 if (tainted && san.kind === 'external' && san.host) {
-                  codeSuffix = ' <span class="muted">(' + escapeHTML(san.host) + ')</span>';
+                  if (showExternalHostSuffix(san)) {
+                    codeSuffix = ' <span class="muted">(' + escapeHTML(san.host) + ')</span>';
+                  }
                   codeExtraAttrs += ' data-hq-tainted="1" data-hq-host="' + escapeHTML(san.host) + '"';
                   if (needsExternalLinkConfirm(san.href)) codeExtraAttrs += ' data-hq-confirm-external="1"';
                 }
@@ -2453,6 +2481,54 @@ async function postRouteJSON(payload) {
   return { status: out.status, data: out.data || { ok: false } };
 }
 
+function showConversationOpenFallback(cid, prefix) {
+  const uri = 'conversation://' + cid;
+  const container = document.getElementById('flash-container');
+  if (!container) {
+    copyTextWithFlash(uri, (prefix || 'Open in host sidebar: ') + uri);
+    return;
+  }
+  const banner = document.createElement('div');
+  banner.className = 'flash-banner';
+  const span = document.createElement('span');
+  span.textContent = (prefix || 'Open in host sidebar: ') + uri;
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'btn btn-secondary btn-sm';
+  copyBtn.style.marginLeft = '8px';
+  copyBtn.textContent = 'Copy link';
+  copyBtn.addEventListener('click', () => copyTextWithFlash(uri, 'Copied conversation link: ' + uri));
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'btn';
+  closeBtn.style.cssText = 'background:none;color:inherit;padding:0 4px;margin-left:6px';
+  closeBtn.textContent = '✕';
+  closeBtn.addEventListener('click', () => banner.remove());
+  banner.appendChild(span);
+  banner.appendChild(copyBtn);
+  banner.appendChild(closeBtn);
+  container.innerHTML = '';
+  container.appendChild(banner);
+  setTimeout(() => { if (banner.parentElement) banner.remove(); }, 10000);
+}
+
+function openConversationOrFallback(cid, prefix) {
+  const id = String(cid || '').trim();
+  if (!id) return false;
+  const ui = (window.sidecar && window.sidecar.ui) ? window.sidecar.ui : null;
+  if (ui && typeof ui.toggleConversation === 'function') {
+    try {
+      if (ui.toggleConversation(id, { split: 'right' }) === true) return true;
+    } catch (e) {}
+  }
+  if (typeof REMOTE_CONTROL_URL !== 'undefined' && REMOTE_CONTROL_URL) {
+    window.open(REMOTE_CONTROL_URL, '_blank', 'noopener,noreferrer');
+    return true;
+  }
+  showConversationOpenFallback(id, prefix);
+  return false;
+}
+
 async function openPreparedOpenThread(anchorBtn, id) {
   closeInlinePopover();
   try {
@@ -2463,14 +2539,14 @@ async function openPreparedOpenThread(anchorBtn, id) {
       showReaderUnavailablePopover(anchorBtn, data);
       return;
     }
-    const msg = data.ok ? ((data.reused ? 'Resumed review thread ' : 'Opened thread ') + (data.conversationId || '')) : (data.error || 'Open thread failed');
+    const msg = data.ok ? ((data.reused ? 'Resumed safe reader ' : 'Opened safe reader ') + (data.conversationId || '')) : (data.error || 'Safe reader failed');
     showFlash(msg, !data.ok);
     await refreshState();
-    if (data && data.ok && data.conversationId && window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function') {
-      window.sidecar.ui.toggleConversation(data.conversationId, { split: 'right' });
+    if (data && data.ok && data.conversationId) {
+      openConversationOrFallback(data.conversationId, 'Reader ready — open in host sidebar: ');
     }
   } catch (err) {
-    showFlash('Error: ' + (err && err.message ? err.message : 'Open thread failed'), true);
+    showFlash('Error: ' + (err && err.message ? err.message : 'Safe reader failed'), true);
   }
 }
 
@@ -2718,7 +2794,8 @@ async function togglePreparedBrief(btn, id, rev) {
       if (entry.tainted !== false) b.setAttribute('data-hq-tainted', '1');
       if (needsExternalLinkConfirm(san.href)) b.setAttribute('data-hq-confirm-external', '1');
       const labelText = (ev && ev.label) || san.host;
-      b.innerHTML = '↗ ' + escapeHTML(labelText) + (san.host ? (' <span class="muted">(' + escapeHTML(san.host) + ')</span>') : '');
+      const showSuffix = showExternalHostSuffix(san);
+      b.innerHTML = '↗ ' + escapeHTML(labelText) + (showSuffix ? (' <span class="muted">(' + escapeHTML(san.host) + ')</span>') : '');
       evRow.appendChild(b);
     });
     if (evRow.childNodes.length > 0) panel.appendChild(evRow);
@@ -3296,14 +3373,7 @@ document.addEventListener('click', function(ev) {
     if (kind === 'conversation' || href.startsWith('conversation://')) {
       ev.preventDefault();
       const cid = href.slice('conversation://'.length);
-      if (!cid) return;
-      if (ui && typeof ui.toggleConversation === 'function' && window.parent && window.parent !== window) {
-        ui.toggleConversation(cid, { split: 'right' });
-      } else if (REMOTE_CONTROL_URL) {
-        window.open(REMOTE_CONTROL_URL, '_blank', 'noopener,noreferrer');
-      } else {
-        copyTextWithFlash(cid, 'Copied conversation ID (desktop IDE required): ' + cid);
-      }
+      if (cid) openConversationOrFallback(cid, 'Open in host sidebar: ');
       return;
     }
     if (kind === 'external' || href.startsWith('https://') || href.startsWith('http://')) {
@@ -3350,13 +3420,7 @@ document.addEventListener('click', function(ev) {
     closeInlinePopover();
     const cid = btn.getAttribute('data-conv') || '';
     if (!cid) return;
-    if (window.sidecar && window.sidecar.ui && typeof window.sidecar.ui.toggleConversation === 'function' && window.parent && window.parent !== window) {
-      window.sidecar.ui.toggleConversation(cid, { split: 'right' });
-    } else if (REMOTE_CONTROL_URL) {
-      window.open(REMOTE_CONTROL_URL, '_blank', 'noopener,noreferrer');
-    } else {
-      copyTextWithFlash(cid, 'Copied conversation ID (open in Antigravity Desktop): ' + cid);
-    }
+    openConversationOrFallback(cid, 'Open task in host sidebar: ');
     return;
   }
   if (act === 'reveal-risk-preview') {
