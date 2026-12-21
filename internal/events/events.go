@@ -715,7 +715,9 @@ func LeaseNextBatchesWithReaped(vaultDir string, now time.Time, leaseTTL time.Du
 							Dropped:  true,
 						})
 						dropped = append(dropped, updated)
-						poisonedMetricCount++
+						if !IsOwnerInitiatedDraftEvent(updated) {
+							poisonedMetricCount++
+						}
 						continue
 					}
 					if isRequeued {

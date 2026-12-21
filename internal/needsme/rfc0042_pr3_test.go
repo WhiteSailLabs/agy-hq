@@ -6,6 +6,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/outbox"
+	"github.com/zjshen14/agy-hq/internal/taint"
 	"github.com/zjshen14/agy-hq/internal/workspace"
 )
 
@@ -218,5 +219,49 @@ func TestRFC0042_PR3_SlotGrammarCasesAB1B2B3CDEZeroDuplicates(t *testing.T) {
 	}
 	if v2, _ := slotVerb(w2, "secondary"); v2 != "open_in_work" {
 		t.Fatalf("wait:g1:w2 expected secondary open_in_work, got %q", v2)
+	}
+}
+
+func TestRFC0042_PR3_CaseAWithPinnedTaskKeepsSendToPinnedInSecondary(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+
+	_ = kernel.RegisterTask(vaultDir, kernel.ActiveTask{
+		TaskSlug: "task-pin-a", Title: "[Task:core] Pin A", Kind: "task", Scope: "core",
+		ConversationID: "conv-pin-a", Status: "active", LastUpdatedAt: now.Format(time.RFC3339),
+	})
+	anchor := taint.CanonicalThreadAnchor("gmail", "work", "thr-case-a")
+	tl := kernel.TaskLinks{
+		SchemaVersion: 1,
+		Pins:          map[string]kernel.TaskPin{anchor: {TaskSlug: "task-pin-a", At: now.Format(time.RFC3339)}},
+	}
+	_, _, err := outbox.Add(vaultDir, outbox.OutboxItem{
+		ID: "case-a-pin", Tier: outbox.TierInterrupt, Tainted: false, EmitterClass: "daemon", PrepCompleted: true,
+		Connector: "gmail", Account: "work", ThreadKey: "thr-case-a", Title: "Stored decision + pinned",
+		Decisions: []outbox.DecisionOption{
+			{ID: "opt-1", Label: "Promote to Goal", Kind: outbox.ActionPromoteGoal, Recommended: true},
+		},
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := LoadView(vaultDir, now, ViewOptions{DeriveActions: true, TaskLinks: &tl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Decide) != 1 {
+		t.Fatalf("expected 1 decide card, got %d", len(v.Decide))
+	}
+	var gotPrim, gotSecPin bool
+	for _, a := range v.Decide[0].Actions {
+		if a.Slot == "primary" && a.Verb == "outbox_act" {
+			gotPrim = true
+		}
+		if a.Slot == "secondary" && a.Verb == "route_to_task" && a.TargetSlug == "task-pin-a" {
+			gotSecPin = true
+		}
+	}
+	if !gotPrim || !gotSecPin {
+		t.Fatalf("Case A with pinned task must place Send to <pinned> in secondary, got %+v", v.Decide[0].Actions)
 	}
 }

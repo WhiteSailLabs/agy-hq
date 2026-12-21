@@ -218,6 +218,14 @@ func TestRFC0042_PR3_StartTaskAirGapReverseTemplatesIdempotencyAndOpenThreadReje
 	if tlAfter.Pins[anchor].TaskSlug != origPinSlug {
 		t.Fatalf("UpsertTaskPinNoOverwrite violated: live pin %q overwritten by %q", origPinSlug, tlAfter.Pins[anchor].TaskSlug)
 	}
+
+	// 7. Verify CSS contrast token (--hq-info-fg, never undefined --hq-accent-fg) and overflow restage_proposal support.
+	if strings.Contains(consoleHTML, "--hq-accent-fg") {
+		t.Fatalf("console.html must not reference undefined --hq-accent-fg")
+	}
+	if !strings.Contains(needsMePartialHTML, `else if eq .Verb "restage_proposal"`) {
+		t.Fatalf("needs_me.partial.html must render restage_proposal in overflow menu")
+	}
 }
 
 func pinSlug(p kernel.TaskPin) string {

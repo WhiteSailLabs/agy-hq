@@ -38,7 +38,7 @@ type QuotaState struct {
 // EffectiveAutoSpawns returns today's automated background spawn count used for MaxDailySpawns enforcement,
 // preserving backward compatibility for legacy persisted quota files without split counters.
 func (q QuotaState) EffectiveAutoSpawns() int {
-	if q.AutoSpawnsToday > 0 || q.InteractiveSpawnsToday > 0 {
+	if q.AutoSpawnsToday > 0 || q.InteractiveSpawnsToday > 0 || q.DraftSpawnsToday > 0 {
 		return q.AutoSpawnsToday
 	}
 	if len(q.Events) > 0 {
@@ -47,7 +47,7 @@ func (q QuotaState) EffectiveAutoSpawns() int {
 			if strings.HasPrefix(strings.TrimSpace(ev.Outcome), "error:") {
 				continue
 			}
-			if !isInteractiveSpawnTrigger(ev.Trigger) {
+			if !isInteractiveSpawnTrigger(ev.Trigger) && !isDraftSpawnTrigger(ev.Trigger) {
 				auto++
 			}
 		}
@@ -125,6 +125,11 @@ func isInteractiveSpawnTrigger(trigger string) bool {
 		strings.HasPrefix(t, "hq-subagent:") ||
 		strings.HasPrefix(t, "manual-spawn:") ||
 		strings.HasPrefix(t, "idea-promote:")
+}
+
+func isDraftSpawnTrigger(trigger string) bool {
+	t := strings.ToLower(strings.TrimSpace(trigger))
+	return strings.HasPrefix(t, "event:draft:")
 }
 
 // IsDailySpawnCapReason reports whether a circuit-breaker reason reflects the passive
@@ -250,24 +255,31 @@ func LoadQuota(vaultDir string) QuotaState {
 		state.AutoSpawnsToday = 0
 		state.InteractiveSpawnsToday = 0
 		state.GatekeeperSavesToday = 0
+		state.PrepSpawnsToday = 0
+		state.DraftSpawnsToday = 0
+		state.GateCallsToday = 0
 		state.CircuitOpen = false
 		state.CircuitReason = ""
 		state.Events = nil
-	} else if state.SpawnsToday > 0 && state.AutoSpawnsToday == 0 && state.InteractiveSpawnsToday == 0 && len(state.Events) > 0 {
-		auto, inter := 0, 0
+	} else if state.SpawnsToday > 0 && state.AutoSpawnsToday == 0 && state.InteractiveSpawnsToday == 0 && state.DraftSpawnsToday == 0 && len(state.Events) > 0 {
+		auto, inter, draft := 0, 0, 0
 		for _, ev := range state.Events {
 			if strings.HasPrefix(strings.TrimSpace(ev.Outcome), "error:") {
 				continue
 			}
-			if isInteractiveSpawnTrigger(ev.Trigger) {
+			switch {
+			case isInteractiveSpawnTrigger(ev.Trigger):
 				inter++
-			} else {
+			case isDraftSpawnTrigger(ev.Trigger):
+				draft++
+			default:
 				auto++
 			}
 		}
-		if auto+inter > 0 {
+		if auto+inter+draft > 0 {
 			state.AutoSpawnsToday = auto
 			state.InteractiveSpawnsToday = inter
+			state.DraftSpawnsToday = draft
 		}
 	}
 	if state.CircuitOpen && isDailySpawnCapReason(state.CircuitReason) && state.EffectiveAutoSpawns() < state.MaxDailySpawns {
@@ -282,7 +294,7 @@ func quotaLockPath(vaultDir string) string {
 }
 
 func (s *QuotaState) normalizeSpawnCounters() {
-	if s.SpawnsToday > 0 && s.AutoSpawnsToday == 0 && s.InteractiveSpawnsToday == 0 {
+	if s.SpawnsToday > 0 && s.AutoSpawnsToday == 0 && s.InteractiveSpawnsToday == 0 && s.DraftSpawnsToday == 0 {
 		s.AutoSpawnsToday = s.EffectiveAutoSpawns()
 	}
 }

@@ -1453,7 +1453,7 @@ func deriveViewRouting(
 					sec := *plan.Primary
 					sec.Slot = "secondary"
 					secondaryAct = &sec
-				} else if plan.Secondary != nil && plan.MatchTier == "hard" {
+				} else if plan.Secondary != nil && (plan.MatchTier == "pinned" || plan.MatchTier == "hard") {
 					sec := *plan.Secondary
 					sec.Slot = "secondary"
 					secondaryAct = &sec

@@ -621,6 +621,7 @@
     {{- range $card.Actions}}
       {{- if eq .Slot "overflow"}}
         {{- if eq .Verb "outbox_act"}}<button type="button" class="nm-menu-item" data-hq-action="outbox-act" data-id="{{.TargetKey}}" data-opt="{{.OptionID}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}{{$card.Rev}}{{end}}">{{.Label}}</button>
+        {{- else if eq .Verb "restage_proposal"}}<button type="button" class="nm-menu-item" data-hq-action="restage-proposal" data-id="{{.ProposalID}}">{{.Label}}</button>
         {{- else if eq .Verb "open_task"}}<button type="button" class="nm-menu-item" data-hq-action="open-task" data-conv="{{.TargetKey}}">{{.Label}}</button>
         {{- else if eq .Verb "route_to_task"}}<button type="button" class="nm-menu-item" data-hq-action="route-to-task" data-id="{{.TargetKey}}" data-slug="{{.TargetSlug}}" data-mode="{{.Mode}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
         {{- else if eq .Verb "route_pick"}}<button type="button" class="nm-menu-item" data-hq-action="route-pick" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
