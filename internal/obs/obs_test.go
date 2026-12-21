@@ -1092,8 +1092,8 @@ func TestRFC0030TokenCalibrationJournalSpansDisjointTreesAndCacheStamps(t *testi
 	if taskCM.Turns[1].Model != "claude-opus-5-5-high" || taskCM.Turns[1].ModelTier != "deep" {
 		t.Fatalf("expected turn 2 model claude-opus-5-5-high (deep), got model=%q tier=%q", taskCM.Turns[1].Model, taskCM.Turns[1].ModelTier)
 	}
-	// Opus turn: 10k*$5/M ($0.05) + 40k*$0.50/M ($0.02) + 1k*$25/M ($0.025) = $0.095; cacheSaved = 40k*($5-$0.50)/M = $0.18
-	if !floatApproxEqual(taskCM.Turns[1].EstCostUSD, 0.095) || !floatApproxEqual(taskCM.Turns[1].CacheSavedUSD, 0.18) || !floatApproxEqual(taskCM.Turns[1].QuotaUnits, 9.5) {
+	// Opus 5.5 turn: 10k*$4/M ($0.04) + 40k*$0.20/M ($0.008) + 1k*$20/M ($0.02) = $0.068; cacheSaved = 40k*($4-$0.20)/M = $0.152
+	if !floatApproxEqual(taskCM.Turns[1].EstCostUSD, 0.068) || !floatApproxEqual(taskCM.Turns[1].CacheSavedUSD, 0.152) || !floatApproxEqual(taskCM.Turns[1].QuotaUnits, 6.8) {
 		t.Fatalf("unexpected Opus turn pricing: cost=%v saved=%v qbu=%v", taskCM.Turns[1].EstCostUSD, taskCM.Turns[1].CacheSavedUSD, taskCM.Turns[1].QuotaUnits)
 	}
 
@@ -1231,9 +1231,9 @@ func TestVaultAwareCanonicalTierObsAndDeepBudgetTracking(t *testing.T) {
 	if cm := idx.Conversations[deepConv]; cm.Tier != "deep" || len(cm.Turns) != 1 || cm.Turns[0].ModelTier != "deep" {
 		t.Fatalf("expected acme-deep-v2-high classified as deep, got tier=%q turns=%+v", cm.Tier, cm.Turns)
 	}
-	// Deep custom model pricing: 840k*$1.25/M ($1.05) + 10k*$10/M ($0.10) = $1.15
-	if gotCost := idx.Conversations[deepConv].Turns[0].EstCostUSD; !floatApproxEqual(gotCost, 1.15) {
-		t.Fatalf("expected deep pricing $1.15 for acme-deep-v2-high, got %v", gotCost)
+	// Deep custom model fallback pricing: 840k*$2.00/M ($1.68) + 10k*$10/M ($0.10) = $1.78
+	if gotCost := idx.Conversations[deepConv].Turns[0].EstCostUSD; !floatApproxEqual(gotCost, 1.78) {
+		t.Fatalf("expected deep pricing $1.78 for acme-deep-v2-high, got %v", gotCost)
 	}
 	if cm := idx.Conversations[quickConv]; cm.Tier != "quick" || len(cm.Turns) != 1 || cm.Turns[0].ModelTier != "quick" {
 		t.Fatalf("expected acme-lite-v1 classified as quick, got tier=%q turns=%+v", cm.Tier, cm.Turns)
@@ -1387,5 +1387,143 @@ func TestCheckpointStatusFilteringAndFrontDeskContextInspection(t *testing.T) {
 	}
 	if snap2.CurrentContextTokens != 140000 || snap2.PlannerResponsesSinceCheckpoint != 2 || snap2.AutoCompactContextTokens != 135000 {
 		t.Fatalf("unexpected post-append snapshot: %+v", snap2)
+	}
+}
+
+func TestTranscriptModelExtractionVaultPricingAndActiveTimezone(t *testing.T) {
+	forceDiskCachesForTest.Store(true)
+	defer forceDiskCachesForTest.Store(false)
+
+	tmp := t.TempDir()
+	vaultDir := filepath.Join(tmp, "local")
+	brainDir := filepath.Join(tmp, "brain")
+	t.Setenv("HQ_BRAIN_DIR", brainDir)
+
+	if err := os.MkdirAll(vaultDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgYAML := `attention:
+  quiet_hours:
+    tz: "America/Los_Angeles"
+obs:
+  pricing:
+    auto:
+      input: 2.00
+      cache_read: 0.20
+      output: 12.00
+    acme-deep-v2:
+      input: 8.00
+      cache_read: 0.20
+      output: 40.00
+`
+	if err := os.WriteFile(filepath.Join(vaultDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reference instant: 2026-12-21T20:00:00Z = 2026-12-21 12:00 PST.
+	// PST midnight is 2026-12-21T08:00:00Z.
+	// Turn A at 04:00Z (2026-12-20 20:00 PST): yesterday in PST, within last 24h!
+	// Turn B at 18:00Z (2026-12-21 10:00 PST): today in PST, within last 24h!
+	now := time.Date(2026, 12, 21, 20, 0, 0, 0, time.UTC)
+
+	convID := "bb000001-0000-4000-8000-000000000001"
+	writeTranscriptFixture(t, brainDir, convID, []string{
+		`{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-12-21T04:00:00Z","content":"Late evening PST turn"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","created_at":"2026-12-21T04:00:05Z","model":"auto","input_tokens":100000,"cache_read_tokens":500000,"output_tokens":10000,"content":"ok"}`,
+		`{"step_index":2,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-12-21T18:00:00Z","content":"Morning PST turn"}`,
+		`{"step_index":3,"type":"PLANNER_RESPONSE","source":"MODEL","created_at":"2026-12-21T18:00:05Z","model":"acme-deep-v2-high","input_tokens":50000,"cache_read_tokens":100000,"output_tokens":5000,"content":"done"}`,
+	})
+
+	// 1. Verify direct transcript.jsonl "model" extraction (no journal needed), per-turn model switches, and Vault pricing overrides
+	idx, err := LoadOrRefreshIndex(vaultDir)
+	if err != nil {
+		t.Fatalf("LoadOrRefreshIndex: %v", err)
+	}
+	cm, ok := idx.Conversations[convID]
+	if !ok {
+		t.Fatalf("expected conversation %s in index", convID)
+	}
+	if cm.Model != "acme-deep-v2-high" || cm.ModelSource != "transcript" || !cm.TranscriptModelChecked {
+		t.Fatalf("expected transcript-sourced model acme-deep-v2-high, got model=%q src=%q checked=%v", cm.Model, cm.ModelSource, cm.TranscriptModelChecked)
+	}
+	if len(cm.Turns) != 2 || cm.Turns[0].Model != "auto" || cm.Turns[1].Model != "acme-deep-v2-high" {
+		t.Fatalf("expected per-turn transcript models [auto, acme-deep-v2-high], got %+v", cm.Turns)
+	}
+	// Turn 0 (auto @ 2.00 / 0.20 / 12.00): 100k*2 + 500k*0.20 + 10k*12 = 0.20 + 0.10 + 0.12 = $0.42; saved = 500k*1.80 = $0.90
+	if !floatApproxEqual(cm.Turns[0].EstCostUSD, 0.42) || !floatApproxEqual(cm.Turns[0].CacheSavedUSD, 0.90) {
+		t.Fatalf("unexpected Turn 0 auto Vault pricing: cost=%v saved=%v", cm.Turns[0].EstCostUSD, cm.Turns[0].CacheSavedUSD)
+	}
+	// Turn 1 (acme-deep-v2-high @ 8.00 / 0.20 / 40.00): 50k*8 + 100k*0.20 + 5k*40 = 0.40 + 0.02 + 0.20 = $0.62; saved = 100k*7.80 = $0.78
+	if !floatApproxEqual(cm.Turns[1].EstCostUSD, 0.62) || !floatApproxEqual(cm.Turns[1].CacheSavedUSD, 0.78) {
+		t.Fatalf("unexpected Turn 1 acme-deep-v2 Vault pricing: cost=%v saved=%v", cm.Turns[1].EstCostUSD, cm.Turns[1].CacheSavedUSD)
+	}
+
+	// 2. Verify active Vault timezone splits PST Today (Turn 1 only: 55k unc / $0.62) from 24h (Turns 0+1: 165k unc / $1.04)
+	sum := BuildDashboardSummary(vaultDir, now)
+	if sum.ActiveTimezone != "America/Los_Angeles" || sum.ActiveTimezoneAbbr != "PST" {
+		t.Fatalf("expected ActiveTimezone=America/Los_Angeles (PST), got %q (%q)", sum.ActiveTimezone, sum.ActiveTimezoneAbbr)
+	}
+	if sum.TodayUncachedTokens != 55_000 || !floatApproxEqual(sum.TodayEstCostUSD, 0.62) {
+		t.Fatalf("expected PST Today = 55000 unc / $0.62 (excluding 04:00Z yesterday PST), got %d / $%v", sum.TodayUncachedTokens, sum.TodayEstCostUSD)
+	}
+	win24, has24 := sum.Windows["24h"]
+	if !has24 {
+		t.Fatalf("expected Windows[\"24h\"] to be populated, got keys: %+v", sum.Windows)
+	}
+	if win24.UncachedTokens != 165_000 || !floatApproxEqual(win24.EstCostUSD, 1.04) {
+		t.Fatalf("expected 24h window = 165000 unc / $1.04, got %d / $%v", win24.UncachedTokens, win24.EstCostUSD)
+	}
+
+	rep, err := BuildSummaryReport(vaultDir, "today", "day", now)
+	if err != nil {
+		t.Fatalf("BuildSummaryReport: %v", err)
+	}
+	if rep.ActiveTimezone != "America/Los_Angeles" || rep.ActiveTimezoneAbbr != "PST" || rep.Totals.UncachedTokens != 55_000 {
+		t.Fatalf("expected BuildSummaryReport PST Today = 55000 unc, got tz=%q/%q unc=%d", rep.ActiveTimezone, rep.ActiveTimezoneAbbr, rep.Totals.UncachedTokens)
+	}
+
+	// 3. Verify summary_cache.json hits, then invalidates immediately upon `hq tz set` override (shifting to UTC where both turns are Today)
+	if _, hit := loadSummaryCache(vaultDir, brainDir, now.Add(5*time.Second), time.Minute); !hit {
+		t.Fatalf("expected summary cache hit before tz override")
+	}
+	if _, err := kernel.SetActiveTimezoneOverride(vaultDir, "UTC", "", "test", now); err != nil {
+		t.Fatalf("SetActiveTimezoneOverride: %v", err)
+	}
+	if _, hit := loadSummaryCache(vaultDir, brainDir, now.Add(6*time.Second), time.Minute); hit {
+		t.Fatalf("expected summary cache miss immediately after SetActiveTimezoneOverride")
+	}
+	sumUTC := BuildDashboardSummary(vaultDir, now.Add(6*time.Second))
+	if sumUTC.ActiveTimezone != "UTC" || sumUTC.ActiveTimezoneAbbr != "UTC" || sumUTC.TodayUncachedTokens != 165_000 {
+		t.Fatalf("expected UTC override Today = 165000 unc, got tz=%q/%q unc=%d", sumUTC.ActiveTimezone, sumUTC.ActiveTimezoneAbbr, sumUTC.TodayUncachedTokens)
+	}
+	if err := kernel.ClearActiveTimezoneOverride(vaultDir); err != nil {
+		t.Fatalf("ClearActiveTimezoneOverride: %v", err)
+	}
+
+	// 4. Verify targeted backfill of an older cached fallback entry (TranscriptModelChecked=false)
+	cmOld := idx.Conversations[convID]
+	cmOld.Model = "gemini-4-neon-medium"
+	cmOld.ModelSource = "fallback"
+	cmOld.TranscriptModelChecked = false
+	cmOld.Turns[0].Model = "gemini-4-neon-medium"
+	cmOld.Turns[0].TranscriptModel = ""
+	cmOld.Turns[1].Model = "gemini-4-neon-medium"
+	cmOld.Turns[1].TranscriptModel = ""
+	idx.Conversations[convID] = cmOld
+	if err := saveCachedIndex(vaultDir, idx); err != nil {
+		t.Fatalf("saveCachedIndex: %v", err)
+	}
+	obsCacheMu.Lock()
+	delete(obsMemByV, filepath.Clean(vaultDir))
+	obsCacheMu.Unlock()
+
+	idxBackfilled, err := LoadOrRefreshIndex(vaultDir)
+	if err != nil {
+		t.Fatalf("LoadOrRefreshIndex backfill: %v", err)
+	}
+	cmBF := idxBackfilled.Conversations[convID]
+	if cmBF.ModelSource != "transcript" || cmBF.Model != "acme-deep-v2-high" || !cmBF.TranscriptModelChecked || cmBF.Turns[0].Model != "auto" {
+		t.Fatalf("expected cached fallback entry to backfill from transcript.jsonl, got model=%q src=%q checked=%v turns=%+v",
+			cmBF.Model, cmBF.ModelSource, cmBF.TranscriptModelChecked, cmBF.Turns)
 	}
 }

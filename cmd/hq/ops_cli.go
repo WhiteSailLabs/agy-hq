@@ -849,7 +849,14 @@ func runObsCLI(vaultDir string, args []string) {
 			return
 		}
 
-		fmt.Printf("HQ Token & Context Observability (Window: %s | GroupBy: %s)\n", rep.Since, rep.GroupBy)
+		tzInfo := ""
+		if rep.ActiveTimezoneAbbr != "" {
+			tzInfo = " | TZ: " + rep.ActiveTimezoneAbbr
+			if rep.ActiveTimezone != "" && rep.ActiveTimezone != rep.ActiveTimezoneAbbr {
+				tzInfo += " (" + rep.ActiveTimezone + ")"
+			}
+		}
+		fmt.Printf("HQ Token & Context Observability (Window: %s | GroupBy: %s%s)\n", rep.Since, rep.GroupBy, tzInfo)
 		fmt.Printf("════════════════════════════════════════════════════════════════════════════════════════\n")
 		fmt.Printf("  Uncached Burn (In+Out): %s  (Input: %s | Output: %s | Est: %s | Cache Saved: %s)\n",
 			obs.FormatTokensCompact(rep.Totals.UncachedTokens),
@@ -874,7 +881,12 @@ func runObsCLI(vaultDir string, args []string) {
 		if rep.Budget.DailyDeepUncachedBudget > 0 {
 			deepPct = (float64(rep.TodayDeepUncached) / float64(rep.Budget.DailyDeepUncachedBudget)) * 100.0
 		}
-		fmt.Printf("  Today vs Daily Budget:  %s / %s uncached (%.1f%%) | Deep: %s / %s (%.1f%%)\n",
+		todayLbl := "Today"
+		if rep.ActiveTimezoneAbbr != "" {
+			todayLbl = "Today (" + rep.ActiveTimezoneAbbr + ")"
+		}
+		fmt.Printf("  %-22s  %s / %s uncached (%.1f%%) | Deep: %s / %s (%.1f%%)\n",
+			todayLbl+" vs Budget:",
 			obs.FormatTokensCompact(rep.TodayUncached),
 			obs.FormatTokensCompact(rep.Budget.DailyUncachedBudget),
 			dailyPct,

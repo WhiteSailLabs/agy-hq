@@ -279,6 +279,7 @@ func enrichAndBuildDAG(vaultDir string, idx *ObsIndex) bool {
 	}
 
 	classifier := routing.NewTierClassifier(vaultDir)
+	pricing := routing.NewPricingResolver(vaultDir)
 	knownFDs := collectKnownFrontDeskIDs(vaultDir, idx, taskByConv)
 	nestedParents := kernel.LoadNestedConversationParents(vaultDir)
 	parentIDs, edgeByChild := collectWinningSpawnEdges(vaultDir, idx, taskByConv, classifier)
@@ -450,9 +451,13 @@ func enrichAndBuildDAG(vaultDir string, idx *ObsIndex) bool {
 		// Recompute per-turn model, cost, cache savings, and Stop-hook final LLM duration on a cloned Turns slice if changed
 		turnsChanged := false
 		for ti := range cm.Turns {
-			tModel := resolveTurnModelFromSpans(cm.Turns[ti], cm.JournalSpans, cm.Model)
+			fallbackTurnModel := cm.Model
+			if cm.Turns[ti].TranscriptModel != "" {
+				fallbackTurnModel = cm.Turns[ti].TranscriptModel
+			}
+			tModel := resolveTurnModelFromSpans(cm.Turns[ti], cm.JournalSpans, fallbackTurnModel)
 			tTier := classifier.CanonicalTier(tModel)
-			q, c, s := ComputeQuotaCostAndSavings(cm.Turns[ti].InputTokens, cm.Turns[ti].CacheReadTokens, cm.Turns[ti].OutputTokens, tModel, tTier)
+			q, c, s := ComputeQuotaCostAndSavingsWithRates(cm.Turns[ti].InputTokens, cm.Turns[ti].CacheReadTokens, cm.Turns[ti].OutputTokens, tModel, tTier, pricing)
 			finalDelta, hasFinalDelta := resolveFinalLLMLatencyFromSpans(cm.Turns[ti], cm.JournalSpans)
 			if cm.Turns[ti].Model != tModel || cm.Turns[ti].ModelTier != tTier ||
 				!floatApproxEqual(cm.Turns[ti].QuotaUnits, q) ||
@@ -485,6 +490,11 @@ func enrichAndBuildDAG(vaultDir string, idx *ObsIndex) bool {
 		}
 		if len(cm.Turns) > 0 {
 			cm.Self = RollupTurns(cm.Turns, cm.Self.StepCount)
+		} else if cm.Self.GrossTokens > 0 {
+			q, c, s := ComputeQuotaCostAndSavingsWithRates(cm.Self.InputTokens, cm.Self.CacheReadTokens, cm.Self.OutputTokens, cm.Model, cm.Tier, pricing)
+			cm.Self.QuotaUnits = q
+			cm.Self.EstCostUSD = c
+			cm.Self.CacheSavedUSD = s
 		}
 
 		if turnsChanged || cm.Title != origTitle || cm.TaskSlug != origSlug || cm.Kind != origKind ||

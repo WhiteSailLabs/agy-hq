@@ -20,19 +20,25 @@ func TestParseModelIDGrammarAndPricing(t *testing.T) {
 		wantUI    string
 		wantIn    float64
 	}{
-		{"gemini-pro-orchestrator-neon", ModelKindComposite, "gemini", "", "orchestrator-neon", "", "", "standard", "neon", 0.50},
+		{"gemini-pro-orchestrator-neon", ModelKindComposite, "gemini", "", "orchestrator-neon", "", "", "standard", "neon", 3.00},
 		{"gemini-flash-worker-agy", ModelKindComposite, "gemini", "", "flash-worker", "agy", "", "standard", "hydrogen", 0.30},
-		{"gemini-4-neon-high", ModelKindStandard, "gemini", "4", "neon", "", "high", "standard", "neon", 0.50},
-		{"gemini-4-hydrogen-tiered-high", ModelKindStandard, "gemini", "4", "hydrogen", "tiered", "high", "standard", "hydrogen", 0.30},
-		{"gemini-4-hydrogen-medium", ModelKindStandard, "gemini", "4", "hydrogen", "", "medium", "standard", "hydrogen", 0.25},
-		{"gemini-helium-low", ModelKindStandard, "gemini", "", "helium", "", "low", "quick", "helium", 0.10},
-		{"gemini-helium-medium", ModelKindStandard, "gemini", "", "helium", "", "medium", "standard", "helium", 0.25},
-		{"gemini-helium-high", ModelKindStandard, "gemini", "", "helium", "", "high", "standard", "helium", 0.30},
-		{"gemini-4.5-xenon-high", ModelKindStandard, "gemini", "4.5", "xenon", "", "high", "standard", "xenon", 0.50},
-		{"gemini-4-5-xenon-medium", ModelKindStandard, "gemini", "4.5", "xenon", "", "medium", "standard", "xenon", 0.50},
-		{"gemini-3.5-flash-lite", ModelKindStandard, "gemini", "3.5", "flash-lite", "", "low", "quick", "hydrogen", 0.10},
-		{"claude-opus-5-5-high", ModelKindStandard, "claude", "5.5", "opus", "", "high", "deep", "claude", 5.00},
-		{"claude-sonnet-5-5-medium", ModelKindStandard, "claude", "5.5", "sonnet", "", "medium", "deep", "claude", 3.00},
+		{"gemini-4-neon-high", ModelKindStandard, "gemini", "4", "neon", "", "high", "standard", "neon", 3.00},
+		{"gemini-4-carbon-high", ModelKindStandard, "gemini", "4", "carbon", "", "high", "deep", "carbon", 2.00},
+		{"gemini-4-argon-high", ModelKindStandard, "gemini", "4", "argon", "", "high", "deep", "carbon", 2.00},
+		{"gemini-2.5-pro", ModelKindStandard, "gemini", "2.5", "pro", "", "", "deep", "carbon", 1.25},
+		{"gemini-4-hydrogen-tiered-high", ModelKindStandard, "gemini", "4", "hydrogen", "tiered", "high", "standard", "hydrogen", 1.50},
+		{"gemini-4-hydrogen-medium", ModelKindStandard, "gemini", "4", "hydrogen", "", "medium", "standard", "hydrogen", 1.50},
+		{"gemini-helium-low", ModelKindStandard, "gemini", "", "helium", "", "low", "quick", "helium", 1.50},
+		{"gemini-helium-medium", ModelKindStandard, "gemini", "", "helium", "", "medium", "standard", "helium", 1.50},
+		{"gemini-helium-high", ModelKindStandard, "gemini", "", "helium", "", "high", "standard", "helium", 1.50},
+		{"gemini-4.5-xenon-high", ModelKindStandard, "gemini", "4.5", "xenon", "", "high", "standard", "xenon", 1.50},
+		{"gemini-4-5-xenon-medium", ModelKindStandard, "gemini", "4.5", "xenon", "", "medium", "standard", "xenon", 1.50},
+		{"gemini-3.8-flash-medium", ModelKindStandard, "gemini", "3.8", "flash", "", "medium", "standard", "hydrogen", 0.75},
+		{"gemini-3.5-flash-lite", ModelKindStandard, "gemini", "3.5", "flash-lite", "", "low", "quick", "hydrogen", 0.30},
+		{"gemini-2.5-flash-lite", ModelKindStandard, "gemini", "2.5", "flash-lite", "", "low", "quick", "hydrogen", 0.10},
+		{"claude-opus-5-5-high", ModelKindStandard, "claude", "5.5", "opus", "", "high", "deep", "claude", 4.00},
+		{"claude-sonnet-5-5-medium", ModelKindStandard, "claude", "5.5", "sonnet", "", "medium", "deep", "claude", 2.00},
+		{"claude-haiku-4-5", ModelKindStandard, "claude", "4.5", "haiku", "", "", "standard", "claude", 1.00},
 		{"opus-4-6-high", ModelKindStandard, "claude", "4.6", "opus", "", "high", "deep", "claude", 5.00},
 		{"opus-4-6-max", ModelKindStandard, "claude", "4.6", "opus", "", "max", "deep", "claude", 5.00},
 		{"opus-4.6-medium", ModelKindStandard, "claude", "4.6", "opus", "", "medium", "deep", "claude", 5.00},
@@ -40,7 +46,7 @@ func TestParseModelIDGrammarAndPricing(t *testing.T) {
 		{"sonnet-4.6-high", ModelKindStandard, "claude", "4.6", "sonnet", "", "high", "deep", "claude", 3.00},
 		{"opus-high", ModelKindStandard, "claude", "", "opus", "", "high", "deep", "claude", 5.00},
 		{"sonnet-low", ModelKindStandard, "claude", "", "sonnet", "", "low", "deep", "claude", 3.00},
-		{"gpt-oss-120b-medium", ModelKindStandard, "gpt", "", "gpt-oss-120b", "", "medium", "standard", "gpt-oss-120b", 0.50},
+		{"gpt-oss-120b-medium", ModelKindStandard, "gpt", "", "gpt-oss-120b", "", "medium", "standard", "gpt-oss-120b", 2.50},
 		{"acme-custom-fast-v2", ModelKindOpaque, "", "", "acme-custom-fast-v2", "", "", "standard", "other", 0.30},
 		{"retired-low-model", ModelKindOpaque, "", "", "retired-low-model", "", "", "quick", "other", 0.10},
 	}
@@ -211,5 +217,57 @@ func TestApplyExplicitDepthPreservesSuffixlessAndStripsMax(t *testing.T) {
 	}
 	if r := Resolve(vaultDir, Request{ExplicitModel: "auto", ExplicitDepth: "high"}); r.ModelID != "auto" {
 		t.Fatalf("expected explicit --model=auto --depth=high to stay auto, got %+v", r)
+	}
+}
+
+func TestVaultPricingResolverOverrides(t *testing.T) {
+	vaultDir := t.TempDir()
+	cfgYAML := `routing:
+  tiers:
+    standard: auto
+obs:
+  pricing:
+    # Inline flow map and block forms both supported
+    auto: {input: 2.00, cache_read: 0.20, output: 12.00}
+    acme-deep-v2:
+      input: 8.00
+      cache_read: 0.20
+      output: 40.00
+    acme-deep-v2-max:
+      input: 10.00
+      cache_read: 0.25
+      output: 50.00
+    acme-custom:
+      input: 1.50
+      cache_read: 0.075
+      output: 7.50
+`
+	if err := os.WriteFile(filepath.Join(vaultDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pr := NewPricingResolver(vaultDir)
+	if pr == nil {
+		t.Fatalf("expected non-nil PricingResolver")
+	}
+
+	cases := []struct {
+		model             string
+		fallbackTier      string
+		inR, cacheR, outR float64
+	}{
+		{"auto", "standard", 2.00, 0.20, 12.00},
+		{"acme-deep-v2-high", "deep", 8.00, 0.20, 40.00}, // depth-stripped stem match
+		{"acme-deep-v2-max", "deep", 10.00, 0.25, 50.00}, // exact override beats stem
+		{"acme-deep-v2-high (fallback)", "deep", 8.00, 0.20, 40.00},
+		{"acme-custom-fast-v2", "standard", 1.50, 0.075, 7.50}, // boundary prefix match
+		{"acme-customx", "standard", 0.30, 0.075, 2.50},        // non-boundary prefix must NOT match
+		{"gemini-4-neon-high", "standard", 3.00, 0.15, 15.00},  // falls back to public list price
+	}
+	for _, tc := range cases {
+		gotIn, gotCache, gotOut := pr.RatesPerMillion(tc.model, tc.fallbackTier)
+		if gotIn != tc.inR || gotCache != tc.cacheR || gotOut != tc.outR {
+			t.Fatalf("PricingResolver.RatesPerMillion(%q, %q) = (%v, %v, %v), want (%v, %v, %v)",
+				tc.model, tc.fallbackTier, gotIn, gotCache, gotOut, tc.inR, tc.cacheR, tc.outR)
+		}
 	}
 }

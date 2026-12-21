@@ -159,6 +159,8 @@ func EvaluateAnomaliesSince(vaultDir string, idx *ObsIndex, cfg BudgetConfig, no
 	if now.IsZero() {
 		now = time.Now()
 	}
+	loc, _, _ := ActiveLocation(vaultDir, now)
+	now = now.In(loc)
 	if idx == nil {
 		var err error
 		idx, err = LoadOrRefreshIndex(vaultDir)
@@ -489,6 +491,8 @@ func CurrentDailyBudgetUsage(vaultDir string, now time.Time) (dailyPct, deepPct 
 	if now.IsZero() {
 		now = time.Now()
 	}
+	loc, _, _ := ActiveLocation(vaultDir, now)
+	now = now.In(loc)
 	cfg := LoadBudgetConfig(vaultDir)
 	idx, err := LoadOrRefreshIndex(vaultDir)
 	if err != nil || idx == nil {
@@ -511,6 +515,8 @@ func SyncDailyBudgetCircuitBreaker(vaultDir string, now time.Time) (tripped bool
 	if now.IsZero() {
 		now = time.Now()
 	}
+	loc, _, _ := ActiveLocation(vaultDir, now)
+	now = now.In(loc)
 	cfg := LoadBudgetConfig(vaultDir)
 	idx, err := LoadOrRefreshIndex(vaultDir)
 	if err != nil || idx == nil {

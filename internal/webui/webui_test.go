@@ -780,3 +780,56 @@ func TestConsoleMDRendersArmedTimers(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleTokens24hWindowAndActiveTimezoneLabel(t *testing.T) {
+	vaultDir := t.TempDir()
+	cfgYAML := "attention:\n  quiet_hours:\n    tz: \"America/Los_Angeles\"\n"
+	if err := os.WriteFile(filepath.Join(vaultDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Fatalf("LoadLocation: %v", err)
+	}
+	wantAbbr := time.Now().In(loc).Format("MST")
+
+	h := NewHandler(vaultDir)
+	recHTML := httptest.NewRecorder()
+	h.ServeHTTP(recHTML, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/", nil))
+	if recHTML.Code != http.StatusOK {
+		t.Fatalf("GET / failed: %d", recHTML.Code)
+	}
+	html := recHTML.Body.String()
+	for _, want := range []string{
+		`data-win="24h"`,
+		fmt.Sprintf("Today (%s) Uncached", wantAbbr),
+		fmt.Sprintf("Today (%s) Est. Cost", wantAbbr),
+		fmt.Sprintf("Uncached Burn (Today · %s)", wantAbbr),
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("expected Console HTML to contain %q", want)
+		}
+	}
+
+	recState := httptest.NewRecorder()
+	h.ServeHTTP(recState, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/api/state", nil))
+	if recState.Code != http.StatusOK {
+		t.Fatalf("GET /api/state failed: %d", recState.Code)
+	}
+	var payload struct {
+		Observability struct {
+			ActiveTimezone     string                 `json:"activeTimezone"`
+			ActiveTimezoneAbbr string                 `json:"activeTimezoneAbbr"`
+			Windows            map[string]interface{} `json:"windows"`
+		} `json:"observability"`
+	}
+	if err := json.Unmarshal(recState.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode /api/state: %v", err)
+	}
+	if payload.Observability.ActiveTimezone != "America/Los_Angeles" || payload.Observability.ActiveTimezoneAbbr != wantAbbr {
+		t.Fatalf("unexpected active timezone in /api/state: %+v", payload.Observability)
+	}
+	if _, ok := payload.Observability.Windows["24h"]; !ok {
+		t.Fatalf("expected windows[\"24h\"] in /api/state, got %+v", payload.Observability.Windows)
+	}
+}

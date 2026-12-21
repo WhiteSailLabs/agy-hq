@@ -646,11 +646,12 @@ func isCompletedCheckpointStatus(status string) bool {
 // and ground-truth invoke_subagent spawn edges.
 func ParseTranscriptFile(convID, transcriptPath, model, tier string) (ConversationMetrics, error) {
 	cm := ConversationMetrics{
-		ConversationID:        convID,
-		TranscriptPath:        transcriptPath,
-		Model:                 model,
-		Tier:                  tier,
-		LastCheckpointStepIdx: -1,
+		ConversationID:         convID,
+		TranscriptPath:         transcriptPath,
+		Model:                  model,
+		Tier:                   tier,
+		TranscriptModelChecked: true,
+		LastCheckpointStepIdx:  -1,
 	}
 	info, err := os.Stat(transcriptPath)
 	if err != nil {
@@ -672,6 +673,7 @@ func ParseTranscriptFile(convID, transcriptPath, model, tier string) (Conversati
 	lastPlannerHadTools := false
 	lastPlannerHadRunCmd := false
 	plannerSinceCheckpoint := 0
+	latestTranscriptModel := ""
 	var latTracker turnLatencyTracker
 
 	finishTurn := func(endStepIdx int, endAt string) {
@@ -702,9 +704,11 @@ func ParseTranscriptFile(convID, transcriptPath, model, tier string) (Conversati
 			curTurn.ToolsUsed = append(curTurn.ToolsUsed, k)
 		}
 		sort.Strings(curTurn.ToolsUsed)
-		if cm.Model != "" {
+		if curTurn.Model == "" && cm.Model != "" {
 			curTurn.Model = cm.Model
-			curTurn.ModelTier = routing.ParseModelID(cm.Model).CanonicalTier()
+		}
+		if curTurn.Model != "" {
+			curTurn.ModelTier = routing.ParseModelID(curTurn.Model).CanonicalTier()
 		} else if cm.Tier != "" {
 			curTurn.ModelTier = normalizeTier(cm.Tier, "")
 		}
@@ -795,6 +799,12 @@ func ParseTranscriptFile(convID, transcriptPath, model, tier string) (Conversati
 		}
 
 		// Token metrics on PLANNER_RESPONSE and CHECKPOINT steps
+		if (st.Type == "PLANNER_RESPONSE" || st.Type == "CHECKPOINT") && strings.TrimSpace(st.Model) != "" {
+			m := strings.TrimSpace(st.Model)
+			curTurn.TranscriptModel = m
+			curTurn.Model = m
+			latestTranscriptModel = m
+		}
 		if st.InputTokens > 0 || st.CacheReadTokens > 0 || st.OutputTokens > 0 {
 			curTurn.InputTokens += st.InputTokens
 			curTurn.CacheReadTokens += st.CacheReadTokens
@@ -1033,6 +1043,10 @@ func ParseTranscriptFile(convID, transcriptPath, model, tier string) (Conversati
 
 	if stepCount == 0 {
 		return cm, nil
+	}
+	if latestTranscriptModel != "" && (cm.Model == "" || cm.ModelSource == "" || cm.ModelSource == "fallback" || cm.ModelSource == "swarm_status") {
+		cm.Model = latestTranscriptModel
+		cm.ModelSource = "transcript"
 	}
 	if curTurn != nil {
 		finishTurn(stepCount-1, prevCreatedAt)

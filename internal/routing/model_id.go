@@ -90,6 +90,9 @@ func ParseModelID(raw string) ParsedModel {
 	case "sonnet", "claude-sonnet":
 		out.Vendor, out.Family, out.Kind = "claude", "sonnet", ModelKindStandard
 		return out
+	case "haiku", "claude-haiku":
+		out.Vendor, out.Family, out.Kind = "claude", "haiku", ModelKindStandard
+		return out
 	}
 
 	// 3. Strip trailing thinking depth (-xhigh, -high, -medium, -low, -max)
@@ -111,7 +114,8 @@ func ParseModelID(raw string) ParsedModel {
 			return out
 		}
 
-	case stem == "opus" || stem == "sonnet" || strings.HasPrefix(stem, "opus-") || strings.HasPrefix(stem, "sonnet-"):
+	case stem == "opus" || stem == "sonnet" || stem == "haiku" ||
+		strings.HasPrefix(stem, "opus-") || strings.HasPrefix(stem, "sonnet-") || strings.HasPrefix(stem, "haiku-"):
 		if parseClaudeStem(&out, stem) {
 			return out
 		}
@@ -152,6 +156,13 @@ func ParseModelID(raw string) ParsedModel {
 				out.Family = parts[famIdx]
 				if famIdx+1 < len(parts) {
 					out.Variant = strings.Join(parts[famIdx+1:], "-")
+				}
+				if out.Family == "flash" && out.Variant == "lite" {
+					out.Family = "flash-lite"
+					out.Variant = ""
+					if out.Depth == "" {
+						out.Depth = "low"
+					}
 				}
 				out.Kind = ModelKindStandard
 				return out
@@ -281,7 +292,7 @@ func (p ParsedModel) CanonicalTier() string {
 // a future standard family slug such as "xenon", or "other").
 func (p ParsedModel) UIFamily() string {
 	switch {
-	case p.Vendor == "claude" || p.Family == "opus" || p.Family == "sonnet" || strings.Contains(p.Normalized, "claude"):
+	case p.Vendor == "claude" || p.Family == "opus" || p.Family == "sonnet" || p.Family == "haiku" || strings.Contains(p.Normalized, "claude"):
 		return "claude"
 	case p.IsDeepClass():
 		return "carbon"
@@ -297,12 +308,13 @@ func (p ParsedModel) UIFamily() string {
 	}
 }
 
-// RatesPerMillion returns API-equivalent USD rates per 1M tokens (input, cacheRead, output).
+// RatesPerMillion returns API-equivalent USD rates per 1M tokens (input, cacheRead, output)
+// using public provider list prices. Vault-specific overrides are layered above this by PricingResolver.
 func (p ParsedModel) RatesPerMillion(normalizedFallbackTier string) (inPerM, cachePerM, outPerM float64) {
 	if p.Normalized == "" || p.Normalized == "inherit" || p.Normalized == "auto" {
 		switch normalizedFallbackTier {
 		case "deep":
-			return 1.25, 0.3125, 10.00
+			return 2.00, 0.10, 10.00
 		case "quick":
 			return 0.10, 0.025, 0.40
 		default:
@@ -311,33 +323,60 @@ func (p ParsedModel) RatesPerMillion(normalizedFallbackTier string) (inPerM, cac
 	}
 	switch {
 	case p.Family == "opus" || p.Family == "orchestrator-opus":
+		if p.Gen == "5" || strings.HasPrefix(p.Gen, "5.") {
+			return 4.00, 0.20, 20.00
+		}
 		return 5.00, 0.50, 25.00
 	case p.Family == "sonnet" || p.Family == "orchestrator-sonnet":
+		if p.Gen == "5" || strings.HasPrefix(p.Gen, "5.") {
+			return 2.00, 0.20, 10.00
+		}
 		return 3.00, 0.30, 15.00
-	case p.IsDeepClass() || (normalizedFallbackTier == "deep" && p.Kind == ModelKindOpaque):
-		return 1.25, 0.3125, 10.00
+	case p.Family == "haiku":
+		return 1.00, 0.10, 5.00
 	case p.Family == "neon" || p.Family == "orchestrator-neon":
-		return 0.50, 0.125, 3.00
+		return 3.00, 0.15, 15.00
+	case p.IsDeepClass() || (normalizedFallbackTier == "deep" && p.Kind == ModelKindOpaque):
+		if p.Family == "pro" && p.Gen == "2.5" {
+			return 1.25, 0.3125, 10.00
+		}
+		return 2.00, 0.10, 10.00
+	case p.Family == "hydrogen" || p.Family == "helium" ||
+		strings.Contains(p.Normalized, "hydrogen") || strings.Contains(p.Normalized, "helium"):
+		return 1.50, 0.075, 7.50
+	case p.Vendor == "gpt" || strings.HasPrefix(p.Normalized, "gpt-"):
+		return 2.50, 1.25, 10.00
+	case p.Family == "flash-lite":
+		if p.Gen == "3.5" || strings.HasPrefix(p.Gen, "3.") {
+			return 0.30, 0.03, 2.50
+		}
+		return 0.10, 0.025, 0.40
+	case p.Family == "flash" || p.Family == "flash-worker" || strings.Contains(p.Normalized, "flash"):
+		switch p.Gen {
+		case "3.8":
+			return 0.75, 0.075, 3.75
+		case "3.5", "3.6":
+			return 1.50, 0.15, 7.50
+		case "3":
+			return 0.50, 0.05, 3.00
+		default:
+			return 0.30, 0.075, 2.50
+		}
 	case p.IsQuickClass():
 		return 0.10, 0.025, 0.40
-	case ((p.Family == "hydrogen" || p.Family == "helium") && p.Depth == "medium") || p.Normalized == "flash":
-		return 0.25, 0.0625, 1.50
-	case p.Family == "hydrogen" || p.Family == "helium" || p.Family == "flash" || p.Family == "flash-worker" ||
-		strings.Contains(p.Normalized, "hydrogen") || strings.Contains(p.Normalized, "helium") || strings.Contains(p.Normalized, "flash"):
-		return 0.30, 0.075, 2.50
 	case p.Kind == ModelKindStandard:
 		switch normalizedFallbackTier {
 		case "deep":
-			return 1.25, 0.3125, 10.00
+			return 2.00, 0.10, 10.00
 		case "quick":
 			return 0.10, 0.025, 0.40
 		default:
-			return 0.50, 0.125, 3.00
+			return 1.50, 0.075, 7.50
 		}
 	default:
 		switch normalizedFallbackTier {
 		case "deep":
-			return 1.25, 0.3125, 10.00
+			return 2.00, 0.10, 10.00
 		case "quick":
 			return 0.10, 0.025, 0.40
 		default:

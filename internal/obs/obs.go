@@ -67,6 +67,7 @@ type TurnMetrics struct {
 	TriggerKind              string                    `json:"triggerKind,omitempty"` // "user" | "schedule" | "subagent_callback" | "system_wakeup"
 	PromptPreview            string                    `json:"promptPreview,omitempty"`
 	Model                    string                    `json:"model,omitempty"`
+	TranscriptModel          string                    `json:"transcriptModel,omitempty"`
 	ModelTier                string                    `json:"modelTier,omitempty"`
 	InputTokens              int64                     `json:"inputTokens,omitempty"`
 	CacheReadTokens          int64                     `json:"cacheReadTokens,omitempty"`
@@ -134,7 +135,8 @@ type ConversationMetrics struct {
 	Tier                            string              `json:"tier"`                    // Canonical model tier: "quick" | "standard" | "deep"
 	RequestedTier                   string              `json:"requestedTier,omitempty"` // Role/task requested tier
 	Model                           string              `json:"model,omitempty"`
-	ModelSource                     string              `json:"modelSource,omitempty"` // "journal" | "task" | "spawn_edge" | "fallback"
+	ModelSource                     string              `json:"modelSource,omitempty"` // "journal" | "transcript" | "task" | "spawn_edge" | "swarm_status" | "fallback"
+	TranscriptModelChecked          bool                `json:"transcriptModelChecked,omitempty"`
 	Status                          string              `json:"status,omitempty"`
 	TranscriptPath                  string              `json:"transcriptPath"`
 	FileSize                        int64               `json:"fileSize"`
@@ -177,6 +179,8 @@ type BucketMetrics struct {
 // ObsSummaryReport is returned by `hq obs [tokens]`.
 type ObsSummaryReport struct {
 	GeneratedAt               string          `json:"generatedAt"`
+	ActiveTimezone            string          `json:"activeTimezone,omitempty"`
+	ActiveTimezoneAbbr        string          `json:"activeTimezoneAbbr,omitempty"`
 	Since                     string          `json:"since"`
 	GroupBy                   string          `json:"groupBy"`
 	ConversationCount         int             `json:"conversationCount"`
@@ -288,6 +292,8 @@ type TaskTokenBadge struct {
 // DashboardSummary is embedded into Web UI `/api/state`, `/api/obs`, and `SyncMarkdownConsole`.
 type DashboardSummary struct {
 	UpdatedAt                  string                     `json:"updatedAt"`
+	ActiveTimezone             string                     `json:"activeTimezone,omitempty"`
+	ActiveTimezoneAbbr         string                     `json:"activeTimezoneAbbr,omitempty"`
 	TodayInputTokens           int64                      `json:"todayInputTokens"`
 	TodayCacheReadTokens       int64                      `json:"todayCacheReadTokens"`
 	TodayOutputTokens          int64                      `json:"todayOutputTokens"`
@@ -345,7 +351,19 @@ func normalizeTier(tier, model string) string {
 // ComputeQuotaCostAndSavings calculates estimated API-equivalent USD cost, prefix-cache USD savings,
 // and internal QuotaUnits (1 QBU = $0.01 for backward CLI/JSON compatibility).
 func ComputeQuotaCostAndSavings(input, cacheRead, output int64, model, tier string) (quotaUnits, estCostUSD, cacheSavedUSD float64) {
-	inPerM, cachePerM, outPerM := routing.ParseModelID(model).RatesPerMillion(normalizeTier(tier, ""))
+	return ComputeQuotaCostAndSavingsWithRates(input, cacheRead, output, model, tier, nil)
+}
+
+// ComputeQuotaCostAndSavingsWithRates calculates estimated API-equivalent USD cost, prefix-cache
+// USD savings, and QuotaUnits using optional Vault rate-card overrides when pr is non-nil.
+func ComputeQuotaCostAndSavingsWithRates(input, cacheRead, output int64, model, tier string, pr *routing.PricingResolver) (quotaUnits, estCostUSD, cacheSavedUSD float64) {
+	fallbackTier := normalizeTier(tier, "")
+	var inPerM, cachePerM, outPerM float64
+	if pr != nil {
+		inPerM, cachePerM, outPerM = pr.RatesPerMillion(model, fallbackTier)
+	} else {
+		inPerM, cachePerM, outPerM = routing.ParseModelID(model).RatesPerMillion(fallbackTier)
+	}
 	estCostUSD = (float64(input)*inPerM + float64(cacheRead)*cachePerM + float64(output)*outPerM) / 1_000_000.0
 	if inPerM > cachePerM && cacheRead > 0 {
 		cacheSavedUSD = float64(cacheRead) * (inPerM - cachePerM) / 1_000_000.0
@@ -1187,7 +1205,10 @@ func LoadOrRefreshIndex(vaultDir string) (*ObsIndex, error) {
 			modTimeNano = info.ModTime().UnixNano()
 		}
 		cached, ok := idx.Conversations[cand.convID]
-		if ok && cached.TranscriptPath == cand.transcriptPath && cached.FileSize == fileSize && cached.ModTimeNano == modTimeNano {
+		needsTranscriptModelBackfill := ok && !cached.TranscriptModelChecked &&
+			(cached.ModelSource == "fallback" || cached.ModelSource == "spawn_edge") &&
+			len(cached.Turns) > 0
+		if ok && !needsTranscriptModelBackfill && cached.TranscriptPath == cand.transcriptPath && cached.FileSize == fileSize && cached.ModTimeNano == modTimeNano {
 			updatedCached := false
 			if !journalSpansEqual(cached.JournalSpans, cand.spans) {
 				cached.JournalSpans = cand.spans
@@ -1372,6 +1393,8 @@ func BuildSummaryReport(vaultDir, sinceFilter, groupBy string, now time.Time) (*
 	if now.IsZero() {
 		now = time.Now()
 	}
+	loc, tzName, tzAbbr := ActiveLocation(vaultDir, now)
+	now = now.In(loc)
 	if sinceFilter == "" {
 		sinceFilter = "7d"
 	}
@@ -1387,10 +1410,12 @@ func BuildSummaryReport(vaultDir, sinceFilter, groupBy string, now time.Time) (*
 	todayCutoff := ParseSinceCutoff("today", now)
 
 	rep := &ObsSummaryReport{
-		GeneratedAt: now.Format(time.RFC3339),
-		Since:       sinceFilter,
-		GroupBy:     groupBy,
-		Budget:      budget,
+		GeneratedAt:        now.Format(time.RFC3339),
+		ActiveTimezone:     tzName,
+		ActiveTimezoneAbbr: tzAbbr,
+		Since:              sinceFilter,
+		GroupBy:            groupBy,
+		Budget:             budget,
 	}
 
 	fd, hasFD := kernel.GetFrontDesk(vaultDir)
@@ -1781,11 +1806,15 @@ func BuildDashboardSummary(vaultDir string, now time.Time) DashboardSummary {
 	if now.IsZero() {
 		now = time.Now()
 	}
+	loc, tzName, tzAbbr := ActiveLocation(vaultDir, now)
+	now = now.In(loc)
 	brainDir := resolveBrainDir(vaultDir)
-	preStamps := captureSummaryPreComputeStamps(vaultDir, brainDir, now.Format("2006-01-02"))
+	preStamps := captureSummaryPreComputeStamps(vaultDir, brainDir, now.Format("2006-01-02"), now.UTC().Format("2006-01-02"))
 	budget := LoadBudgetConfig(vaultDir)
 	sum := DashboardSummary{
 		UpdatedAt:              now.Format("15:04:05"),
+		ActiveTimezone:         tzName,
+		ActiveTimezoneAbbr:     tzAbbr,
 		FrontDeskContextStatus: "OK",
 		Budget:                 budget,
 		TaskBadges:             make(map[string]TaskTokenBadge),

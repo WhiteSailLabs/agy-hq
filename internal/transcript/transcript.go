@@ -38,6 +38,7 @@ type RawStep struct {
 	Source          string        `json:"source"`
 	Status          string        `json:"status"`
 	CreatedAt       string        `json:"created_at"`
+	Model           string        `json:"model,omitempty"`
 	InputTokens     int64         `json:"input_tokens"`
 	CacheReadTokens int64         `json:"cache_read_tokens"`
 	OutputTokens    int64         `json:"output_tokens"`

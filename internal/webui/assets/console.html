@@ -638,12 +638,12 @@
     <div class="kpi-sub" id="gkpi-tasks-sub">{{len .Workspaces}} workspaces · {{len .Goals}} goals</div>
   </div>
   <div class="kpi-tile">
-    <div class="kpi-label">Today Uncached · Cache Hit</div>
+    <div class="kpi-label" id="gkpi-tokens-lbl">Today{{if .Observability.ActiveTimezoneAbbr}} ({{.Observability.ActiveTimezoneAbbr}}){{end}} Uncached · Cache Hit</div>
     <div class="kpi-val" id="gkpi-tokens">{{fmtTokens .Observability.TodayUncachedTokens}} · {{printf "%.0f" (mulf .Observability.TodayCacheHitRatio 100.0)}}%</div>
     <div class="kpi-sub" id="gkpi-tokens-sub">{{fmtTokens .Observability.TodayGrossTokens}} gross ({{.Observability.TodayTurnCount}} turns)</div>
   </div>
   <div class="kpi-tile">
-    <div class="kpi-label">Today Est. Cost · Cache Saved</div>
+    <div class="kpi-label" id="gkpi-cost-lbl">Today{{if .Observability.ActiveTimezoneAbbr}} ({{.Observability.ActiveTimezoneAbbr}}){{end}} Est. Cost · Cache Saved</div>
     <div class="kpi-val" id="gkpi-cost">{{fmtUSD .Observability.TodayEstCostUSD}}</div>
     <div class="kpi-sub" id="gkpi-cost-sub">Saved {{fmtUSD .Observability.TodayCacheSavedUSD}} via prefix cache</div>
   </div>
@@ -1003,6 +1003,7 @@
     <span>Token Usage, Prefix Cache &amp; Context Window</span>
     <div class="win-switcher" role="group" aria-label="Token Window">
       <button type="button" class="win-btn active" data-win="today">Today</button>
+      <button type="button" class="win-btn" data-win="24h">24h</button>
       <button type="button" class="win-btn" data-win="7d">7d</button>
       <button type="button" class="win-btn" data-win="30d">30d</button>
       <button type="button" class="win-btn" data-win="all">All</button>
@@ -1012,7 +1013,7 @@
   <div class="card" id="obs-card">
     <div class="kpi-grid" id="tok-window-kpis">
       <div class="kpi-tile">
-        <div class="kpi-label" id="tok-kpi-unc-lbl">Uncached Burn (Today)</div>
+        <div class="kpi-label" id="tok-kpi-unc-lbl">Uncached Burn (Today{{if .Observability.ActiveTimezoneAbbr}} · {{.Observability.ActiveTimezoneAbbr}}{{end}})</div>
         {{if .Observability.Budget.TokenCircuitDisabled}}
         <div class="kpi-val" id="obs-today-uncached">{{fmtTokens .Observability.TodayUncachedTokens}}</div>
         <div class="kpi-sub" id="obs-today-uncached-sub">In: {{fmtTokens .Observability.TodayInputTokens}} · Out: {{fmtTokens .Observability.TodayOutputTokens}} ({{.Observability.TodayTurnCount}} turns)</div>
@@ -1059,7 +1060,7 @@
 
   <h2>
     <span>Usage by Model &amp; Family</span>
-    <span class="muted h2-sub" id="tok-model-win-note">Window: Today</span>
+    <span class="muted h2-sub" id="tok-model-win-note">Window: Today{{if .Observability.ActiveTimezoneAbbr}} ({{.Observability.ActiveTimezoneAbbr}}){{end}}</span>
   </h2>
   <div class="card" id="tok-models-card">
     <div class="family-bar" id="tok-family-bar"></div>
@@ -4208,7 +4209,9 @@ function renderTokensTab(obs) {
     byFamily: [],
     topRootTrees: []
   };
-  const winNames = { today: 'Today', '7d': 'Last 7 Days', '30d': 'Last 30 Days', all: 'All Time' };
+  const tzAbbr = obs.activeTimezoneAbbr || '';
+  const todayLabel = tzAbbr ? ('Today (' + tzAbbr + ')') : 'Today';
+  const winNames = { today: todayLabel, '24h': 'Last 24h', '7d': 'Last 7 Days', '30d': 'Last 30 Days', all: 'All Time' };
   const winTitle = winNames[activeTokenWindow] || activeTokenWindow;
   const budget = obs.budget || {};
   const ceiling = budget.contextCeilingTokens > 0 ? budget.contextCeilingTokens : 512000;
@@ -4677,8 +4680,11 @@ function renderAllFromState(state) {
   setText('gkpi-actions-sub', nmC.subtitle || (actionTotal > 0 ? 'Waiting on you' : 'All clear'));
   setText('gkpi-tasks', tasks.length);
   setText('gkpi-tasks-sub', workspaces.length + ' workspaces · ' + goals.length + ' goals');
+  const gkTzPrefix = obs.activeTimezoneAbbr ? ('Today (' + obs.activeTimezoneAbbr + ') ') : 'Today ';
+  setText('gkpi-tokens-lbl', gkTzPrefix + 'Uncached · Cache Hit');
   setText('gkpi-tokens', fmtTokens(obs.todayUncachedTokens) + ' · ' + Math.round((obs.todayCacheHitRatio || 0) * 100) + '%');
   setText('gkpi-tokens-sub', fmtTokens(obs.todayGrossTokens) + ' gross (' + (obs.todayTurnCount || 0) + ' turns)');
+  setText('gkpi-cost-lbl', gkTzPrefix + 'Est. Cost · Cache Saved');
   setText('gkpi-cost', fmtUSD(obs.todayEstCostUsd));
   setText('gkpi-cost-sub', 'Saved ' + fmtUSD(obs.todayCacheSavedUsd) + ' via prefix cache');
 

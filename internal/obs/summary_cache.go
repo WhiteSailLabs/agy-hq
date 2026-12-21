@@ -15,6 +15,7 @@ import (
 type summaryCacheRecord struct {
 	Version              int              `json:"version"`
 	Date                 string           `json:"date"`
+	ActiveTimezone       string           `json:"activeTimezone,omitempty"`
 	WrittenAt            string           `json:"writtenAt"`
 	BrainDir             string           `json:"brainDir"`
 	FrontDeskConvID      string           `json:"frontDeskConvId,omitempty"`
@@ -31,6 +32,10 @@ type summaryCacheRecord struct {
 	ConfigModTimeNano    int64            `json:"configModTimeNano"`
 	ExtFileSize          int64            `json:"extFileSize"`
 	ExtModTimeNano       int64            `json:"extModTimeNano"`
+	TZOverrideSize       int64            `json:"tzOverrideSize"`
+	TZOverrideModNano    int64            `json:"tzOverrideModNano"`
+	GoalsFileSize        int64            `json:"goalsFileSize"`
+	GoalsModTimeNano     int64            `json:"goalsModTimeNano"`
 	MetricsFilesStamp    string           `json:"metricsFilesStamp,omitempty"`
 	Summary              DashboardSummary `json:"summary"`
 }
@@ -44,11 +49,13 @@ type summaryPreComputeStamps struct {
 	tasksStamp fileStatStamp
 	cfgStamp   fileStatStamp
 	extStamp   fileStatStamp
+	tzStamp    fileStatStamp
+	goalsStamp fileStatStamp
 }
 
-func captureSummaryPreComputeStamps(vaultDir, brainDir, dateStr string) summaryPreComputeStamps {
+func captureSummaryPreComputeStamps(vaultDir, brainDir, activeDateStr, rawDateStr string) summaryPreComputeStamps {
 	fdConvID, fdPath, fdSize, fdMod := currentFrontDeskTranscriptStamp(vaultDir, brainDir)
-	jStamp, _, tasksStamp, cfgStamp, extStamp := currentNonFDActivityStamps(vaultDir, dateStr)
+	jStamp, _, tasksStamp, cfgStamp, extStamp, tzStamp, goalsStamp := currentNonFDActivityStamps(vaultDir, activeDateStr, rawDateStr)
 	return summaryPreComputeStamps{
 		fdConvID:   fdConvID,
 		fdPath:     fdPath,
@@ -58,6 +65,8 @@ func captureSummaryPreComputeStamps(vaultDir, brainDir, dateStr string) summaryP
 		tasksStamp: tasksStamp,
 		cfgStamp:   cfgStamp,
 		extStamp:   extStamp,
+		tzStamp:    tzStamp,
+		goalsStamp: goalsStamp,
 	}
 }
 
@@ -116,14 +125,21 @@ func InvalidateSummaryCache(vaultDir string) {
 	obsCacheMu.Unlock()
 }
 
-func currentNonFDActivityStamps(vaultDir string, dateStr string) (jStamp, idxStamp, tasksStamp, cfgStamp, extStamp fileStatStamp) {
+func currentNonFDActivityStamps(vaultDir, activeDateStr, rawDateStr string) (jStamp, idxStamp, tasksStamp, cfgStamp, extStamp, tzStamp, goalsStamp fileStatStamp) {
 	memDir := filepath.Join(vaultDir, "memory")
-	jStamp = statFileStamp(filepath.Join(memDir, "journal", dateStr))
+	jStamp = statFileStamp(filepath.Join(memDir, "journal", activeDateStr))
+	if rawDateStr != "" && rawDateStr != activeDateStr {
+		jStamp2 := statFileStamp(filepath.Join(memDir, "journal", rawDateStr))
+		jStamp.size += jStamp2.size
+		jStamp.modNano ^= jStamp2.modNano
+	}
 	idxStamp = statFileStamp(obsIndexFilePath(vaultDir))
 	tasksStamp = statFileStamp(filepath.Join(memDir, "tasks.json"))
 	cfgStamp = statFileStamp(filepath.Join(vaultDir, "config.yaml"))
 	extStamp = statFileStamp(filepath.Join(vaultDir, "extensions.json"))
-	return jStamp, idxStamp, tasksStamp, cfgStamp, extStamp
+	tzStamp = statFileStamp(filepath.Join(memDir, "tz_override.json"))
+	goalsStamp = statFileStamp(filepath.Join(memDir, "goals.json"))
+	return jStamp, idxStamp, tasksStamp, cfgStamp, extStamp, tzStamp, goalsStamp
 }
 
 func saveSummaryCache(vaultDir, brainDir string, now time.Time, sum DashboardSummary, preStamps ...summaryPreComputeStamps) {
@@ -133,18 +149,22 @@ func saveSummaryCache(vaultDir, brainDir string, now time.Time, sum DashboardSum
 	if now.IsZero() {
 		now = time.Now()
 	}
-	dateStr := now.Format("2006-01-02")
+	loc, tzName, _ := ActiveLocation(vaultDir, now)
+	activeNow := now.In(loc)
+	dateStr := activeNow.Format("2006-01-02")
+	utcDateStr := activeNow.UTC().Format("2006-01-02")
 	var pre summaryPreComputeStamps
 	if len(preStamps) > 0 {
 		pre = preStamps[0]
 	} else {
-		pre = captureSummaryPreComputeStamps(vaultDir, brainDir, dateStr)
+		pre = captureSummaryPreComputeStamps(vaultDir, brainDir, dateStr, utcDateStr)
 	}
 	idxStamp := statFileStamp(obsIndexFilePath(vaultDir))
 	rec := summaryCacheRecord{
 		Version:              currentObsIndexVersion,
 		Date:                 dateStr,
-		WrittenAt:            now.UTC().Format(time.RFC3339Nano),
+		ActiveTimezone:       tzName,
+		WrittenAt:            activeNow.UTC().Format(time.RFC3339Nano),
 		BrainDir:             brainDir,
 		FrontDeskConvID:      pre.fdConvID,
 		FrontDeskTranscript:  pre.fdPath,
@@ -160,7 +180,11 @@ func saveSummaryCache(vaultDir, brainDir string, now time.Time, sum DashboardSum
 		ConfigModTimeNano:    pre.cfgStamp.modNano,
 		ExtFileSize:          pre.extStamp.size,
 		ExtModTimeNano:       pre.extStamp.modNano,
-		MetricsFilesStamp:    metrics.DailyFilesStamp(vaultDir, now),
+		TZOverrideSize:       pre.tzStamp.size,
+		TZOverrideModNano:    pre.tzStamp.modNano,
+		GoalsFileSize:        pre.goalsStamp.size,
+		GoalsModTimeNano:     pre.goalsStamp.modNano,
+		MetricsFilesStamp:    metrics.DailyFilesStamp(vaultDir, activeNow),
 		Summary:              sum,
 	}
 	data, err := json.Marshal(rec)
@@ -174,6 +198,12 @@ func loadSummaryCacheCore(vaultDir, brainDir string, now time.Time, maxAge time.
 	if vaultDir == "" || maxAge <= 0 {
 		return DashboardSummary{}, false
 	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	loc, tzName, _ := ActiveLocation(vaultDir, now)
+	activeNow := now.In(loc)
+	utcDateStr := activeNow.UTC().Format("2006-01-02")
 	data, err := os.ReadFile(obsSummaryCacheFilePath(vaultDir))
 	if err != nil {
 		return DashboardSummary{}, false
@@ -182,10 +212,10 @@ func loadSummaryCacheCore(vaultDir, brainDir string, now time.Time, maxAge time.
 	if json.Unmarshal(data, &rec) != nil {
 		return DashboardSummary{}, false
 	}
-	if rec.Version != currentObsIndexVersion || rec.BrainDir != brainDir {
+	if rec.Version != currentObsIndexVersion || rec.BrainDir != brainDir || rec.ActiveTimezone != tzName {
 		return DashboardSummary{}, false
 	}
-	dateStr := now.Format("2006-01-02")
+	dateStr := activeNow.Format("2006-01-02")
 	if rec.Date != dateStr {
 		return DashboardSummary{}, false
 	}
@@ -193,19 +223,21 @@ func loadSummaryCacheCore(vaultDir, brainDir string, now time.Time, maxAge time.
 	if rec.FrontDeskConvID != fdConvID || rec.FrontDeskTranscript != fdPath || rec.FrontDeskFileSize != fdSize || rec.FrontDeskModTimeNano != fdMod {
 		return DashboardSummary{}, false
 	}
-	jStamp, idxStamp, tasksStamp, cfgStamp, extStamp := currentNonFDActivityStamps(vaultDir, dateStr)
+	jStamp, idxStamp, tasksStamp, cfgStamp, extStamp, tzStamp, goalsStamp := currentNonFDActivityStamps(vaultDir, dateStr, utcDateStr)
 	if rec.TodayJournalSize != jStamp.size || rec.TodayJournalModNano != jStamp.modNano ||
 		rec.ObsIndexSize != idxStamp.size || rec.ObsIndexModNano != idxStamp.modNano ||
 		rec.TasksFileSize != tasksStamp.size || rec.TasksModTimeNano != tasksStamp.modNano ||
 		rec.ConfigFileSize != cfgStamp.size || rec.ConfigModTimeNano != cfgStamp.modNano ||
-		rec.ExtFileSize != extStamp.size || rec.ExtModTimeNano != extStamp.modNano {
+		rec.ExtFileSize != extStamp.size || rec.ExtModTimeNano != extStamp.modNano ||
+		rec.TZOverrideSize != tzStamp.size || rec.TZOverrideModNano != tzStamp.modNano ||
+		rec.GoalsFileSize != goalsStamp.size || rec.GoalsModTimeNano != goalsStamp.modNano {
 		return DashboardSummary{}, false
 	}
 	writtenAt, err := time.Parse(time.RFC3339Nano, rec.WrittenAt)
 	if err != nil {
 		return DashboardSummary{}, false
 	}
-	age := now.Sub(writtenAt)
+	age := activeNow.Sub(writtenAt)
 	if age < 0 || age > maxAge {
 		return DashboardSummary{}, false
 	}
@@ -215,13 +247,13 @@ func loadSummaryCacheCore(vaultDir, brainDir string, now time.Time, maxAge time.
 	}
 	applyBudgetPcts(&sum, LoadBudgetConfig(vaultDir))
 	if includeRuntime {
-		curMetricsStamp := metrics.DailyFilesStamp(vaultDir, now)
+		curMetricsStamp := metrics.DailyFilesStamp(vaultDir, activeNow)
 		if sum.RuntimeMetrics == nil || rec.MetricsFilesStamp == "" || rec.MetricsFilesStamp != curMetricsStamp {
 			var prevAnatomy *TurnAnatomySummary
 			if sum.RuntimeMetrics != nil {
 				prevAnatomy = sum.RuntimeMetrics.TurnAnatomy
 			}
-			sum.RuntimeMetrics = BuildRuntimeMetricsSummary(vaultDir, now)
+			sum.RuntimeMetrics = BuildRuntimeMetricsSummary(vaultDir, activeNow)
 			if sum.RuntimeMetrics != nil && sum.RuntimeMetrics.TurnAnatomy == nil {
 				sum.RuntimeMetrics.TurnAnatomy = prevAnatomy
 			}

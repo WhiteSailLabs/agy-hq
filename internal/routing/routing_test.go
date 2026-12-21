@@ -237,8 +237,8 @@ func TestVaultAndPackAwareCanonicalTier(t *testing.T) {
 	}
 
 	// Opaque models honor Vault-resolved tier in RatesPerMillion
-	if inR, _, outR := ParseModelID("acme-deep-v2-high").RatesPerMillion("deep"); inR != 1.25 || outR != 10.00 {
-		t.Fatalf("expected deep rates (1.25, 10.00) for opaque deep model, got (%v, %v)", inR, outR)
+	if inR, _, outR := ParseModelID("acme-deep-v2-high").RatesPerMillion("deep"); inR != 2.00 || outR != 10.00 {
+		t.Fatalf("expected deep rates (2.00, 10.00) for opaque deep model, got (%v, %v)", inR, outR)
 	}
 	if inR, _, outR := ParseModelID("acme-lite-v1").RatesPerMillion("quick"); inR != 0.10 || outR != 0.40 {
 		t.Fatalf("expected quick rates (0.10, 0.40) for opaque quick model, got (%v, %v)", inR, outR)

@@ -2,12 +2,91 @@ package obs
 
 import (
 	"math"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/routing"
+	"github.com/zjshen14/agy-hq/internal/yamlmini"
 )
+
+func vaultHasExplicitQuietHoursTZ(vaultDir string) bool {
+	if strings.TrimSpace(vaultDir) == "" {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(vaultDir, "config.yaml"))
+	if err != nil {
+		return false
+	}
+	inAttention := false
+	inQuiet := false
+	quietIndent := -1
+	for _, rawLine := range yamlmini.Lines(string(data)) {
+		clean := yamlmini.StripComment(rawLine)
+		if clean == "" {
+			continue
+		}
+		ind := yamlmini.LeadingIndent(rawLine)
+		if ind == 0 {
+			k, _, ok := yamlmini.SplitKV(clean)
+			inAttention = ok && strings.EqualFold(k, "attention")
+			inQuiet = false
+			quietIndent = -1
+			continue
+		}
+		if !inAttention {
+			continue
+		}
+		if !inQuiet {
+			k, _, ok := yamlmini.SplitKV(clean)
+			if ok && strings.EqualFold(k, "quiet_hours") {
+				inQuiet = true
+				quietIndent = ind
+			}
+			continue
+		}
+		if ind <= quietIndent {
+			inQuiet = false
+			quietIndent = -1
+			continue
+		}
+		k, v, ok := yamlmini.SplitKV(clean)
+		if ok && (strings.EqualFold(k, "tz") || strings.EqualFold(k, "timezone")) && strings.TrimSpace(yamlmini.UnquoteScalar(v)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// ActiveLocation resolves the user's active display/calendar timezone for Today/DailyTrend
+// boundaries: honoring explicit `hq tz set` overrides, active travel Goals, and explicitly
+// configured `attention.quiet_hours.tz` in `<vault>/config.yaml`, while preserving `now.Location()`
+// when no Vault timezone is configured.
+func ActiveLocation(vaultDir string, now time.Time) (loc *time.Location, tzName string, tzAbbr string) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if strings.TrimSpace(vaultDir) != "" {
+		at := kernel.ResolveActiveTimezone(vaultDir, "", now)
+		useResolved := at.Source == "override" ||
+			strings.HasPrefix(at.Source, "goal:") ||
+			(at.Source == "config_home" && vaultHasExplicitQuietHoursTZ(vaultDir))
+		if useResolved && strings.TrimSpace(at.Timezone) != "" {
+			if loaded, err := time.LoadLocation(at.Timezone); err == nil {
+				return loaded, at.Timezone, now.In(loaded).Format("MST")
+			}
+		}
+	}
+	loc = now.Location()
+	if loc == nil {
+		loc = time.Local
+	}
+	return loc, loc.String(), now.In(loc).Format("MST")
+}
 
 const (
 	maxWindowModels    = 32
@@ -452,7 +531,7 @@ func populateDashboardWindows(vaultDir string, sum *DashboardSummary, idx *ObsIn
 	tierInput := make(map[string]int64, 3)
 	tierCache := make(map[string]int64, 3)
 
-	windowNames := []string{"today", "7d", "30d", "all"}
+	windowNames := []string{"today", "24h", "7d", "30d", "all"}
 	accs := make([]*windowAcc, 0, len(windowNames))
 	for _, wName := range windowNames {
 		accs = append(accs, newWindowAcc(wName, ParseSinceCutoff(wName, now)))
