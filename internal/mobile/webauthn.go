@@ -67,16 +67,22 @@ type webAuthnClientData struct {
 	CrossOrigin bool   `json:"crossOrigin,omitempty"`
 }
 
-// ChallengeStore manages short-lived, single-use WebAuthn registration and approval challenges in memory.
+// ChallengeStore manages short-lived, single-use WebAuthn registration, login, and approval challenges in memory.
 type ChallengeStore struct {
-	mu       sync.Mutex
-	regChals map[string]regChallengeEntry
-	appChals map[string]approveChallengeEntry
+	mu         sync.Mutex
+	regChals   map[string]regChallengeEntry
+	loginChals map[string]loginChallengeEntry
+	appChals   map[string]approveChallengeEntry
 }
 
 type regChallengeEntry struct {
 	Challenge string
 	TicketID  string
+	ExpiresAt time.Time
+}
+
+type loginChallengeEntry struct {
+	Challenge string
 	ExpiresAt time.Time
 }
 
@@ -91,9 +97,48 @@ type approveChallengeEntry struct {
 // NewChallengeStore returns an initialized in-memory WebAuthn challenge store.
 func NewChallengeStore() *ChallengeStore {
 	return &ChallengeStore{
-		regChals: make(map[string]regChallengeEntry),
-		appChals: make(map[string]approveChallengeEntry),
+		regChals:   make(map[string]regChallengeEntry),
+		loginChals: make(map[string]loginChallengeEntry),
+		appChals:   make(map[string]approveChallengeEntry),
 	}
+}
+
+// IssueLoginChallenge mints a 60s single-use WebAuthn discoverable-Passkey login challenge.
+func (cs *ChallengeStore) IssueLoginChallenge(now time.Time) (string, string) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	chalID := store.RandomHex(16)
+	raw, _ := hex.DecodeString(store.RandomHex(32))
+	chal := base64.RawURLEncoding.EncodeToString(raw)
+
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	cs.pruneLocked(now)
+	cs.loginChals[chalID] = loginChallengeEntry{
+		Challenge: chal,
+		ExpiresAt: now.Add(registrationChalTTL),
+	}
+	return chalID, chal
+}
+
+// ConsumeLoginChallenge atomically consumes and returns the active Passkey login challenge.
+func (cs *ChallengeStore) ConsumeLoginChallenge(challengeID string, now time.Time) (string, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	id := strings.TrimSpace(challengeID)
+	if id == "" {
+		return "", ErrChallengeNotFound
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	ent, ok := cs.loginChals[id]
+	delete(cs.loginChals, id)
+	if !ok || now.After(ent.ExpiresAt) {
+		return "", ErrChallengeNotFound
+	}
+	return ent.Challenge, nil
 }
 
 // IssueRegistrationChallenge mints a 60s single-use WebAuthn registration challenge bound to ticketID.
@@ -179,6 +224,11 @@ func (cs *ChallengeStore) pruneLocked(now time.Time) {
 	for k, v := range cs.regChals {
 		if now.After(v.ExpiresAt) || len(cs.regChals) > maxPendingChallengesCap {
 			delete(cs.regChals, k)
+		}
+	}
+	for k, v := range cs.loginChals {
+		if now.After(v.ExpiresAt) || len(cs.loginChals) > maxPendingChallengesCap {
+			delete(cs.loginChals, k)
 		}
 	}
 	for k, v := range cs.appChals {

@@ -146,10 +146,24 @@ func clearMobileCookieAndData(w http.ResponseWriter) {
 		MaxAge:   -1,
 		Secure:   true,
 		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
+		SameSite: http.SameSiteLaxMode,
 	})
 	w.Header().Set("Clear-Site-Data", `"cache", "cookies", "storage"`)
 }
+
+func setMobileSessionCookie(w http.ResponseWriter, rawCookie string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     mobile.SessionCookieName,
+		Value:    rawCookie,
+		Path:     "/",
+		MaxAge:   maxAge,
+		Secure:   true,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+const mobileAuthPageCSP = "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
 
 // NewMobileGatewayHandler builds the zero-trust HTTP handler for the isolated Mobile Live Console Gateway (RFC-0043).
 func NewMobileGatewayHandler(vaultDir string, opts MobileGatewayOptions) (http.Handler, error) {
@@ -310,7 +324,7 @@ func NewMobileGatewayHandler(vaultDir string, opts MobileGatewayOptions) (http.H
 				return
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'")
+			w.Header().Set("Content-Security-Policy", mobileAuthPageCSP)
 			_, _ = w.Write([]byte(mobilePairPageHTML))
 			return
 		case "/mobile/pair/begin":
@@ -384,19 +398,95 @@ func NewMobileGatewayHandler(vaultDir string, opts MobileGatewayOptions) (http.H
 			if maxAge <= 0 {
 				maxAge = int(mobile.DefaultSessionMaxTTL.Seconds())
 			}
-			http.SetCookie(w, &http.Cookie{
-				Name:     mobile.SessionCookieName,
-				Value:    rawCookie,
-				Path:     "/",
-				MaxAge:   maxAge,
-				Secure:   true,
-				HttpOnly: true,
-				SameSite: http.SameSiteStrictMode,
-			})
+			setMobileSessionCookie(w, rawCookie, maxAge)
 			writeJSON(w, http.StatusOK, map[string]interface{}{
 				"ok":       true,
 				"deviceId": dev.ID,
 				"name":     dev.Name,
+			})
+			return
+		case "/mobile/login/begin":
+			if !checkPostOriginAndJSON(w, r, host) {
+				return
+			}
+			chalID, chal := challenges.IssueLoginChallenge(nowFn())
+			writeJSON(w, http.StatusOK, map[string]interface{}{
+				"ok":          true,
+				"challengeId": chalID,
+				"challenge":   chal,
+				"rpId":        host,
+				"timeout":     60000,
+			})
+			return
+		case "/mobile/login/complete":
+			if !checkPostOriginAndJSON(w, r, host) {
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 32*1024)
+			var req struct {
+				ChallengeID string                   `json:"challengeId"`
+				WebAuthn    mobile.AssertionResponse `json:"webauthn"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "malformed JSON")
+				return
+			}
+			now := nowFn()
+			expectedChal, err := challenges.ConsumeLoginChallenge(req.ChallengeID, now)
+			if err != nil {
+				writeJSONError(w, http.StatusUnauthorized, "login challenge expired — tap Sign in with Passkey again")
+				return
+			}
+			dev, ok := mobile.LookupActiveDeviceByCredentialID(vaultDir, req.WebAuthn.CredentialID, now)
+			if !ok {
+				writeJSONError(w, http.StatusUnauthorized, "passkey not recognized or device revoked — run `hq mobile pair` on your workstation")
+				return
+			}
+			pubDER, dErr := base64.StdEncoding.DecodeString(dev.PublicKeyDER)
+			if dErr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "stored device public key invalid")
+				return
+			}
+			newCount, vErr := mobile.VerifyAssertion(host, "https://"+host, expectedChal, dev.CredentialID, pubDER, dev.SignCount, req.WebAuthn)
+			if vErr != nil {
+				_ = mobile.AppendAudit(vaultDir, mobile.AuditEvent{
+					Timestamp:  now.Format(time.RFC3339),
+					Action:     "device_passkey_login",
+					DeviceID:   dev.ID,
+					DeviceName: dev.Name,
+					Outcome:    "denied",
+					Detail:     vErr.Error(),
+				})
+				status := http.StatusUnauthorized
+				if errors.Is(vErr, mobile.ErrSignCountRegression) {
+					status = http.StatusConflict
+				}
+				writeJSONError(w, status, vErr.Error())
+				return
+			}
+			rawCookie, updated, sErr := mobile.RefreshDeviceSession(vaultDir, dev.ID, newCount, now)
+			if sErr != nil {
+				status := http.StatusUnauthorized
+				if errors.Is(sErr, mobile.ErrSignCountRegression) {
+					status = http.StatusConflict
+				}
+				writeJSONError(w, status, sErr.Error())
+				return
+			}
+			maxAge := int(cfg.SessionMaxTTL.Seconds())
+			if exp, pErr := time.Parse(time.RFC3339, updated.ExpiresAt); pErr == nil {
+				if rem := int(exp.Sub(now).Seconds()); rem > 0 && (maxAge <= 0 || rem < maxAge) {
+					maxAge = rem
+				}
+			}
+			if maxAge <= 0 {
+				maxAge = int(mobile.DefaultSessionMaxTTL.Seconds())
+			}
+			setMobileSessionCookie(w, rawCookie, maxAge)
+			writeJSON(w, http.StatusOK, map[string]interface{}{
+				"ok":       true,
+				"deviceId": updated.ID,
+				"name":     updated.Name,
 			})
 			return
 		case "/mobile/logout":
@@ -421,6 +511,7 @@ func NewMobileGatewayHandler(vaultDir string, opts MobileGatewayOptions) (http.H
 				return
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Content-Security-Policy", mobileAuthPageCSP)
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(mobileUnauthPageHTML))
 			return
@@ -433,6 +524,7 @@ func NewMobileGatewayHandler(vaultDir string, opts MobileGatewayOptions) (http.H
 				return
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Content-Security-Policy", mobileAuthPageCSP)
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(mobileUnauthPageHTML))
 			return
@@ -676,7 +768,70 @@ func NewMobileGatewayHandler(vaultDir string, opts MobileGatewayOptions) (http.H
 	}), nil
 }
 
-const mobileUnauthPageHTML = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0f19"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><title>agy-hq Mobile Console</title><style>body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#0b0f19;color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:24px;box-sizing:border-box}.box{max-width:420px;width:100%;background:#111625;border:1px solid #1e293b;border-radius:14px;padding:22px}h1{font-size:18px;margin:0 0 8px}p{font-size:14px;color:#94a3b8;line-height:1.5;margin:8px 0}code{background:#0c111d;border:1px solid #1e293b;border-radius:6px;padding:2px 6px;color:#38bdf8;font-size:13px}</style></head><body><div class="box"><h1>Device Not Paired</h1><p>This browser does not have an active <strong>agy-hq</strong> mobile session (or your session expired/was revoked).</p><p>On your workstation terminal, run:</p><p><code>hq mobile pair --name="My Phone"</code></p><p>Then scan the QR code to enroll your Passkey and open the Live Console.</p></div></body></html>`
+const mobileUnauthPageHTML = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0f19"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><title>agy-hq Mobile Console</title><style>body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#0b0f19;color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:24px;box-sizing:border-box}.box{max-width:420px;width:100%;background:#111625;border:1px solid #1e293b;border-radius:14px;padding:22px}h1{font-size:18px;margin:0 0 8px}p{font-size:14px;color:#94a3b8;line-height:1.5;margin:8px 0}code{background:#0c111d;border:1px solid #1e293b;border-radius:6px;padding:2px 6px;color:#38bdf8;font-size:13px}button{width:100%;min-height:46px;margin-top:14px;border:none;border-radius:10px;background:#0ea5e9;color:#08101c;font-size:15px;font-weight:700;cursor:pointer}button:disabled{opacity:.55;cursor:not-allowed}.status{margin-top:10px;font-size:13px;min-height:18px;color:#94a3b8}.err{color:#f87171}.ok{color:#34d399}.divider{margin:18px 0 12px;border-top:1px solid #1e293b;padding-top:12px}.hint-title{font-size:12px;font-weight:600;color:#cbd5e1;text-transform:uppercase;letter-spacing:.04em;margin-bottom:4px}</style></head><body><div class="box"><h1>agy-hq Mobile Console</h1><p>Already paired this phone? Sign in instantly with your saved Passkey (works across Safari, Chrome, and Home Screen app).</p><button id="passkey-login-btn" type="button">Sign in with Passkey (Face ID / Touch ID)</button><div class="status" id="login-status"></div><div class="divider"><div class="hint-title">New device or never paired?</div><p>On your workstation terminal, run:</p><p><code>hq mobile pair --name="My Phone"</code></p><p>Then scan the QR code to enroll your Passkey and open the Live Console.</p></div></div><script>(function(){
+const btn=document.getElementById('passkey-login-btn');
+const statusEl=document.getElementById('login-status');
+function b64ToBuf(s){const pad=s.replace(/-/g,'+').replace(/_/g,'/');const bin=atob(pad+'='.repeat((4-(pad.length%4))%4));const out=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);return out.buffer;}
+function bufToB64(buf){const bytes=new Uint8Array(buf);let bin='';for(let i=0;i<bytes.length;i++)bin+=String.fromCharCode(bytes[i]);return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
+let chalData=null;
+async function prefetch(){
+  try{
+    const res=await fetch('/mobile/login/begin',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:'{}'});
+    const data=await res.json();
+    if(!res.ok||!data||!data.ok)throw new Error((data&&data.error)||('HTTP '+res.status));
+    chalData=data;
+  }catch(e){chalData=null;}
+}
+prefetch();
+btn.addEventListener('click',async function(){
+  if(!navigator.credentials||typeof navigator.credentials.get!=='function'){
+    statusEl.className='status err';
+    statusEl.textContent='Passkeys are not supported in this browser.';
+    return;
+  }
+  btn.disabled=true;
+  statusEl.className='status';
+  statusEl.textContent='Waiting for Face ID / Touch ID...';
+  try{
+    if(!chalData)await prefetch();
+    if(!chalData)throw new Error('Could not start Passkey sign-in; reload and try again.');
+    const cur=chalData;
+    chalData=null;
+    const assertion=await navigator.credentials.get({
+      publicKey:{
+        challenge:b64ToBuf(cur.challenge),
+        rpId:cur.rpId,
+        userVerification:'required',
+        timeout:cur.timeout||60000
+      }
+    });
+    statusEl.textContent='Verifying Passkey...';
+    const res=await fetch('/mobile/login/complete',{
+      method:'POST',
+      headers:{'Content-Type':'application/json','Accept':'application/json'},
+      body:JSON.stringify({
+        challengeId:cur.challengeId,
+        webauthn:{
+          credentialId:bufToB64(assertion.rawId),
+          clientDataJSON:bufToB64(assertion.response.clientDataJSON),
+          authenticatorData:bufToB64(assertion.response.authenticatorData),
+          signature:bufToB64(assertion.response.signature)
+        }
+      })
+    });
+    const out=await res.json();
+    if(!res.ok||!out||!out.ok)throw new Error((out&&out.error)||('HTTP '+res.status));
+    statusEl.className='status ok';
+    statusEl.textContent='Signed in! Opening HQ Console...';
+    window.location.replace('/');
+  }catch(e){
+    statusEl.className='status err';
+    statusEl.textContent='Passkey sign-in failed: '+(e&&e.message?e.message:e);
+    btn.disabled=false;
+    prefetch();
+  }
+});
+})();</script></body></html>`
 
 const mobilePairPageHTML = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b0f19"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><title>Pair Device — agy-hq Console</title><style>body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#0b0f19;color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:20px;box-sizing:border-box}.card{max-width:420px;width:100%;background:#111625;border:1px solid #1e293b;border-radius:14px;padding:22px}h1{font-size:18px;margin:0 0 8px}p{font-size:14px;color:#94a3b8;line-height:1.5;margin:8px 0}.btn{width:100%;min-height:48px;border:none;border-radius:10px;background:#38bdf8;color:#06131f;font-size:16px;font-weight:700;cursor:pointer;margin-top:12px}.btn:disabled{opacity:.5}.status{margin-top:12px;font-size:13px;color:#cbd5e1;white-space:pre-wrap}.err{color:#f87171}.ok{color:#4ade80}</style></head><body><div class="card"><h1>Pair Mobile Console</h1><p id="desc">Enroll this device's Passkey (Face ID / Touch ID) to sign in to your private agy-hq Live Console.</p><button id="pair-btn" class="btn" type="button">Enroll Passkey &amp; Sign In</button><div id="status" class="status"></div></div><script>(function(){
 const statusEl = document.getElementById('status');
@@ -744,7 +899,8 @@ btn.addEventListener('click', async function() {
         authenticatorSelection: {
           authenticatorAttachment: 'platform',
           userVerification: 'required',
-          residentKey: 'preferred'
+          residentKey: 'required',
+          requireResidentKey: true
         },
         attestation: 'none',
         timeout: beginData.timeout || 60000

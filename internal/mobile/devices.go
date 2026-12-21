@@ -46,17 +46,20 @@ type PairingTicket struct {
 
 // DeviceRecord stores a paired mobile device's hardware WebAuthn key and revocable session hash.
 type DeviceRecord struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	CredentialID string `json:"credentialId"` // base64url raw WebAuthn credential ID
-	PublicKeyDER string `json:"publicKeyDer"` // base64 standard PKIX SPKI DER (ECDSA P-256)
-	SignCount    uint32 `json:"signCount"`
-	SessionHash  string `json:"sessionHash"` // SHA-256 hex of __Host-hq_mobile raw cookie
-	CreatedAt    string `json:"createdAt"`
-	LastSeenAt   string `json:"lastSeenAt"`
-	ExpiresAt    string `json:"expiresAt"`
-	RevokedAt    string `json:"revokedAt,omitempty"`
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	CredentialID       string   `json:"credentialId"` // base64url raw WebAuthn credential ID
+	PublicKeyDER       string   `json:"publicKeyDer"` // base64 standard PKIX SPKI DER (ECDSA P-256)
+	SignCount          uint32   `json:"signCount"`
+	SessionHash        string   `json:"sessionHash"`                  // SHA-256 hex of primary __Host-hq_mobile raw cookie
+	ExtraSessionHashes []string `json:"extraSessionHashes,omitempty"` // up to 4 additional browser/PWA jars on the same paired device
+	CreatedAt          string   `json:"createdAt"`
+	LastSeenAt         string   `json:"lastSeenAt"`
+	ExpiresAt          string   `json:"expiresAt"`
+	RevokedAt          string   `json:"revokedAt,omitempty"`
 }
+
+const maxExtraSessionHashes = 4
 
 // DeviceSummary is the non-secret projection safe for CLI status and Desktop Ops views.
 type DeviceSummary struct {
@@ -355,13 +358,25 @@ func AuthenticateSession(vaultDir, rawCookie string, cfg Config, now time.Time) 
 		return DeviceRecord{}, "", false
 	}
 	var matched *DeviceRecord
+	var matchedHash string
 	for i := range st.Devices {
 		d := &st.Devices[i]
-		if d.RevokedAt != "" || len(d.SessionHash) != len(candHash) {
+		if d.RevokedAt != "" {
 			continue
 		}
-		if subtle.ConstantTimeCompare([]byte(d.SessionHash), []byte(candHash)) == 1 {
+		if len(d.SessionHash) == len(candHash) && subtle.ConstantTimeCompare([]byte(d.SessionHash), []byte(candHash)) == 1 {
 			matched = d
+			matchedHash = d.SessionHash
+			break
+		}
+		for _, eh := range d.ExtraSessionHashes {
+			if len(eh) == len(candHash) && subtle.ConstantTimeCompare([]byte(eh), []byte(candHash)) == 1 {
+				matched = d
+				matchedHash = eh
+				break
+			}
+		}
+		if matched != nil {
 			break
 		}
 	}
@@ -377,7 +392,7 @@ func AuthenticateSession(vaultDir, rawCookie string, cfg Config, now time.Time) 
 		return DeviceRecord{}, "", false
 	}
 	dev := *matched
-	csrf := computeSessionCSRF(st.CSRFSecret, dev.SessionHash)
+	csrf := computeSessionCSRF(st.CSRFSecret, matchedHash)
 
 	// Throttled LastSeenAt refresh so active phones slide their 7d idle window without writing on every poll.
 	if now.Sub(lastSeen) >= lastSeenTouchInterval {
@@ -406,6 +421,98 @@ func VerifySessionCSRF(expected, candidate string) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(e), []byte(c)) == 1
+}
+
+// LookupActiveDeviceByCredentialID finds an enrolled, non-revoked, non-expired device matching credentialID.
+// Used for Passkey re-login (e.g., when opening the Home Screen PWA or another browser on an already-paired phone).
+func LookupActiveDeviceByCredentialID(vaultDir, credentialID string, now time.Time) (DeviceRecord, bool) {
+	cid := strings.TrimSpace(credentialID)
+	if cid == "" {
+		return DeviceRecord{}, false
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	st, err := loadDevicesStateUnlocked(vaultDir)
+	if err != nil || len(st.Devices) == 0 {
+		return DeviceRecord{}, false
+	}
+	for _, d := range st.Devices {
+		if d.RevokedAt != "" || len(d.CredentialID) != len(cid) {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(d.CredentialID), []byte(cid)) != 1 {
+			continue
+		}
+		exp, pErr := time.Parse(time.RFC3339, d.ExpiresAt)
+		if pErr != nil || now.After(exp) {
+			return DeviceRecord{}, false
+		}
+		return d, true
+	}
+	return DeviceRecord{}, false
+}
+
+// RefreshDeviceSession mints a fresh __Host-hq_mobile session cookie for an already-paired device after
+// verified WebAuthn Passkey re-authentication, preserving up to 4 prior browser/PWA cookie jars on that device.
+func RefreshDeviceSession(vaultDir, deviceID string, newSignCount uint32, now time.Time) (string, DeviceRecord, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	rawCookie := store.RandomHex(32)
+	newHash := sha256Hex(rawCookie)
+	var updated DeviceRecord
+	err := store.With(context.Background(), store.RankMobile, devicesLockPath(vaultDir), func(_ context.Context) error {
+		st, lErr := loadDevicesStateUnlocked(vaultDir)
+		if lErr != nil {
+			return lErr
+		}
+		for i := range st.Devices {
+			d := &st.Devices[i]
+			if d.ID != deviceID || d.RevokedAt != "" {
+				continue
+			}
+			exp, pErr := time.Parse(time.RFC3339, d.ExpiresAt)
+			if pErr != nil || now.After(exp) {
+				return ErrDeviceNotFound
+			}
+			prev := d.SignCount
+			if (prev > 0 || newSignCount > 0) && newSignCount <= prev {
+				return ErrSignCountRegression
+			}
+			if d.SessionHash != "" && d.SessionHash != newHash {
+				nextExtra := make([]string, 0, maxExtraSessionHashes)
+				nextExtra = append(nextExtra, d.SessionHash)
+				for _, eh := range d.ExtraSessionHashes {
+					if eh != "" && eh != d.SessionHash && eh != newHash && len(nextExtra) < maxExtraSessionHashes {
+						nextExtra = append(nextExtra, eh)
+					}
+				}
+				d.ExtraSessionHashes = nextExtra
+			}
+			d.SessionHash = newHash
+			d.SignCount = newSignCount
+			d.LastSeenAt = now.Format(time.RFC3339)
+			updated = *d
+			return saveDevicesStateUnlocked(vaultDir, st)
+		}
+		return ErrDeviceNotFound
+	})
+	if err != nil {
+		return "", DeviceRecord{}, err
+	}
+	_ = AppendAudit(vaultDir, AuditEvent{
+		Timestamp:  now.Format(time.RFC3339),
+		Action:     "device_passkey_login",
+		DeviceID:   updated.ID,
+		DeviceName: updated.Name,
+		Outcome:    "ok",
+	})
+	return rawCookie, updated, nil
 }
 
 // RecordAssertionSignCount atomically verifies monotonic WebAuthn signCount and persists the updated counter.
@@ -484,6 +591,7 @@ func RevokeDevice(vaultDir, deviceID string, now time.Time) (bool, error) {
 			if st.Devices[i].ID == id && st.Devices[i].RevokedAt == "" {
 				st.Devices[i].RevokedAt = now.Format(time.RFC3339)
 				st.Devices[i].SessionHash = ""
+				st.Devices[i].ExtraSessionHashes = nil
 				found = true
 				break
 			}
@@ -521,6 +629,7 @@ func RevokeAllDevices(vaultDir string, now time.Time) (int, error) {
 			if st.Devices[i].RevokedAt == "" {
 				st.Devices[i].RevokedAt = now.Format(time.RFC3339)
 				st.Devices[i].SessionHash = ""
+				st.Devices[i].ExtraSessionHashes = nil
 				revoked++
 			}
 		}

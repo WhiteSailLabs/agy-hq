@@ -156,7 +156,7 @@ func TestMobileGatewaySecurityCSRFFunnelAndPasskeyApprove(t *testing.T) {
 			sessionCookie = ck
 		}
 	}
-	if sessionCookie == nil || !sessionCookie.HttpOnly || !sessionCookie.Secure || sessionCookie.SameSite != http.SameSiteStrictMode {
+	if sessionCookie == nil || !sessionCookie.HttpOnly || !sessionCookie.Secure || sessionCookie.SameSite != http.SameSiteLaxMode {
 		t.Fatalf("invalid __Host-hq_mobile cookie attributes: %+v", sessionCookie)
 	}
 
@@ -346,6 +346,99 @@ func TestMobileGatewaySecurityCSRFFunnelAndPasskeyApprove(t *testing.T) {
 		h.ServeHTTP(recR, reqR)
 		if recR.Code == http.StatusNotFound && !strings.Contains(recR.Body.String(), `"error"`) {
 			t.Fatalf("expected %s to be routed through mobile gateway (not bare mux 404), got %d %q", route, recR.Code, recR.Body.String())
+		}
+	}
+
+	// 10. Unauthenticated Passkey re-login (e.g., Home Screen PWA or secondary browser jar on already-paired phone)
+	// + multi-jar coexistence + single-click revocation invalidating all jars & blocking further re-login.
+	unauthReq := httptest.NewRequest(http.MethodGet, origin+"/", nil)
+	unauthReq.Host = host
+	unauthRec := httptest.NewRecorder()
+	h.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized || !strings.Contains(unauthRec.Body.String(), "passkey-login-btn") {
+		t.Fatalf("expected 401 with Passkey sign-in button, got %d", unauthRec.Code)
+	}
+	loginBegReq := httptest.NewRequest(http.MethodPost, origin+"/mobile/login/begin", strings.NewReader(`{}`))
+	loginBegReq.Host = host
+	loginBegReq.Header.Set("Origin", origin)
+	loginBegReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	loginBegReq.Header.Set("Content-Type", "application/json")
+	loginBegRec := httptest.NewRecorder()
+	h.ServeHTTP(loginBegRec, loginBegReq)
+	if loginBegRec.Code != http.StatusOK || strings.Contains(loginBegRec.Body.String(), "allowCredentials") {
+		t.Fatalf("unexpected /mobile/login/begin response: %d %s", loginBegRec.Code, loginBegRec.Body.String())
+	}
+	var loginBeg struct {
+		ChallengeID string `json:"challengeId"`
+		Challenge   string `json:"challenge"`
+	}
+	if err := json.Unmarshal(loginBegRec.Body.Bytes(), &loginBeg); err != nil || loginBeg.ChallengeID == "" || loginBeg.Challenge == "" {
+		t.Fatalf("parse /mobile/login/begin failed: %v %s", err, loginBegRec.Body.String())
+	}
+	loginCD, _ := json.Marshal(map[string]string{"type": "webauthn.get", "challenge": loginBeg.Challenge, "origin": origin})
+	var loginAD []byte
+	loginAD = append(loginAD, rpHash[:]...)
+	loginAD = append(loginAD, 0x01|0x04) // UP|UV
+	loginAD = binary.BigEndian.AppendUint32(loginAD, 5)
+	loginCDHash := sha256.Sum256(loginCD)
+	loginSigned := append(append([]byte(nil), loginAD...), loginCDHash[:]...)
+	loginDigest := sha256.Sum256(loginSigned)
+	loginSig, _ := ecdsa.SignASN1(rand.Reader, priv, loginDigest[:])
+	loginCompBody, _ := json.Marshal(map[string]interface{}{
+		"challengeId": loginBeg.ChallengeID,
+		"webauthn": map[string]string{
+			"credentialId":      credIDB64,
+			"clientDataJSON":    base64.RawURLEncoding.EncodeToString(loginCD),
+			"authenticatorData": base64.RawURLEncoding.EncodeToString(loginAD),
+			"signature":         base64.RawURLEncoding.EncodeToString(loginSig),
+		},
+	})
+	loginCompReq := httptest.NewRequest(http.MethodPost, origin+"/mobile/login/complete", strings.NewReader(string(loginCompBody)))
+	loginCompReq.Host = host
+	loginCompReq.Header.Set("Origin", origin)
+	loginCompReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	loginCompReq.Header.Set("Content-Type", "application/json")
+	loginCompRec := httptest.NewRecorder()
+	h.ServeHTTP(loginCompRec, loginCompReq)
+	if loginCompRec.Code != http.StatusOK {
+		t.Fatalf("/mobile/login/complete failed: %d %s", loginCompRec.Code, loginCompRec.Body.String())
+	}
+	var pwaCookie *http.Cookie
+	for _, ck := range loginCompRec.Result().Cookies() {
+		if ck.Name == mobile.SessionCookieName {
+			pwaCookie = ck
+		}
+	}
+	if pwaCookie == nil || pwaCookie.Value == sessionCookie.Value || pwaCookie.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("expected fresh SameSite=Lax cookie on Passkey re-login, got %+v", pwaCookie)
+	}
+	// Both original Chrome cookie and new PWA cookie must work concurrently.
+	for _, ck := range []*http.Cookie{sessionCookie, pwaCookie} {
+		chkReq := httptest.NewRequest(http.MethodGet, origin+"/api/state", nil)
+		chkReq.Host = host
+		chkReq.AddCookie(ck)
+		chkRec := httptest.NewRecorder()
+		h.ServeHTTP(chkRec, chkReq)
+		if chkRec.Code != http.StatusOK {
+			t.Fatalf("expected multi-jar cookie to authenticate, got %d", chkRec.Code)
+		}
+	}
+	// Revoking the device must immediately invalidate BOTH cookies and reject future Passkey re-login.
+	devs, _ := mobile.ListDeviceSummaries(vaultDir, time.Now().UTC())
+	if len(devs) != 1 {
+		t.Fatalf("expected 1 paired device, got %d", len(devs))
+	}
+	if ok, rErr := mobile.RevokeDevice(vaultDir, devs[0].ID, time.Now().UTC()); rErr != nil || !ok {
+		t.Fatalf("RevokeDevice failed: ok=%v err=%v", ok, rErr)
+	}
+	for _, ck := range []*http.Cookie{sessionCookie, pwaCookie} {
+		chkReq := httptest.NewRequest(http.MethodGet, origin+"/api/state", nil)
+		chkReq.Host = host
+		chkReq.AddCookie(ck)
+		chkRec := httptest.NewRecorder()
+		h.ServeHTTP(chkRec, chkReq)
+		if chkRec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected revoked device cookie to return 401, got %d", chkRec.Code)
 		}
 	}
 }

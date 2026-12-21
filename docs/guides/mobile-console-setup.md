@@ -115,7 +115,7 @@ Sessions last up to **30 days** (`7 days` sliding idle expiry) and are stored as
 | **TLS / Certificate error** or Passkey prompt does not appear | **HTTPS Certificates** or **MagicDNS** is disabled in Tailscale Admin | Open `https://login.tailscale.com/admin/dns`, enable both **MagicDNS** and **HTTPS Certificates**, then re-run `hq mobile setup` |
 | **Pairing ticket expired or burned** | Pairing links expire after **5 minutes**, are single-use, and burn after **3 failed attempts** | Run `hq mobile pair --name="My Phone"` in your host terminal and scan the fresh QR code |
 | **`hq mobile ... refused (MC-6)`** | Command was invoked from an Antigravity agent chat or non-interactive shell | Run `hq mobile ...` directly in your regular OS terminal or IDE integrated terminal tab |
-| **Page shows "Device Not Paired" (`401`)** | Browser has no active session, session expired, or device was revoked | Run `hq mobile pair --name="My Phone"` and scan the QR code |
+| **Page asks to sign in (`401`) on a previously paired phone** | Opened in a different browser or Home Screen PWA (iOS isolates Safari, Chrome, and Home Screen cookies), or cookies were cleared | Tap **Sign in with Passkey (Face ID / Touch ID)** directly on that page—no need to re-scan a QR code. Only run `hq mobile pair` again if the device was revoked or past its 30-day lifetime |
 | **`403 Forbidden` with Tailscale Funnel header** | Tailscale Funnel (public internet) was enabled on this node | Disable Funnel (`tailscale funnel off`) and use private `tailscale serve` only (`hq mobile setup`) |
 | **Gateway enabled, but connection refused on `:4244`** | `hq daemon` wasn't restarted after enabling mobile access | Re-run `hq mobile setup` (or restart `hq daemon` manually) |
 

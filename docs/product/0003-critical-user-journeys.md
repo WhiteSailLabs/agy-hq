@@ -533,7 +533,7 @@
 ---
 
 ## CUJ-70: Mobile Live Console Pairing, 4-Gate CSRF, Funnel Refusal & Pure-Go Passkey `SIGN` ([RFC-0043](../design/0043-mobile-console-access.md))
-1. **Host-TTY Lockdown & QR Pairing (`TestCUJ70_MobileConsolePairingCSRFAndPasskeySign`, `hq mobile enable|pair|revoke`, `hq hook pre-tool`):** Blocks `hq mobile` and `<vault>/private/mobile/**` across all LLM sessions (`MC-6`), refuses agent-environment CLI calls, mints single-use 5-minute `#t=` fragment tickets (`RankMobile = 79`), rejects `Tailscale-Funnel-Request` (`403`, `MC-2`) and spoofed `Tailscale-User-Login` (`401`, `MC-3`), and enrolls an ECDSA P-256 hardware Passkey setting `__Host-hq_mobile` (`HttpOnly; Secure; SameSite=Strict`).
+1. **Host-TTY Lockdown & QR Pairing (`TestCUJ70_MobileConsolePairingCSRFAndPasskeySign`, `hq mobile enable|pair|revoke`, `hq hook pre-tool`):** Blocks `hq mobile` and `<vault>/private/mobile/**` across all LLM sessions (`MC-6`), refuses agent-environment CLI calls, mints single-use 5-minute `#t=` fragment tickets (`RankMobile = 79`), rejects `Tailscale-Funnel-Request` (`403`, `MC-2`) and spoofed `Tailscale-User-Login` (`401`, `MC-3`), and enrolls an ECDSA P-256 hardware Passkey setting `__Host-hq_mobile` (`HttpOnly; Secure; SameSite=Lax`).
 2. **4-Gate CSRF, Hardware `SIGN` Approval & Instant Revocation (`:4244`, `/api/mobile/approve-challenge`, `/api/approve`):** Omits internal daemon IPC endpoints (`404`, `MC-1`), rejects form-encoded `POST`s (`415`, `MC-4`), enforces `desktop_only` on `rsi_apply` (`403`), refuses Passkey-less `/api/approve` (`403`), executes staged proposals via verified `ES256` `UP+UV` Passkey assertion (`MC-5`), and immediately revokes sessions with `Clear-Site-Data` on `hq mobile revoke --all`.
 
 ---
