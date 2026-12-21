@@ -582,7 +582,9 @@
           {{- else if eq .Verb "start_task"}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="start-task" data-id="{{$card.ID}}" data-kind="{{$card.Kind}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}"{{if eq .Mode "allow_another"}} data-allow-another="1"{{end}}>{{.Label}}</button>
           {{- else if eq .Verb "draft_reply"}}
-            <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="draft-reply" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}" data-label="{{.Label}}">{{.Label}}</button>
+            <span class="nm-split">
+              <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="draft-reply-instant" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}" data-label="{{.Label}}">{{.Label}}</button><button type="button" class="btn {{$cls}} btn-sm nm-caret" data-hq-action="draft-reply" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}" data-label="{{.Label}}" title="{{.Label}} with custom note" aria-label="{{.Label}} with custom note">▾</button>
+            </span>
           {{- else if eq .Verb "deep_research"}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="prepared-research" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
           {{- else if eq .Verb "outbox_act"}}

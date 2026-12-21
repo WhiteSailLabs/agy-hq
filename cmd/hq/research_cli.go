@@ -8,13 +8,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 )
 
-const researchCLIUsage = "usage: hq research [--json] <verb-id> [-- <args...>]"
+const researchCLIUsage = "usage: hq research [--list | --json] <verb-id> [-- <args...>]"
 
-func parseResearchCLIArgs(args []string) (verbID string, verbArgs []string, asJSON bool, showHelp bool, err error) {
+func parseResearchCLIArgs(args []string) (verbID string, verbArgs []string, asJSON bool, listOnly bool, showHelp bool, err error) {
 	i := 0
 	for i < len(args) {
 		a := args[i]
@@ -23,7 +24,12 @@ func parseResearchCLIArgs(args []string) (verbID string, verbArgs []string, asJS
 			break
 		}
 		if a == "-h" || a == "--help" {
-			return "", nil, false, true, nil
+			return "", nil, false, false, true, nil
+		}
+		if a == "--list" || a == "-l" {
+			listOnly = true
+			i++
+			continue
 		}
 		if a == "--json" {
 			asJSON = true
@@ -33,34 +39,40 @@ func parseResearchCLIArgs(args []string) (verbID string, verbArgs []string, asJS
 		if strings.HasPrefix(a, "--json=") {
 			parsed, pErr := strconv.ParseBool(strings.TrimPrefix(a, "--json="))
 			if pErr != nil {
-				return "", nil, false, false, fmt.Errorf("invalid --json value %q", a)
+				return "", nil, false, false, false, fmt.Errorf("invalid --json value %q", a)
 			}
 			asJSON = parsed
 			i++
 			continue
 		}
 		if strings.HasPrefix(a, "-") {
-			return "", nil, false, false, fmt.Errorf("unknown flag %q before <verb-id>", a)
+			return "", nil, false, false, false, fmt.Errorf("unknown flag %q before <verb-id>", a)
 		}
 		break
 	}
+	if listOnly {
+		return "", nil, asJSON, true, false, nil
+	}
 	if i >= len(args) {
-		return "", nil, asJSON, false, fmt.Errorf("%s", researchCLIUsage)
+		return "", nil, asJSON, false, false, fmt.Errorf("%s", researchCLIUsage)
 	}
 	verbID = strings.TrimSpace(args[i])
 	if verbID == "" {
-		return "", nil, asJSON, false, fmt.Errorf("%s", researchCLIUsage)
+		return "", nil, asJSON, false, false, fmt.Errorf("%s", researchCLIUsage)
+	}
+	if verbID == "list" && i+1 == len(args) {
+		return "", nil, asJSON, true, false, nil
 	}
 	rest := args[i+1:]
 	if len(rest) > 0 && rest[0] == "--" {
 		rest = rest[1:]
 	}
 	verbArgs = append([]string(nil), rest...)
-	return verbID, verbArgs, asJSON, false, nil
+	return verbID, verbArgs, asJSON, false, false, nil
 }
 
 func runResearchCLI(ctx context.Context, vaultDir, convID string, args []string, stdout, stderr io.Writer) int {
-	verbID, verbArgs, asJSON, showHelp, err := parseResearchCLIArgs(args)
+	verbID, verbArgs, asJSON, listOnly, showHelp, err := parseResearchCLIArgs(args)
 	if showHelp {
 		fmt.Fprintln(stdout, researchCLIUsage)
 		return 0
@@ -68,6 +80,24 @@ func runResearchCLI(ctx context.Context, vaultDir, convID string, args []string,
 	if err != nil {
 		fmt.Fprintf(stderr, "hq research: %v\n", err)
 		return 2
+	}
+	if listOnly {
+		verbs := extension.ListAvailableReadOnlyCLIVerbs(vaultDir)
+		if asJSON {
+			writeJSON(stdout, map[string]interface{}{
+				"ok":    true,
+				"verbs": verbs,
+			})
+			return 0
+		}
+		if len(verbs) == 0 {
+			fmt.Fprintln(stdout, "No read-only research verbs available.")
+			return 0
+		}
+		for _, v := range verbs {
+			fmt.Fprintf(stdout, "%-20s [%s]  hq research %s\n", v.ID, v.Source, v.Usage)
+		}
+		return 0
 	}
 	convID = strings.TrimSpace(convID)
 	if convID == "" {

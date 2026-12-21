@@ -60,25 +60,45 @@ func bindTestProfileQuarantinedReader(t *testing.T, vaultDir, convID string) {
 
 func TestRFC0041ParseResearchCLIArgs(t *testing.T) {
 	// --json before verb-id enables JSON mode; --json after verb-id passes through to verbArgs.
-	verb, args, asJSON, help, err := parseResearchCLIArgs([]string{"--json", "gh-pr-view", "--", "-R", "acme/app", "--json", "title,state", "42"})
-	if err != nil || help || !asJSON || verb != "gh-pr-view" {
-		t.Fatalf("unexpected parse: verb=%q args=%v asJSON=%v help=%v err=%v", verb, args, asJSON, help, err)
+	verb, args, asJSON, listOnly, help, err := parseResearchCLIArgs([]string{"--json", "gh-pr-view", "--", "-R", "acme/app", "--json", "title,state", "42"})
+	if err != nil || help || listOnly || !asJSON || verb != "gh-pr-view" {
+		t.Fatalf("unexpected parse: verb=%q args=%v asJSON=%v list=%v help=%v err=%v", verb, args, asJSON, listOnly, help, err)
 	}
 	if strings.Join(args, " ") != "-R acme/app --json title,state 42" {
 		t.Fatalf("unexpected verbArgs: %v", args)
 	}
 
 	// Without leading --json, trailing --json belongs strictly to verbArgs.
-	verb2, args2, asJSON2, _, err2 := parseResearchCLIArgs([]string{"gh-pr-view", "-R", "acme/app", "--json", "title", "7"})
-	if err2 != nil || asJSON2 || verb2 != "gh-pr-view" || strings.Join(args2, " ") != "-R acme/app --json title 7" {
+	verb2, args2, asJSON2, listOnly2, _, err2 := parseResearchCLIArgs([]string{"gh-pr-view", "-R", "acme/app", "--json", "title", "7"})
+	if err2 != nil || asJSON2 || listOnly2 || verb2 != "gh-pr-view" || strings.Join(args2, " ") != "-R acme/app --json title 7" {
 		t.Fatalf("unexpected parse without leading --json: verb=%q args=%v asJSON=%v err=%v", verb2, args2, asJSON2, err2)
 	}
 
-	if _, _, _, _, err := parseResearchCLIArgs([]string{"--unknown", "gh-pr-view"}); err == nil {
+	// --list / list discovery modes (both text and --json).
+	if _, _, asJ, lOnly, _, lErr := parseResearchCLIArgs([]string{"--list"}); lErr != nil || !lOnly || asJ {
+		t.Fatalf("expected --list to set listOnly=true, got asJSON=%v list=%v err=%v", asJ, lOnly, lErr)
+	}
+	if _, _, asJ, lOnly, _, lErr := parseResearchCLIArgs([]string{"--json", "--list"}); lErr != nil || !lOnly || !asJ {
+		t.Fatalf("expected --json --list to set asJSON=true listOnly=true, got asJSON=%v list=%v err=%v", asJ, lOnly, lErr)
+	}
+	if _, _, asJ, lOnly, _, lErr := parseResearchCLIArgs([]string{"list"}); lErr != nil || !lOnly || asJ {
+		t.Fatalf("expected 'list' to set listOnly=true, got asJSON=%v list=%v err=%v", asJ, lOnly, lErr)
+	}
+
+	if _, _, _, _, _, err := parseResearchCLIArgs([]string{"--unknown", "gh-pr-view"}); err == nil {
 		t.Fatal("expected unknown leading flag error")
 	}
-	if _, _, _, _, err := parseResearchCLIArgs(nil); err == nil {
+	if _, _, _, _, _, err := parseResearchCLIArgs(nil); err == nil {
 		t.Fatal("expected usage error on empty args")
+	}
+
+	// Offline `hq research --list --json` works without ANTIGRAVITY_CONVERSATION_ID and lists built-in gh-* verbs.
+	var listOut, listErr bytes.Buffer
+	if code := runResearchCLI(context.Background(), t.TempDir(), "", []string{"--json", "--list"}, &listOut, &listErr); code != 0 {
+		t.Fatalf("expected exit 0 on --json --list, got %d stderr=%q", code, listErr.String())
+	}
+	if !strings.Contains(listOut.String(), `"gh-pr-view"`) || !strings.Contains(listOut.String(), `"gh-issue-view"`) {
+		t.Fatalf("expected built-in gh-* verbs in --list JSON output, got %s", listOut.String())
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/yamlmini"
 )
 
@@ -23,10 +24,21 @@ const (
 // validated against ReDoS-prone nested quantifiers, JS-incompatible syntax, and
 // unsafe URL schemes before being exposed to the browser.
 type ConsoleLinkRule struct {
-	Pattern string `json:"pattern"`
-	URL     string `json:"url"`
-	Title   string `json:"title,omitempty"`
-	Pill    bool   `json:"pill,omitempty"`
+	Pattern  string   `json:"pattern"`
+	URL      string   `json:"url"`
+	AltHosts []string `json:"altHosts,omitempty"`
+	Title    string   `json:"title,omitempty"`
+	Pill     bool     `json:"pill,omitempty"`
+}
+
+var reValidTrustedHost = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
+
+func normalizeTrustedHost(raw string) (string, bool) {
+	h := strings.ToLower(strings.TrimSpace(raw))
+	if h == "" || len(h) > 253 || !reValidTrustedHost.MatchString(h) {
+		return "", false
+	}
+	return h, true
 }
 
 // LoadConsoleLinkRules reads optional `console.link_rules` from `<vaultDir>/config.yaml`.
@@ -39,14 +51,105 @@ func LoadConsoleLinkRules(vaultDir string) []ConsoleLinkRule {
 	return ParseConsoleLinkRules(string(raw))
 }
 
+// LoadConsoleTrustedHosts reads optional `console.trusted_hosts` hostnames from `<vaultDir>/config.yaml`.
+func LoadConsoleTrustedHosts(vaultDir string) []string {
+	if strings.TrimSpace(vaultDir) == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(vaultDir, "config.yaml"))
+	if err != nil {
+		return nil
+	}
+	return ParseConsoleTrustedHosts(string(raw))
+}
+
+// ParseConsoleTrustedHosts parses and validates `console.trusted_hosts` from raw YAML.
+func ParseConsoleTrustedHosts(raw string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	addHost := func(rawVal string) {
+		if h, ok := normalizeTrustedHost(yamlmini.UnquoteScalar(rawVal)); ok && !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	baseIndent := -1
+	inTrusted := false
+	yamlmini.ScanSection(raw, "console", func(indent int, clean string) {
+		if baseIndent < 0 {
+			baseIndent = indent
+		}
+		if indent <= baseIndent {
+			if !(inTrusted && indent == baseIndent && strings.HasPrefix(clean, "-")) {
+				k, v, ok := yamlmini.SplitKV(clean)
+				inTrusted = false
+				if ok && k == "trusted_hosts" {
+					vTrim := strings.TrimSpace(v)
+					if vTrim == "" {
+						inTrusted = true
+					} else if strings.HasPrefix(vTrim, "[") && strings.HasSuffix(vTrim, "]") {
+						for _, part := range strings.Split(vTrim[1:len(vTrim)-1], ",") {
+							addHost(part)
+						}
+					} else {
+						addHost(vTrim)
+					}
+				}
+				return
+			}
+		}
+		if !inTrusted {
+			return
+		}
+		if rest, isItem := yamlmini.TrimListItem(clean); isItem {
+			addHost(rest)
+		}
+	})
+	return out
+}
+
 // ConfiguredLinkHosts returns the set of lowercase HTTPS hostnames configured
-// in `<vaultDir>/config.yaml` under `console.link_rules`.
+// in `<vaultDir>/config.yaml` under `console.link_rules`, `console.trusted_hosts`,
+// and installed connector permalink prefixes.
 func ConfiguredLinkHosts(vaultDir string) map[string]bool {
-	return ConfiguredLinkHostsFromRules(LoadConsoleLinkRules(vaultDir))
+	return ConfiguredLinkHostsForVault(vaultDir, LoadConsoleLinkRules(vaultDir))
+}
+
+// ConfiguredLinkHostsForVault combines link-rule hosts (including alt_hosts),
+// explicit `console.trusted_hosts`, and installed connector HTTPS permalink hosts.
+func ConfiguredLinkHostsForVault(vaultDir string, rules []ConsoleLinkRule) map[string]bool {
+	hosts := ConfiguredLinkHostsFromRules(rules)
+	addHost := func(h string) {
+		norm, ok := normalizeTrustedHost(h)
+		if !ok {
+			return
+		}
+		if hosts == nil {
+			hosts = make(map[string]bool)
+		}
+		hosts[norm] = true
+	}
+	for _, th := range LoadConsoleTrustedHosts(vaultDir) {
+		addHost(th)
+	}
+	if strings.TrimSpace(vaultDir) != "" {
+		if conns, err := connector.ListConnectors(vaultDir); err == nil {
+			for _, rc := range conns {
+				if rc.Manifest.Transport.CLI != nil {
+					for _, pp := range rc.Manifest.Transport.CLI.ParamPrefixes {
+						if u, uErr := url.Parse(strings.TrimSpace(pp.Prefix)); uErr == nil && strings.EqualFold(u.Scheme, "https") && u.User == nil {
+							addHost(u.Hostname())
+						}
+					}
+				}
+			}
+		}
+	}
+	return hosts
 }
 
 // ConfiguredLinkHostsFromRules extracts lowercase HTTPS hostnames from validated
-// ConsoleLinkRule URL templates (excluding http://, sidecar://, and userinfo URLs).
+// ConsoleLinkRule URL templates and alt_hosts (excluding http://, sidecar://, and userinfo URLs).
 func ConfiguredLinkHostsFromRules(rules []ConsoleLinkRule) map[string]bool {
 	if len(rules) == 0 {
 		return nil
@@ -60,6 +163,11 @@ func ConfiguredLinkHostsFromRules(rules []ConsoleLinkRule) map[string]bool {
 		}
 		if h := strings.ToLower(strings.TrimSpace(u.Hostname())); h != "" {
 			hosts[h] = true
+		}
+		for _, ah := range r.AltHosts {
+			if norm, ok := normalizeTrustedHost(ah); ok {
+				hosts[norm] = true
+			}
 		}
 	}
 	if len(hosts) == 0 {
@@ -169,68 +277,93 @@ func MatchAndRenderLinkRuleURL(rawAnchor string, rules []ConsoleLinkRule) (canon
 			continue
 		}
 		// Normalize scheme + host lowercase in template prefix so matching is host-case-insensitive.
-		schemeHostEnd := len("https://") + len(su.Host)
+		primaryHost := ""
+		tplSuffix := ""
 		if len(tpl) >= len("https://") {
 			if slash := strings.IndexByte(tpl[len("https://"):], '/'); slash >= 0 {
 				hostPart := tpl[len("https://") : len("https://")+slash]
 				if !strings.Contains(hostPart, "$") {
-					tpl = "https://" + strings.ToLower(hostPart) + tpl[len("https://")+slash:]
+					primaryHost = strings.ToLower(hostPart)
+					tplSuffix = tpl[len("https://")+slash:]
+					tpl = "https://" + primaryHost + tplSuffix
 				}
 			} else if !strings.Contains(tpl[len("https://"):], "$") {
-				tpl = "https://" + strings.ToLower(tpl[len("https://"):])
+				primaryHost = strings.ToLower(tpl[len("https://"):])
+				tpl = "https://" + primaryHost
 			}
 		}
-		_ = schemeHostEnd
 
 		// Compile anchored reverse-template regex from rule.URL literals + $1..$4 captures.
 		matches := reLinkCapturePlaceholder.FindAllStringIndex(tpl, -1)
 		if len(matches) == 0 {
 			continue
 		}
-		var rx strings.Builder
-		rx.WriteString("^")
-		pos := 0
-		var phNums []string
-		for _, loc := range matches {
-			rx.WriteString(regexp.QuoteMeta(tpl[pos:loc[0]]))
-			rx.WriteString(`([A-Za-z0-9._-]{1,64})`)
-			phNums = append(phNums, tpl[loc[0]:loc[1]])
-			pos = loc[1]
+		candTemplates := []string{tpl}
+		if primaryHost != "" && len(r.AltHosts) > 0 {
+			for _, ah := range r.AltHosts {
+				if norm, ok := normalizeTrustedHost(ah); ok && norm != primaryHost {
+					candTemplates = append(candTemplates, "https://"+norm+tplSuffix)
+				}
+			}
 		}
-		rx.WriteString(regexp.QuoteMeta(tpl[pos:]))
-		rx.WriteString("$")
 
-		re, cErr := regexp.Compile(rx.String())
-		if cErr != nil {
-			continue
-		}
-		sub := re.FindStringSubmatch(normCand)
-		if len(sub) != len(phNums)+1 {
-			continue
-		}
-		caps := make(map[string]string, len(phNums))
-		consistent := true
-		for i, ph := range phNums {
-			val := sub[i+1]
-			if !reSafeLinkRuleCapture.MatchString(val) || strings.Contains(val, "..") {
-				consistent = false
+		var caps map[string]string
+		matchedAny := false
+		for _, matchTpl := range candTemplates {
+			mLocs := reLinkCapturePlaceholder.FindAllStringIndex(matchTpl, -1)
+			if len(mLocs) != len(matches) {
+				continue
+			}
+			var rx strings.Builder
+			rx.WriteString("^")
+			pos := 0
+			var phNums []string
+			for _, loc := range mLocs {
+				rx.WriteString(regexp.QuoteMeta(matchTpl[pos:loc[0]]))
+				rx.WriteString(`([A-Za-z0-9._-]{1,64})`)
+				phNums = append(phNums, matchTpl[loc[0]:loc[1]])
+				pos = loc[1]
+			}
+			rx.WriteString(regexp.QuoteMeta(matchTpl[pos:]))
+			rx.WriteString("$")
+
+			re, cErr := regexp.Compile(rx.String())
+			if cErr != nil {
+				continue
+			}
+			sub := re.FindStringSubmatch(normCand)
+			if len(sub) != len(phNums)+1 {
+				continue
+			}
+			trialCaps := make(map[string]string, len(phNums))
+			consistent := true
+			for i, ph := range phNums {
+				val := sub[i+1]
+				if !reSafeLinkRuleCapture.MatchString(val) || strings.Contains(val, "..") {
+					consistent = false
+					break
+				}
+				if prev, exists := trialCaps[ph]; exists && prev != val {
+					consistent = false
+					break
+				}
+				trialCaps[ph] = val
+			}
+			if consistent {
+				caps = trialCaps
+				matchedAny = true
 				break
 			}
-			if prev, exists := caps[ph]; exists && prev != val {
-				consistent = false
-				break
-			}
-			caps[ph] = val
 		}
-		if !consistent {
+		if !matchedAny {
 			continue
 		}
-		// Re-render strictly from template literals and validated capture groups.
+		// Re-render strictly from the primary template literals and validated capture groups.
 		var rendered strings.Builder
-		pos = 0
-		for i, loc := range matches {
+		pos := 0
+		for _, loc := range matches {
 			rendered.WriteString(tpl[pos:loc[0]])
-			rendered.WriteString(caps[phNums[i]])
+			rendered.WriteString(caps[tpl[loc[0]:loc[1]]])
 			pos = loc[1]
 		}
 		rendered.WriteString(tpl[pos:])
@@ -261,6 +394,8 @@ func ParseConsoleLinkRules(raw string) []ConsoleLinkRule {
 	var cur *ConsoleLinkRule
 	baseIndent := -1
 	inLinkRules := false
+	inAltHosts := false
+	altHostsIndent := -1
 
 	flush := func() {
 		if cur != nil && len(rules) < maxConsoleLinkRules {
@@ -269,12 +404,30 @@ func ParseConsoleLinkRules(raw string) []ConsoleLinkRule {
 			}
 		}
 		cur = nil
+		inAltHosts = false
+		altHostsIndent = -1
 	}
 
-	applyKV := func(k, v string) {
+	addAltHost := func(rawVal string) {
 		if cur == nil {
 			return
 		}
+		if h, ok := normalizeTrustedHost(yamlmini.UnquoteScalar(rawVal)); ok {
+			for _, ex := range cur.AltHosts {
+				if ex == h {
+					return
+				}
+			}
+			cur.AltHosts = append(cur.AltHosts, h)
+		}
+	}
+
+	applyKV := func(k, v string, indent int) {
+		if cur == nil {
+			return
+		}
+		inAltHosts = false
+		altHostsIndent = -1
 		val := yamlmini.UnquoteScalar(v)
 		switch k {
 		case "pattern":
@@ -285,6 +438,18 @@ func ParseConsoleLinkRules(raw string) []ConsoleLinkRule {
 			cur.Title = val
 		case "pill":
 			cur.Pill = strings.EqualFold(val, "true")
+		case "alt_hosts":
+			vTrim := strings.TrimSpace(v)
+			if vTrim == "" {
+				inAltHosts = true
+				altHostsIndent = indent
+			} else if strings.HasPrefix(vTrim, "[") && strings.HasSuffix(vTrim, "]") {
+				for _, part := range strings.Split(vTrim[1:len(vTrim)-1], ",") {
+					addAltHost(part)
+				}
+			} else {
+				addAltHost(vTrim)
+			}
 		}
 	}
 
@@ -303,19 +468,25 @@ func ParseConsoleLinkRules(raw string) []ConsoleLinkRule {
 		if !inLinkRules {
 			return
 		}
+		if inAltHosts && indent > altHostsIndent {
+			if rest, isItem := yamlmini.TrimListItem(clean); isItem {
+				addAltHost(rest)
+				return
+			}
+		}
 		if rest, isItem := yamlmini.TrimListItem(clean); isItem {
 			flush()
 			cur = &ConsoleLinkRule{}
 			if rest != "" {
 				if k, v, ok := yamlmini.SplitKV(rest); ok {
-					applyKV(k, v)
+					applyKV(k, v, indent)
 				}
 			}
 			return
 		}
 		if cur != nil {
 			if k, v, ok := yamlmini.SplitKV(clean); ok {
-				applyKV(k, v)
+				applyKV(k, v, indent)
 			}
 		}
 	})

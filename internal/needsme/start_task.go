@@ -1,6 +1,7 @@
 package needsme
 
 import (
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -22,14 +23,17 @@ type StartTaskRef struct {
 const maxStartTaskRefs = 6
 
 // ExtractStartTaskRefs derives the exact ordered list of whitelisted structured reference chips
-// for an ask card strictly from `item.ConnectorAnchors` (RFC-0042 §3.1):
+// for an ask card from `item.ConnectorAnchors` and strictly reverse-template-validated
+// `item.Evidence[].URL` entries:
 //
 //	(a) `change:<provider>:<id>` matching reAnchorChange (including GitHub `#` refs, rejecting bare digits);
-//	(b) `url:<host>/<path>` validated and re-rendered via matchURL (owner `console.link_rules` reverse templates).
+//	(b) `url:<host>/<path>` (from ConnectorAnchors or strict https:// Evidence[].URL) validated and
+//	    re-rendered strictly via matchURL (owner `console.link_rules` reverse templates, captures
+//	    restricted to [A-Za-z0-9._-]{1,64}).
 //
-// Zero free-form `item.Evidence` URLs, zero `EvidenceRef.Label` strings, and zero prose matches are admitted.
+// Zero unvalidated URLs, zero `EvidenceRef.Label` strings, and zero prose matches are admitted.
 func ExtractStartTaskRefs(it outbox.OutboxItem, matchURL func(rawAnchor string) (canonicalURL, label string, ok bool)) []StartTaskRef {
-	if len(it.ConnectorAnchors) == 0 {
+	if len(it.ConnectorAnchors) == 0 && (len(it.Evidence) == 0 || matchURL == nil) {
 		return nil
 	}
 	type cand struct {
@@ -39,6 +43,22 @@ func ExtractStartTaskRefs(it outbox.OutboxItem, matchURL func(rawAnchor string) 
 	}
 	seen := make(map[string]bool)
 	var list []cand
+	addURLAnchor := func(rawAnchor string) {
+		if matchURL == nil {
+			return
+		}
+		if canon, lbl, ok := matchURL(rawAnchor); ok && canon != "" {
+			key := "url:" + canon
+			if seen[key] {
+				return
+			}
+			seen[key] = true
+			if strings.TrimSpace(lbl) == "" {
+				lbl = canon
+			}
+			list = append(list, cand{kind: "url", label: lbl, value: canon})
+		}
+	}
 	for _, raw := range it.ConnectorAnchors {
 		a := strings.TrimSpace(raw)
 		if a == "" {
@@ -61,18 +81,21 @@ func ExtractStartTaskRefs(it outbox.OutboxItem, matchURL func(rawAnchor string) 
 			list = append(list, cand{kind: "change", label: id, value: id})
 			continue
 		}
-		if strings.HasPrefix(a, "url:") && matchURL != nil {
-			if canon, lbl, ok := matchURL(a); ok && canon != "" {
-				key := "url:" + canon
-				if seen[key] {
-					continue
-				}
-				seen[key] = true
-				if strings.TrimSpace(lbl) == "" {
-					lbl = canon
-				}
-				list = append(list, cand{kind: "url", label: lbl, value: canon})
+		if strings.HasPrefix(a, "url:") {
+			addURLAnchor(a)
+		}
+	}
+	if matchURL != nil {
+		for _, ev := range it.Evidence {
+			rawURL := strings.TrimSpace(ev.URL)
+			if rawURL == "" {
+				continue
 			}
+			u, err := url.Parse(rawURL)
+			if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.Path == "" {
+				continue
+			}
+			addURLAnchor("url:" + strings.ToLower(u.Host) + u.Path)
 		}
 	}
 	if len(list) == 0 {

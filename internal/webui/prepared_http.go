@@ -854,12 +854,12 @@ func handlePreparedDraftReply(vaultDir, csrfToken string) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "card missing connector or thread key"})
 			return
 		}
-		offerSpec, replyable := needsme.ResolveReplyOffer(vaultDir, conn)
+		offerSpec, replyable := needsme.ResolveReplyOfferForItem(vaultDir, it)
 		if !replyable {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{
 				"ok":    false,
 				"code":  "not_replyable",
-				"error": fmt.Sprintf("connector %q does not support reply-thread offers", conn),
+				"error": fmt.Sprintf("item on connector %q is not replyable (no reply offer or automated no-reply sender)", conn),
 			})
 			return
 		}
@@ -962,7 +962,7 @@ func handlePreparedDraftReply(vaultDir, csrfToken string) http.HandlerFunc {
 		var prompt strings.Builder
 		fmt.Fprintf(&prompt, "Draft a reply for prepared item `%s` using offer action `%s`.\n", it.ID, offerSpec.Action)
 		fmt.Fprintf(&prompt, "1. Run `hq watch read --outbox-id=%s` to inspect strictly this single thread.\n", it.ID)
-		fmt.Fprintf(&prompt, "2. Optionally check relevant owner memory/rules (`hq memory search`, `read_file`).\n")
+		fmt.Fprintf(&prompt, "2. Optionally check relevant owner memory/rules (`hq memory search`, `read_file`) and, if the thread cites a linked issue, PR, CL, or doc covered by an installed verb (`hq research --list`), run bounded `hq research <verb-id> -- <args>` to verify current status before drafting.\n")
 		fmt.Fprintf(&prompt, "3. Stage exactly one offer via `hq offer stage --connector=%s --account=%s --action=%s --thread=%s --summary=\"...\" --body=\"...\"`.\n", conn, acct, offerSpec.Action, tk)
 		prompt.WriteString("4. Do NOT call `hq watch ack`, `hq outbox add`, or `hq outbox settle` — Ring-0 links and acks automatically. If you cannot safely draft, exit cleanly without staging.\n")
 		if direction != "" {

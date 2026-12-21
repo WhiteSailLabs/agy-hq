@@ -91,7 +91,11 @@ func renderNeedsMeState(st *DashboardState) {
 	if st == nil {
 		return
 	}
-	st.ConfiguredLinkHosts = ConfiguredLinkHostsFromRules(st.LinkRules)
+	if strings.TrimSpace(st.VaultDir) != "" {
+		st.ConfiguredLinkHosts = ConfiguredLinkHostsForVault(st.VaultDir, st.LinkRules)
+	} else if len(st.ConfiguredLinkHosts) == 0 {
+		st.ConfiguredLinkHosts = ConfiguredLinkHostsFromRules(st.LinkRules)
+	}
 	var liveBuf bytes.Buffer
 	if err := pageTmpl.ExecuteTemplate(&liveBuf, "needs_me", *st); err == nil {
 		st.NeedsMeHTML = liveBuf.String()

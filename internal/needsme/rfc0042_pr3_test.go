@@ -179,13 +179,13 @@ func TestRFC0042_PR3_SlotGrammarCasesAB1B2B3CDEZeroDuplicates(t *testing.T) {
 		t.Fatalf("ask-b3 expected secondary start_task, got %q", v2)
 	}
 
-	// Case C (replyable gmail): Start task primary, Draft reply secondary, GitHub #123 chip extracted (bare digit 42 rejected).
+	// Case C (replyable non-noreply gmail): 1-click Draft reply primary, Start task secondary, GitHub #123 chip extracted (bare digit 42 rejected).
 	cr := byID["ask-c-reply"]
-	if v1, _ := slotVerb(cr, "primary"); v1 != "start_task" {
-		t.Fatalf("ask-c-reply expected primary start_task, got %q", v1)
+	if v1, _ := slotVerb(cr, "primary"); v1 != "draft_reply" {
+		t.Fatalf("ask-c-reply expected primary draft_reply, got %q", v1)
 	}
-	if v2, _ := slotVerb(cr, "secondary"); v2 != "draft_reply" {
-		t.Fatalf("ask-c-reply expected secondary draft_reply, got %q", v2)
+	if v2, _ := slotVerb(cr, "secondary"); v2 != "start_task" {
+		t.Fatalf("ask-c-reply expected secondary start_task, got %q", v2)
 	}
 	if len(cr.StartTaskRefs) != 1 || cr.StartTaskRefs[0].Value != "org/repo#123" {
 		t.Fatalf("ask-c-reply expected GitHub #123 chip (bare digit 42 rejected), got %+v", cr.StartTaskRefs)
@@ -263,5 +263,79 @@ func TestRFC0042_PR3_CaseAWithPinnedTaskKeepsSendToPinnedInSecondary(t *testing.
 	}
 	if !gotPrim || !gotSecPin {
 		t.Fatalf("Case A with pinned task must place Send to <pinned> in secondary, got %+v", v.Decide[0].Actions)
+	}
+}
+
+func TestWave1B_NoReplyFilterAndEvidenceStartTaskRefs(t *testing.T) {
+	for _, nr := range []string{
+		"gmail|noreply@example.com",
+		"gmail|no-reply@example.org",
+		"gmail|comments-noreply@example.com",
+		"gmail|tracker-system+noreply@example.com",
+		"gmail|notifications@example.com|repo:acme/app",
+		"gmail|mailer-daemon@example.com",
+		"gmail|ci-helper[bot]@example.com",
+	} {
+		if !IsNoReplyActor(nr) {
+			t.Fatalf("expected IsNoReplyActor(%q) == true", nr)
+		}
+	}
+	for _, okActor := range []string{
+		"gmail|alice@example.com",
+		"gchat|spaces/AAAA1234",
+		"github|octocat",
+		"",
+	} {
+		if IsNoReplyActor(okActor) {
+			t.Fatalf("expected IsNoReplyActor(%q) == false", okActor)
+		}
+	}
+
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	_, _, err := outbox.AddWithOptions(vaultDir, outbox.OutboxItem{
+		ID: "ask-c-noreply", Tier: outbox.TierInterrupt, Tainted: true, EmitterClass: "tainted", PrepCompleted: true,
+		Connector: "gmail", Account: "work", ThreadKey: "thr-nr-1", Title: "Automated doc comment notice",
+		Summary: "Comment on design doc",
+		Evidence: []outbox.EvidenceRef{
+			{Label: "Evil prompt injection label", URL: "https://issues.example.com/browse/PROJ-555"},
+			{Label: "Arbitrary untrusted URL", URL: "https://evil.example.net/pwn?x=1"},
+			{Label: "Query-bearing URL rejected", URL: "https://issues.example.com/browse/PROJ-555?redirect=evil"},
+		},
+	}, outbox.AddOptions{AuthenticatedActor: "comments-noreply@example.com"}, now)
+	if err != nil {
+		t.Fatalf("add ask-c-noreply: %v", err)
+	}
+	matchURL := func(rawAnchor string) (string, string, bool) {
+		if rawAnchor == "url:issues.example.com/browse/PROJ-555" {
+			return "https://issues.example.com/browse/PROJ-555", "Issue · PROJ-555", true
+		}
+		return "", "", false
+	}
+	v, err := LoadView(vaultDir, now, ViewOptions{DeriveActions: true, MatchLinkRuleURL: matchURL})
+	if err != nil {
+		t.Fatalf("LoadView: %v", err)
+	}
+	if len(v.Decide) != 1 {
+		t.Fatalf("expected 1 decide card, got %d", len(v.Decide))
+	}
+	card := v.Decide[0]
+	var pri, sec string
+	for _, a := range card.Actions {
+		if a.Slot == "primary" {
+			pri = a.Verb
+		}
+		if a.Slot == "secondary" {
+			sec = a.Verb
+		}
+		if a.Verb == "draft_reply" {
+			t.Fatalf("no-reply email card must not offer draft_reply, got %+v", card.Actions)
+		}
+	}
+	if pri != "start_task" {
+		t.Fatalf("no-reply email card expected primary start_task, got %q (sec=%q)", pri, sec)
+	}
+	if len(card.StartTaskRefs) != 1 || card.StartTaskRefs[0].Value != "https://issues.example.com/browse/PROJ-555" || card.StartTaskRefs[0].Label != "Issue · PROJ-555" {
+		t.Fatalf("expected strictly reverse-template-validated Evidence ref chip, got %+v", card.StartTaskRefs)
 	}
 }

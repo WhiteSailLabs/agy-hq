@@ -613,7 +613,8 @@ esac`
 		// 4-state `hq watch ack`: --all refused on multi-item batch, P0 --disposition=noise blocked,
 		// --defer requeues without AttemptCount++, --fail increments AttemptCount++ on matched item only,
 		// non-P0 --disposition=noise succeeds.
-		ackNow := curTime.Add(time.Hour)
+		// Anchor to live UTC clock because `hq watch ack` subprocess evaluates 24h defer TTL against time.Now().
+		ackNow := time.Now().UTC().Truncate(time.Second)
 		if _, _, err := events.EnqueueBatch(env.vaultDir, []events.Event{
 			{
 				Source: "connector:mail66", ScopeKey: "watch:triage", Skill: "inbox-triage",

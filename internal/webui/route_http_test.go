@@ -364,7 +364,7 @@ func TestRFC0040_RouteEndpointSecurityAndLifecycle(t *testing.T) {
 	if !strings.Contains(consoleHTML, "Reopen card (message stays sent)") {
 		t.Fatalf("RT-8: expected honest 'Reopen card (message stays sent)' toast label in console.html")
 	}
-	if !strings.Contains(consoleHTML, "Only your note is sent (max 500 chars)") {
+	if !strings.Contains(consoleHTML, "Only your note + checked whitelisted refs are sent") {
 		t.Fatalf("expected popover_note disclosure in console.html")
 	}
 

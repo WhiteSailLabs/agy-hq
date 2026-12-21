@@ -5,6 +5,7 @@
   "description": "Declarative GitHub starter connector (review requests, authored PR CI/review state via GraphQL, assigned issues, and approval-bound comments) backed by the standard gh CLI.",
   "participant_lock": true,
   "allow_tainted_create": false,
+  "anchor_authenticity": "provider_api",
   "requires_desktop_session": false,
   "env_allow": ["GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"],
   "driver": {

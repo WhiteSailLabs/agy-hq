@@ -416,7 +416,12 @@
   .nm-actions-compact { margin-top: 6px; padding-top: 5px; }
   .nm-actions-left, .nm-actions-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .nm-split { display: inline-flex; align-items: center; }
-  .nm-split .nm-caret { padding-left: 5px; padding-right: 6px; margin-left: -2px; }
+  .nm-split > .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+  .nm-split .nm-caret { padding-left: 6px; padding-right: 7px; margin-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 1px solid rgba(15, 23, 42, 0.25); }
+  .nm-split .btn-ghost.nm-caret { border-left: none; margin-left: -2px; }
+  .nm-intent-chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 4px; }
+  .nm-intent-chip { background: var(--hq-card-alt); border: 1px solid var(--hq-border); color: var(--hq-text-secondary); font-size: 11px; font-weight: 500; padding: 3px 8px; border-radius: 999px; cursor: pointer; }
+  .nm-intent-chip:hover { border-color: var(--hq-accent); color: var(--hq-text); }
   .nm-menu-list { display: flex; flex-direction: column; gap: 2px; }
   .nm-menu-item { background: transparent; border: none; color: var(--hq-text); font-size: 12px; font-weight: 500; text-align: left; padding: 6px 8px; border-radius: 5px; cursor: pointer; width: 100%; justify-content: flex-start; }
   .nm-menu-item:hover { background: var(--hq-card-hover); }
@@ -2552,16 +2557,20 @@ async function openPreparedOpenThread(anchorBtn, id) {
   }
 }
 
-async function submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, forceResend) {
+async function submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, forceResend, refIndices) {
   try {
-    const r = await postRouteJSON({
+    const payload = {
       id: id,
       itemRevision: Number(itemRev) || 1,
       verb: verb || 'route_to_task',
       taskSlug: taskSlug,
       note: note || '',
       forceResend: Boolean(forceResend)
-    });
+    };
+    if (Array.isArray(refIndices) && refIndices.length > 0) {
+      payload.refIndices = refIndices;
+    }
+    const r = await postRouteJSON(payload);
     const d = r.data || {};
     if (r.status === 422 && d.code === 'note_required') {
       openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb);
@@ -2570,7 +2579,7 @@ async function submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, 
     if ((r.status === 409 || r.status === 503) && d.code === 'unknown_delivery') {
       await refreshState();
       hqInlineConfirm(anchorBtn, 'Previous delivery to ' + taskSlug + ' had an unknown outcome. Check the target task before sending again.', 'Send again', () => {
-        submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, true);
+        submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, true, refIndices);
       });
       return;
     }
@@ -2606,21 +2615,44 @@ async function submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, 
   }
 }
 
+const HQ_ROUTE_INTENT_CHIPS = [
+  { label: 'Check & follow up', text: 'Please check the selected reference(s) for updates relevant to this workstream and follow up.' },
+  { label: 'Review & advise', text: 'Please review the selected change or document in the context of this task and advise on next steps.' },
+  { label: 'Track & incorporate', text: 'Please incorporate the selected reference(s) into this task plan and flag any blockers.' }
+];
+
+const HQ_START_INTENT_CHIPS = [
+  { label: 'Investigate & report', text: 'Inspect the selected reference(s) and report current status, key findings, and recommended next steps. Do not mutate external state without approval.' },
+  { label: 'Review & advise', text: 'Review the selected change or document thoroughly, identify risks or gaps, and draft feedback for my review.' },
+  { label: 'Plan fix', text: 'Investigate the selected issue in the workspace and propose an implementation plan before making edits.' }
+];
+
 function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb) {
   const meta = getNeedsMeMeta(id);
   const summary = String(meta.summary || '').trim();
+  const refs = Array.isArray(meta.startTaskRefs) ? meta.startTaskRefs : [];
   const rev = Number(itemRev) || Number(meta.itemRev) || 1;
   mountInlinePopover(anchorBtn, (pop) => {
     const hdr = '<div><strong>Send note to <code>' + escapeHTML(taskSlug) + '</code></strong></div>';
     const refBox = summary
       ? ('<div class="nm-route-unverified"><div><strong>' + (meta.tainted ? 'Unverified external summary (not sent)' : 'Card summary (not sent)') + '</strong></div><div>' + escapeHTML(summary) + '</div></div>')
       : '';
+    let refsHtml = '';
+    if (refs.length > 0) {
+      refsHtml = '<div style="margin-top:6px"><div class="muted" style="font-size:11px;margin-bottom:4px">Optional whitelisted references (external content remains untrusted data):</div>' +
+        refs.map(r => '<label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:2px 0"><input type="checkbox" data-route-ref="' + Number(r.index) + '"> <code>' + escapeHTML(r.label || r.value) + '</code></label>').join('') +
+        '</div>';
+    }
+    const intentHtml = '<div class="nm-intent-chips" aria-label="Quick intent presets">' +
+      HQ_ROUTE_INTENT_CHIPS.map((c, idx) => '<button type="button" class="nm-intent-chip" data-route-intent="' + idx + '">' + escapeHTML(c.label) + '</button>').join('') +
+      '</div>';
     // Strictly empty textarea — never prefill from untrusted item content (RFC-0040 RT-1).
-    pop.innerHTML = hdr + refBox +
-      '<textarea maxlength="500" data-route-note="1" placeholder="Write the note you want sent to ' + escapeHTML(taskSlug) + '…"></textarea>' +
-      '<div class="nm-route-hint"><span>Only your note is sent (max 500 chars). Queued strictly WhenIdle.</span><span data-route-count="1">0/500</span></div>' +
+    pop.innerHTML = hdr + refBox + intentHtml +
+      '<textarea maxlength="500" data-route-note="1" placeholder="Write or pick a quick intent to send to ' + escapeHTML(taskSlug) + '…"></textarea>' +
+      '<div class="nm-route-hint"><span>Only your note + checked whitelisted refs are sent. Queued strictly WhenIdle.</span><span data-route-count="1">0/500</span></div>' +
+      refsHtml +
       '<div class="pop-actions">' +
-      '<button type="button" class="btn btn-ghost btn-sm" data-route-side="1">Open side review</button>' +
+      (meta.tainted ? '<button type="button" class="btn btn-ghost btn-sm" data-route-side="1">Safe reader</button>' : '') +
       '<button type="button" class="btn btn-secondary btn-sm" data-route-cancel="1">Cancel</button>' +
       '<button type="button" class="btn btn-primary-nm btn-sm" data-route-send="1">Send to ' + escapeHTML(taskSlug) + '</button>' +
       '</div>';
@@ -2630,6 +2662,24 @@ function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb) {
       const n = ta ? Array.from(ta.value).length : 0;
       if (cnt) cnt.textContent = n + '/500';
     };
+    const collectRefs = () => {
+      const out = [];
+      pop.querySelectorAll('[data-route-ref]').forEach(cb => {
+        if (cb.checked) out.push(Number(cb.getAttribute('data-route-ref')));
+      });
+      return out;
+    };
+    pop.querySelectorAll('[data-route-intent]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-route-intent'));
+        const preset = HQ_ROUTE_INTENT_CHIPS[idx];
+        if (ta && preset) {
+          ta.value = preset.text;
+          updateCnt();
+          ta.focus();
+        }
+      });
+    });
     if (ta) {
       ta.value = '';
       ta.addEventListener('input', updateCnt);
@@ -2639,16 +2689,17 @@ function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb) {
           e.preventDefault();
           const v = ta.value.trim();
           if (!v) { showFlash('Write a short note before sending.', true); ta.focus(); return; }
-          submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, false);
+          submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, false, collectRefs());
         }
       });
     }
     pop.querySelector('[data-route-cancel]').addEventListener('click', closeInlinePopover);
-    pop.querySelector('[data-route-side]').addEventListener('click', () => openPreparedOpenThread(anchorBtn, id));
+    const sideBtn = pop.querySelector('[data-route-side]');
+    if (sideBtn) sideBtn.addEventListener('click', () => openPreparedOpenThread(anchorBtn, id));
     pop.querySelector('[data-route-send]').addEventListener('click', () => {
       const v = ta ? ta.value.trim() : '';
       if (!v) { showFlash('Write a short note before sending.', true); if (ta) ta.focus(); return; }
-      submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, false);
+      submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, false, collectRefs());
     });
   });
 }
@@ -3333,12 +3384,15 @@ async function openStartTaskPopover(anchorBtn, id, kind, rev, allowAnother) {
         refs.map(r => '<label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:2px 0"><input type="checkbox" data-start-ref="' + Number(r.index) + '"> <code>' + escapeHTML(r.label || r.value) + '</code></label>').join('') +
         '</div>';
     }
+    const intentHtml = '<div class="nm-intent-chips" aria-label="Quick intent presets">' +
+      HQ_START_INTENT_CHIPS.map((c, idx) => '<button type="button" class="nm-intent-chip" data-start-intent="' + idx + '">' + escapeHTML(c.label) + '</button>').join('') +
+      '</div>';
     const wsHtml = '<div class="hq-popover-row" style="margin-top:8px"><label class="muted" style="font-size:11px;white-space:nowrap">Workspace:</label><select data-start-ws="1">' +
       workspaces.map(w => '<option value="' + escapeHTML(w.key || '') + '"' + ((w.key || '') === defaultWSKey ? ' selected' : '') + '>' + escapeHTML(w.label || w.key || 'Vault (default)') + '</option>').join('') +
       '</select></div>';
     pop.innerHTML = '<div><strong>' + (allowAnother ? 'Start another task' : 'Start task') + '</strong></div>' +
-      refBox +
-      '<textarea maxlength="500" data-start-instr="1" placeholder="' + (trustTier === 'tainted' ? 'Write your own instruction for the new untainted task (required, 1–500 chars)…' : 'Confirm or edit the instruction for the new task (1–500 chars)…') + '"></textarea>' +
+      refBox + intentHtml +
+      '<textarea maxlength="500" data-start-instr="1" placeholder="' + (trustTier === 'tainted' ? 'Pick a quick intent or write your own instruction (required, 1–500 chars)…' : 'Confirm or edit the instruction for the new task (1–500 chars)…') + '"></textarea>' +
       '<div class="nm-route-hint"><span>Only your instruction + checked whitelisted refs are sent. Card stays open with In task badge.</span><span data-start-count="1">0/500</span></div>' +
       chipsHtml +
       wsHtml +
@@ -3354,6 +3408,17 @@ async function openStartTaskPopover(anchorBtn, id, kind, rev, allowAnother) {
       const n = ta ? Array.from(ta.value).length : 0;
       if (cnt) cnt.textContent = n + '/500';
     };
+    pop.querySelectorAll('[data-start-intent]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-start-intent'));
+        const preset = HQ_START_INTENT_CHIPS[idx];
+        if (ta && preset) {
+          ta.value = preset.text;
+          updateCnt();
+          ta.focus();
+        }
+      });
+    });
     const collectRefs = () => {
       const out = [];
       pop.querySelectorAll('[data-start-ref]').forEach(cb => {
@@ -3672,6 +3737,12 @@ document.addEventListener('click', function(ev) {
     const allowAnother = btn.getAttribute('data-allow-another') === '1';
     const hostAnchor = btn.closest('[data-card-id], .card') || btn;
     openStartTaskPopover(hostAnchor, id, kind, rev, allowAnother);
+    return;
+  }
+  if (act === 'draft-reply-instant' && id) {
+    const rev = parseInt(btn.getAttribute('data-rev') || '0', 10) || (getNeedsMeMeta(id).itemRev || 1);
+    const label = btn.getAttribute('data-label') || 'Draft reply';
+    submitDraftReply(btn, id, rev, '', label);
     return;
   }
   if (act === 'draft-reply' && id) {

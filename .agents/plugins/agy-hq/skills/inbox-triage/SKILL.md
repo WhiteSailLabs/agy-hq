@@ -29,7 +29,7 @@ Process up to 25 multi-connector inbound threads in one `watch:triage` batch und
      - **Local Vault & Repos:** `read_file` on allowlisted Vault knowledge (`USER.md`, `MEMORY.md`, `memory/{topics,entities,rules}/`, `notes/`, `spaces/`) and registered non-Vault repos (never `<vault>/private/**`, `.env`, keys, or `.git/config`); symlink-free Vault `grep_search`/`find_by_name` only.
      - **Layer A Offline Git:** `git -C <repo> status|log|diff|show|grep` (sole workspace code-search primitive).
      - **Read-Only Context Verbs:** `hq memory search|lookup|topics`, `hq goals list|due`, `hq tasks list`, `hq workspace list|status`, and `hq watch query --connector=<id> --query=<name>` (on `WATCH_QUERY_UNAVAILABLE`, proceed without calendar availability and note it).
-     - **Layer B Daemon Broker:** `hq research <verb-id> [-- <args>]` (**max `3` calls/item, `15`/batch**, `<= 8 KiB/call`). On `RESEARCH_BROKER_UNAVAILABLE`, degrade gracefully using offline Layer A context—never retry with sandbox bypass.
+     - **Layer B Daemon Broker:** `hq research <verb-id> [-- <args>]` (**max `3` calls/item, `15`/batch**, `<= 8 KiB/call`; check the Zone A verb list or run `hq research --list`). Before emitting a `DECIDE` card that references a linked issue, PR, CL, or doc covered by an installed verb, look it up first so `prepSummary` states a concrete researched conclusion instead of conditional `if-else` homework. On `RESEARCH_BROKER_UNAVAILABLE`, degrade gracefully using offline Layer A context—never retry with sandbox bypass.
 
 ## Semantic Routing, Recommendation Cards, Merging & Settlement
 
@@ -53,7 +53,7 @@ Process up to 25 multi-connector inbound threads in one `watch:triage` batch und
 When dispatched for a single card (skip `hq watch manifest` and read directly via `hq watch read --outbox-id=<id>`):
 
 - **`research:<card-id>`:** Perform bounded read-only research and update the card in place with `hq outbox add --update-existing --target-card=<id>`; `hq offer stage` is disabled by grant.
-- **`draft:<card-id>`:** Read strictly this single thread (plus owner memory/rules and any owner-supplied direction), then stage **one** offer via `hq offer stage`. Do not call `hq watch ack`, `hq outbox add`, or `hq outbox settle`—Ring-0 links the offer to the card and acks the draft automatically; if you cannot safely draft, exit cleanly without staging so the card surfaces a retryable error.
+- **`draft:<card-id>`:** Read strictly this single thread (plus owner memory/rules, bounded `hq research <verb-id>` if the thread cites a linked issue/PR/CL/doc, and any owner-supplied direction), then stage **one** offer via `hq offer stage`. Do not call `hq watch ack`, `hq outbox add`, or `hq outbox settle`—Ring-0 links the offer to the card and acks the draft automatically; if you cannot safely draft, exit cleanly without staging so the card surfaces a retryable error.
 
 ## 4-State Per-Item Completion (`hq watch ack`)
 

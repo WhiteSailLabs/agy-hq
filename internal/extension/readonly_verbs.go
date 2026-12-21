@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -322,6 +323,197 @@ func ResolveTrustedReadOnlyCLIVerb(vaultDir, verbID string) (spec ReadOnlyCLIVer
 		return ReadOnlyCLIVerbSpec{}, "", matchedPack.ID, false, vErr
 	}
 	return matchedSpec, stagedPath, matchedPack.ID, true, nil
+}
+
+// ReadOnlyVerbSummary describes one available Layer B `hq research` verb for deterministic discovery.
+type ReadOnlyVerbSummary struct {
+	ID           string   `json:"id"`
+	Source       string   `json:"source"` // "builtin" or trusted pack ID
+	AllowedFlags []string `json:"allowedFlags,omitempty"`
+	HasArgs      bool     `json:"hasPositionals,omitempty"`
+	Usage        string   `json:"usage"`
+}
+
+// BuiltinReadOnlyCLIVerbs returns a fresh map of the core built-in read-only CLI verbs
+// brokered by `hq research` (GitHub PR/Issue inspection for home & OSS workflows).
+func BuiltinReadOnlyCLIVerbs() map[string]ReadOnlyCLIVerbSpec {
+	return map[string]ReadOnlyCLIVerbSpec{
+		"gh-pr-view": {
+			ID:         "gh-pr-view",
+			Binary:     "gh",
+			PrefixArgv: []string{"pr", "view"},
+			AllowedFlags: []ReadOnlyFlagSpec{
+				{Name: "-R", Arity: "value", Regex: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`},
+				{Name: "--repo", Arity: "value", Regex: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`},
+				{Name: "--json", Arity: "value", Regex: `^[A-Za-z0-9_,]{1,256}$`},
+				{Name: "--comments", Arity: "bool"},
+			},
+			PositionalRegex: `^[1-9][0-9]{0,7}$`,
+			MaxPositionals:  1,
+			AllowURLArgs:    false,
+			MaxArgs:         12,
+			EnvAllow:        []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"},
+		},
+		"gh-pr-list": {
+			ID:         "gh-pr-list",
+			Binary:     "gh",
+			PrefixArgv: []string{"pr", "list"},
+			AllowedFlags: []ReadOnlyFlagSpec{
+				{Name: "-R", Arity: "value", Regex: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`},
+				{Name: "--repo", Arity: "value", Regex: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`},
+				{Name: "--state", Arity: "value", Regex: `^(open|closed|merged|all)$`},
+				{Name: "--limit", Arity: "value", Regex: `^[1-9][0-9]{0,2}$`},
+				{Name: "-L", Arity: "value", Regex: `^[1-9][0-9]{0,2}$`},
+				{Name: "--author", Arity: "value", Regex: `^@?[A-Za-z0-9_.-]{1,64}$`},
+				{Name: "--assignee", Arity: "value", Regex: `^@?[A-Za-z0-9_.-]{1,64}$`},
+				{Name: "--label", Arity: "value", Regex: `^[A-Za-z0-9_.: -]{1,64}$`},
+				{Name: "--base", Arity: "value", Regex: `^[A-Za-z0-9_./-]{1,128}$`},
+				{Name: "--head", Arity: "value", Regex: `^[A-Za-z0-9_.:/-]{1,128}$`},
+				{Name: "--json", Arity: "value", Regex: `^[A-Za-z0-9_,]{1,256}$`},
+				{Name: "--draft", Arity: "bool"},
+			},
+			MaxPositionals: 0,
+			AllowURLArgs:   false,
+			MaxArgs:        16,
+			EnvAllow:       []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"},
+		},
+		"gh-issue-view": {
+			ID:         "gh-issue-view",
+			Binary:     "gh",
+			PrefixArgv: []string{"issue", "view"},
+			AllowedFlags: []ReadOnlyFlagSpec{
+				{Name: "-R", Arity: "value", Regex: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`},
+				{Name: "--repo", Arity: "value", Regex: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`},
+				{Name: "--json", Arity: "value", Regex: `^[A-Za-z0-9_,]{1,256}$`},
+				{Name: "--comments", Arity: "bool"},
+			},
+			PositionalRegex: `^[1-9][0-9]{0,7}$`,
+			MaxPositionals:  1,
+			AllowURLArgs:    false,
+			MaxArgs:         12,
+			EnvAllow:        []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"},
+		},
+		"gh-issue-list": {
+			ID:         "gh-issue-list",
+			Binary:     "gh",
+			PrefixArgv: []string{"issue", "list"},
+			AllowedFlags: []ReadOnlyFlagSpec{
+				{Name: "-R", Arity: "value", Regex: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`},
+				{Name: "--repo", Arity: "value", Regex: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`},
+				{Name: "--state", Arity: "value", Regex: `^(open|closed|all)$`},
+				{Name: "--limit", Arity: "value", Regex: `^[1-9][0-9]{0,2}$`},
+				{Name: "-L", Arity: "value", Regex: `^[1-9][0-9]{0,2}$`},
+				{Name: "--author", Arity: "value", Regex: `^@?[A-Za-z0-9_.-]{1,64}$`},
+				{Name: "--assignee", Arity: "value", Regex: `^@?[A-Za-z0-9_.-]{1,64}$`},
+				{Name: "--label", Arity: "value", Regex: `^[A-Za-z0-9_.: -]{1,64}$`},
+				{Name: "--milestone", Arity: "value", Regex: `^[A-Za-z0-9_.: -]{1,64}$`},
+				{Name: "--json", Arity: "value", Regex: `^[A-Za-z0-9_,]{1,256}$`},
+			},
+			MaxPositionals: 0,
+			AllowURLArgs:   false,
+			MaxArgs:        16,
+			EnvAllow:       []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"},
+		},
+	}
+}
+
+func formatReadOnlyVerbSummary(source string, spec ReadOnlyCLIVerbSpec) ReadOnlyVerbSummary {
+	flags := make([]string, 0, len(spec.AllowedFlags))
+	for _, f := range spec.AllowedFlags {
+		flags = append(flags, f.Name)
+	}
+	sort.Strings(flags)
+	var parts []string
+	parts = append(parts, spec.ID)
+	var argParts []string
+	for i, f := range flags {
+		if i >= 4 {
+			argParts = append(argParts, "...")
+			break
+		}
+		argParts = append(argParts, "["+f+"]")
+	}
+	hasPos := spec.MaxPositionals > 0
+	if hasPos {
+		if spec.MaxPositionals == 1 {
+			argParts = append(argParts, "<arg>")
+		} else {
+			argParts = append(argParts, "<args...>")
+		}
+	}
+	if len(argParts) > 0 {
+		parts = append(parts, "--")
+		parts = append(parts, argParts...)
+	}
+	return ReadOnlyVerbSummary{
+		ID:           spec.ID,
+		Source:       source,
+		AllowedFlags: flags,
+		HasArgs:      hasPos,
+		Usage:        strings.Join(parts, " "),
+	}
+}
+
+// ListAvailableReadOnlyCLIVerbs returns a deterministic, read-only catalog of all Layer B
+// `hq research` verbs available in vaultDir (trusted pack verbs first, then built-in verbs).
+// Never exposes binary paths, SHA-256 digests, or private trust metadata.
+func ListAvailableReadOnlyCLIVerbs(vaultDir string) []ReadOnlyVerbSummary {
+	builtins := BuiltinReadOnlyCLIVerbs()
+	seen := make(map[string]bool, len(builtins))
+
+	var packSummaries []ReadOnlyVerbSummary
+	if strings.TrimSpace(vaultDir) != "" {
+		packs, _, reg := loadActiveTrustedPacksReadOnly(vaultDir)
+		for _, dp := range packs {
+			sourceID := "pack:" + dp.ID
+			target, hasTarget := reg.Targets[sourceID]
+			if !hasTarget {
+				continue
+			}
+			for _, rv := range dp.Manifest.Components.ReadOnlyCLIVerbs {
+				if ValidateReadOnlyCLIVerbSpec(rv) != nil {
+					continue
+				}
+				if _, isBuiltin := builtins[rv.ID]; isBuiltin || seen[rv.ID] {
+					continue
+				}
+				rawBin := strings.TrimSpace(rv.Binary)
+				pin, hasPin := target.Binaries[rawBin]
+				if !hasPin {
+					for _, cand := range target.Binaries {
+						if cand.RawRef == rawBin || cand.ResolvedPath == rawBin {
+							pin = cand
+							hasPin = true
+							break
+						}
+					}
+				}
+				if !hasPin || pin.SelfHQ || strings.TrimSpace(pin.ResolvedPath) == "" || strings.TrimSpace(pin.SHA256) == "" {
+					continue
+				}
+				seen[rv.ID] = true
+				packSummaries = append(packSummaries, formatReadOnlyVerbSummary(dp.ID, rv))
+			}
+		}
+	}
+	sort.Slice(packSummaries, func(i, j int) bool {
+		if packSummaries[i].ID != packSummaries[j].ID {
+			return packSummaries[i].ID < packSummaries[j].ID
+		}
+		return packSummaries[i].Source < packSummaries[j].Source
+	})
+
+	builtinIDs := make([]string, 0, len(builtins))
+	for id := range builtins {
+		builtinIDs = append(builtinIDs, id)
+	}
+	sort.Strings(builtinIDs)
+	out := make([]ReadOnlyVerbSummary, 0, len(packSummaries)+len(builtinIDs))
+	out = append(out, packSummaries...)
+	for _, id := range builtinIDs {
+		out = append(out, formatReadOnlyVerbSummary("builtin", builtins[id]))
+	}
+	return out
 }
 
 // MatchTrustedReadOnlyMCPTool checks whether (server, tool) is declared in an enabled,

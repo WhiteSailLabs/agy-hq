@@ -7,6 +7,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/events"
+	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
@@ -23,6 +24,86 @@ type InFlightInfo struct {
 type ReplyOfferSpec struct {
 	Action string
 	Label  string
+}
+
+// IsNoReplyActor reports whether a canonical actor key (e.g., "gmail|comments-noreply@example.com"
+// or bare "no-reply@example.com") represents an automated/no-reply email address that cannot receive
+// meaningful human email replies. Non-email actors (no '@') always return false.
+func IsNoReplyActor(actorKey string) bool {
+	s := strings.ToLower(strings.TrimSpace(actorKey))
+	if s == "" {
+		return false
+	}
+	// Strip canonical "<connector>|" prefix and optional "|repo:..." suffix from GuardrailActorKey.
+	if parts := strings.Split(s, "|"); len(parts) >= 2 {
+		s = strings.TrimSpace(parts[1])
+	}
+	local, _, hasAt := strings.Cut(s, "@")
+	if !hasAt || local == "" {
+		return false
+	}
+	switch local {
+	case "noreply", "no-reply", "no_reply", "donotreply", "do-not-reply", "do_not_reply",
+		"mailer-daemon", "postmaster", "bounce", "bounces", "notifications", "notification",
+		"automated", "auto-reply", "autoreply":
+		return true
+	}
+	for _, frag := range []string{"noreply", "no-reply", "no_reply", "donotreply", "do-not-reply", "[bot]"} {
+		if strings.Contains(local, frag) {
+			return true
+		}
+	}
+	for _, pref := range []string{"notifications+", "notification+", "mailer-daemon+", "bounce+", "bounces+"} {
+		if strings.HasPrefix(local, pref) {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveReplyOfferForItem resolves whether a specific outbox item is genuinely replyable
+// (connector declares a reply-thread offer AND email-channel items are not from a no-reply actor).
+func ResolveReplyOfferForItem(vaultDir string, it outbox.OutboxItem) (ReplyOfferSpec, bool) {
+	connID := strings.TrimSpace(it.Connector)
+	if connID == "" {
+		return ReplyOfferSpec{}, false
+	}
+	conns, err := connector.ListConnectors(vaultDir)
+	if err != nil {
+		return ReplyOfferSpec{}, false
+	}
+	return ResolveReplyOfferForItemFromConnectors(conns, it)
+}
+
+// ResolveReplyOfferForItemFromConnectors resolves whether it is genuinely replyable from a
+// pre-loaded connector slice, filtering automated/no-reply senders on email connectors.
+func ResolveReplyOfferForItemFromConnectors(conns []connector.ResolvedConnector, it outbox.OutboxItem) (ReplyOfferSpec, bool) {
+	spec, ok := ResolveReplyOfferFromConnectors(conns, it.Connector)
+	if !ok {
+		return ReplyOfferSpec{}, false
+	}
+	if isEmailConnector(conns, it.Connector) && IsNoReplyActor(it.GuardrailActorKey) {
+		return ReplyOfferSpec{}, false
+	}
+	return spec, true
+}
+
+func isEmailConnector(conns []connector.ResolvedConnector, connID string) bool {
+	target := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(connID), "core/"))
+	if target == "" {
+		return false
+	}
+	if target == "gmail" {
+		return true
+	}
+	for _, rc := range conns {
+		rcID := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(rc.ID), "core/"))
+		rcFQ := strings.ToLower(strings.TrimSpace(rc.FQID))
+		if rcID == target || rcFQ == target {
+			return strings.EqualFold(strings.TrimSpace(rc.Manifest.ChannelKind), "email")
+		}
+	}
+	return false
 }
 
 // ResolveReplyOffer inspects installed/builtin connector manifests in vaultDir to determine whether
