@@ -557,7 +557,11 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 			fmt.Fprintf(os.Stderr, "hq daemon mobile gateway disabled: %v\n", vErr)
 		} else if mCfg.ListenAddr == *addr || mCfg.ListenAddr == "127.0.0.1:4242" {
 			fmt.Fprintf(os.Stderr, "hq daemon mobile gateway disabled: listen_addr %q collides with desktop console listener\n", mCfg.ListenAddr)
-		} else if mHandler, mErr := webui.NewMobileGatewayHandler(vaultDir, webui.MobileGatewayOptions{Config: &mCfg, ReadOnly: *readOnly}); mErr != nil {
+		} else if mHandler, mErr := webui.NewMobileGatewayHandler(vaultDir, webui.MobileGatewayOptions{
+			Config:               &mCfg,
+			ReadOnly:             *readOnly,
+			WorkspaceTaskSpawner: spawnStartTaskWithWorkspace,
+		}); mErr != nil {
 			fmt.Fprintf(os.Stderr, "hq daemon mobile gateway init error: %v\n", mErr)
 		} else {
 			go func() {

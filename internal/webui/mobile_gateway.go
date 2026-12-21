@@ -32,10 +32,11 @@ var mobileIcon512PNG []byte
 
 // MobileGatewayOptions configures the isolated :4244 Mobile Live Console Gateway (RFC-0043).
 type MobileGatewayOptions struct {
-	Config         *mobile.Config
-	ReadOnly       bool
-	ChallengeStore *mobile.ChallengeStore
-	Now            func() time.Time
+	Config               *mobile.Config
+	ReadOnly             bool
+	ChallengeStore       *mobile.ChallengeStore
+	Now                  func() time.Time
+	WorkspaceTaskSpawner func(vaultDir string, req WorkspaceTaskSpawnRequest) (WorkspaceTaskSpawnResult, error)
 }
 
 // NewMobileMTLSConfig builds a TLS 1.3 server config requiring verified client certificates (optional LAN mTLS mode).
@@ -92,6 +93,8 @@ var mobileAllowedPostRoutes = map[string]bool{
 	"/api/prepared/snooze":           true,
 	"/api/prepared/not-useful":       true,
 	"/api/prepared/open-thread":      true,
+	"/api/prepared/draft-reply":      true,
+	"/api/prepared/start-task":       true,
 	"/api/needs-me/route":            true,
 	"/api/needs-me/unlink":           true,
 	"/api/needs-me/relink":           true,
@@ -170,7 +173,10 @@ func NewMobileGatewayHandler(vaultDir string, opts MobileGatewayOptions) (http.H
 	}
 
 	internalCSRF := store.RandomHex(16)
-	internalMux := newConsoleMux(vaultDir, internalCSRF, HandlerOptions{})
+	internalMux := newConsoleMux(vaultDir, internalCSRF, HandlerOptions{
+		ReadOnly:             opts.ReadOnly,
+		WorkspaceTaskSpawner: opts.WorkspaceTaskSpawner,
+	})
 
 	forwardInternal := func(w http.ResponseWriter, r *http.Request, bodyBytes []byte) {
 		cloned := r.Clone(r.Context())

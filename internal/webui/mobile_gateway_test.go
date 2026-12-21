@@ -332,4 +332,64 @@ func TestMobileGatewaySecurityCSRFFunnelAndPasskeyApprove(t *testing.T) {
 	if recCF.Code != http.StatusOK || !strings.Contains(recCF.Body.String(), `"mobileStrictRedacted":true`) {
 		t.Fatalf("expected Cloudflare header to enforce mobileStrictRedacted=true, got %d %s", recCF.Code, recCF.Body.String())
 	}
+
+	// 9. RFC-0042 × RFC-0043: draft-reply & start-task routes are allowlisted on mobile gateway (not 404).
+	for _, route := range []string{"/api/prepared/draft-reply", "/api/prepared/start-task"} {
+		reqR := httptest.NewRequest(http.MethodPost, origin+route, strings.NewReader(`{"id":"missing-item"}`))
+		reqR.Host = host
+		reqR.AddCookie(sessionCookie)
+		reqR.Header.Set("Origin", origin)
+		reqR.Header.Set("Sec-Fetch-Site", "same-origin")
+		reqR.Header.Set("Content-Type", "application/json")
+		reqR.Header.Set("X-HQ-CSRF-Token", csrf)
+		recR := httptest.NewRecorder()
+		h.ServeHTTP(recR, reqR)
+		if recR.Code == http.StatusNotFound && !strings.Contains(recR.Body.String(), `"error"`) {
+			t.Fatalf("expected %s to be routed through mobile gateway (not bare mux 404), got %d %q", route, recR.Code, recR.Body.String())
+		}
+	}
+}
+
+func TestMobileSanitizeScrubsStartTaskWorkspaceKeysAndResolvesOpaqueRef(t *testing.T) {
+	parentRepo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(parentRepo, ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	vaultDir := filepath.Join(parentRepo, "local")
+	if err := os.MkdirAll(filepath.Join(vaultDir, "memory"), 0o755); err != nil {
+		t.Fatalf("mkdir vault: %v", err)
+	}
+
+	opts := ListAvailableStartTaskWorkspaces(vaultDir, nil)
+	in := DashboardState{
+		VaultDir: vaultDir,
+		NeedsMe: &NeedsMeClientPayload{
+			AvailableWorkspaces: opts,
+		},
+	}
+	sanitized := SanitizeStateForMobile(in, vaultDir, mobile.DefaultConfig(), false)
+	if sanitized.NeedsMe == nil || len(sanitized.NeedsMe.AvailableWorkspaces) < 2 {
+		t.Fatalf("expected sanitized AvailableWorkspaces with repo option, got %+v", sanitized.NeedsMe)
+	}
+	var opaqueKey string
+	for _, opt := range sanitized.NeedsMe.AvailableWorkspaces {
+		if strings.Contains(opt.Key, parentRepo) || strings.Contains(opt.Label, parentRepo) {
+			t.Fatalf("MC-7 violation: sanitized workspace option leaked host path %q: %+v", parentRepo, opt)
+		}
+		if opt.Kind == "repo" {
+			opaqueKey = opt.Key
+		}
+	}
+	if !strings.HasPrefix(opaqueKey, "wsref:") {
+		t.Fatalf("expected opaque wsref: key for repo option on mobile, got %q", opaqueKey)
+	}
+	// Verify original Desktop slice was NOT mutated in place.
+	if in.NeedsMe.AvailableWorkspaces[1].Key != "repo:"+parentRepo {
+		t.Fatalf("SanitizeStateForMobile mutated input AvailableWorkspaces key: %q", in.NeedsMe.AvailableWorkspaces[1].Key)
+	}
+	// Verify resolveStartTaskWorkspace resolves the opaque mobile wsref: key back to parentRepo.
+	_, resolvedRepo, _, ok := resolveStartTaskWorkspace(vaultDir, opaqueKey, time.Now())
+	if !ok || resolvedRepo != parentRepo {
+		t.Fatalf("expected resolveStartTaskWorkspace(%q) -> %q, got ok=%v repo=%q", opaqueKey, parentRepo, ok, resolvedRepo)
+	}
 }

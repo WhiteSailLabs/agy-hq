@@ -1,6 +1,8 @@
 package webui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"os"
@@ -131,6 +133,15 @@ func discoverRegisteredGitRepos(vaultDir string) []string {
 	return repos
 }
 
+func opaqueWorkspaceOptionKey(rawKey string) string {
+	trimmed := strings.TrimSpace(rawKey)
+	if trimmed == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	return "wsref:" + hex.EncodeToString(sum[:8])
+}
+
 func resolveStartTaskWorkspace(vaultDir, wsKey string, now time.Time) (surface *workspace.SurfaceEntry, repoRoot string, scopeHint string, ok bool) {
 	wsKey = strings.TrimSpace(wsKey)
 	if wsKey == "" {
@@ -138,7 +149,7 @@ func resolveStartTaskWorkspace(vaultDir, wsKey string, now time.Time) (surface *
 	}
 	entries := kernel.UnifiedSurfaceEntries(vaultDir, now)
 	for i := range entries {
-		if entries[i].Key == wsKey {
+		if entries[i].Key == wsKey || opaqueWorkspaceOptionKey(entries[i].Key) == wsKey {
 			cp := entries[i]
 			sc := kernel.SanitizeSlug(cp.DisplayName(), 24)
 			if sc == "" {
@@ -147,10 +158,13 @@ func resolveStartTaskWorkspace(vaultDir, wsKey string, now time.Time) (surface *
 			return &cp, "", sc, true
 		}
 	}
-	if strings.HasPrefix(wsKey, "repo:") {
-		want := filepath.Clean(strings.TrimPrefix(wsKey, "repo:"))
+	if strings.HasPrefix(wsKey, "repo:") || strings.HasPrefix(wsKey, "wsref:") {
+		want := ""
+		if strings.HasPrefix(wsKey, "repo:") {
+			want = filepath.Clean(strings.TrimPrefix(wsKey, "repo:"))
+		}
 		for _, r := range discoverRegisteredGitRepos(vaultDir) {
-			if r == want {
+			if (want != "" && r == want) || opaqueWorkspaceOptionKey("repo:"+r) == wsKey {
 				sc := kernel.SanitizeSlug(filepath.Base(r), 24)
 				if sc == "" {
 					sc = "repo"

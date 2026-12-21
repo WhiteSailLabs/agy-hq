@@ -72,6 +72,8 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 		ws := make([]workspace.SurfaceEntry, len(in.Workspaces))
 		for i, e := range in.Workspaces {
 			cp := e
+			cp.Key = scrubPathText(e.Key)
+			cp.WorkspaceID = scrubPathText(e.WorkspaceID)
 			cp.Root = relativizePath(e.Root)
 			cp.WorkDir = relativizePath(e.WorkDir)
 			ws[i] = cp
@@ -132,6 +134,24 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 		nmv.SignGroups = groups
 	}
 	st.NeedsMeView = nmv
+
+	// Scrub absolute host paths from NeedsMe.AvailableWorkspaces keys using opaque wsref: tokens (MC-7 + RFC-0042).
+	if in.NeedsMe != nil {
+		nmCopy := *in.NeedsMe
+		if len(in.NeedsMe.AvailableWorkspaces) > 0 {
+			opts := make([]WorkspaceOption, len(in.NeedsMe.AvailableWorkspaces))
+			for i, opt := range in.NeedsMe.AvailableWorkspaces {
+				cp := opt
+				if strings.TrimSpace(cp.Key) != "" {
+					cp.Key = opaqueWorkspaceOptionKey(cp.Key)
+				}
+				cp.Label = scrubPathText(cp.Label)
+				opts[i] = cp
+			}
+			nmCopy.AvailableWorkspaces = opts
+		}
+		st.NeedsMe = &nmCopy
+	}
 
 	if strictRedacted {
 		mem := in.Memory
