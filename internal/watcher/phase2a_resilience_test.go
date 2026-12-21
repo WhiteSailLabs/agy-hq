@@ -290,3 +290,91 @@ func TestPhase2ARoomPriorityAndWatermarks(t *testing.T) {
 		t.Fatalf("round-trip failed: %+v err=%v", loaded, err)
 	}
 }
+
+func TestDynamicRoomDiscoveryFourRefinementsAndBudget(t *testing.T) {
+	now := time.Date(2026, 12, 20, 23, 0, 0, 0, time.UTC)
+	explicitMD := strings.Join([]string{
+		`Avoid: connector:gchat room:"legacy-team"`,
+		`Avoid: connector:gchat space:spaces/TEST_explicit_muted`,
+	}, "\n")
+	rules := ParseStructuredPrecheckRules(explicitMD, "")
+	enabled := true
+	acc := connector.AccountInstance{
+		Enabled:           &enabled,
+		WatchSpaces:       []string{"spaces/TEST_pinned_big", "spaces/TEST_bridge_dm"},
+		ExcludeSpaces:     []string{"spaces/TEST_excluded_id"},
+		MaxRoomsPerPoll:   4,
+		WarRoomMaxMembers: 30,
+	}
+	bridgeDests := map[string]bool{"spaces/TEST_bridge_dm": true}
+	opts := buildRoomDiscoveryOptions("gchat", acc, rules, bridgeDests)
+
+	rooms := []RoomMetadata{
+		// Bridge destination -> MUST stay P3 even though listed in WatchSpaces.
+		{RoomID: "spaces/TEST_bridge_dm", SpaceType: "DIRECT_MESSAGE", MemberCount: 2, LastActiveAt: now.Add(-1 * time.Minute).Format(time.RFC3339)},
+		// 1-member bot DM -> P3.
+		{RoomID: "spaces/TEST_bot_dm", SpaceType: "DIRECT_MESSAGE", MemberCount: 1, LastActiveAt: now.Add(-2 * time.Minute).Format(time.RFC3339)},
+		// 2-member human DM -> P0.
+		{RoomID: "spaces/TEST_human_dm", SpaceType: "DIRECT_MESSAGE", MemberCount: 2, LastActiveAt: now.Add(-5 * time.Minute).Format(time.RFC3339)},
+		// Ad-hoc incident War Room (16 members) -> P0.
+		{RoomID: "spaces/TEST_war_room", Name: "Incident Checkout Latency", SpaceType: "SPACE", MemberCount: 16, LastActiveAt: now.Add(-10 * time.Minute).Format(time.RFC3339)},
+		// Small old-team room matching explicit.md room:"legacy-team" -> P3 (0 RPCs).
+		{RoomID: "spaces/TEST_legacy_small", Name: "Legacy-Team RFCs", SpaceType: "SPACE", MemberCount: 4, LastActiveAt: now.Add(-3 * time.Minute).Format(time.RFC3339)},
+		// Large GROUP_CHAT (66 members) -> P1 (not P0).
+		{RoomID: "spaces/TEST_big_group", Name: "Org Sync", SpaceType: "GROUP_CHAT", MemberCount: 66, LastActiveAt: now.Add(-15 * time.Minute).Format(time.RFC3339)},
+		// Mid-sized announcement room (63 members) -> P2 (skipped).
+		{RoomID: "spaces/TEST_announce_mid", Name: "Announce: Product Dogfood", SpaceType: "SPACE", MemberCount: 63, LastActiveAt: now.Add(-4 * time.Minute).Format(time.RFC3339)},
+		// Giant broadcast room (5000 members) -> P2 (skipped).
+		{RoomID: "spaces/TEST_giant_bcast", Name: "Company Chatter", SpaceType: "SPACE", MemberCount: 5000, LastActiveAt: now.Add(-1 * time.Minute).Format(time.RFC3339)},
+		// Explicitly pinned large room -> P0 pinned (highest priority).
+		{RoomID: "spaces/TEST_pinned_big", Name: "Core Team Room", SpaceType: "SPACE", MemberCount: 250, LastActiveAt: now.Add(-20 * time.Minute).Format(time.RFC3339)},
+		// Unchanged war room matching prev watermark -> skipped (0 RPCs).
+		{RoomID: "spaces/TEST_war_unchanged", Name: "Settled Incident", SpaceType: "SPACE", MemberCount: 8, LastActiveAt: now.Add(-1 * time.Hour).Format(time.RFC3339)},
+		// Dormant unseen unpinned room (>48h bootstrap lookback) -> skipped on cold start.
+		{RoomID: "spaces/TEST_old_unseen", Name: "Old Project", SpaceType: "SPACE", MemberCount: 6, LastActiveAt: now.Add(-96 * time.Hour).Format(time.RFC3339)},
+		// Explicitly muted via explicit.md space: and ExcludeSpaces -> P3.
+		{RoomID: "spaces/TEST_explicit_muted", Name: "Noisy", SpaceType: "SPACE", MemberCount: 5, LastActiveAt: now.Add(-1 * time.Minute).Format(time.RFC3339)},
+		{RoomID: "spaces/TEST_excluded_id", Name: "Muted", SpaceType: "SPACE", MemberCount: 5, LastActiveAt: now.Add(-1 * time.Minute).Format(time.RFC3339)},
+	}
+	prev := map[string]RoomWatermark{
+		"spaces/TEST_war_unchanged": {RoomID: "spaces/TEST_war_unchanged", Tier: RoomTierP0, LastActiveAt: now.Add(-1 * time.Hour).Format(time.RFC3339)},
+	}
+
+	due, tiers := SelectDiscoveredRoomsForPoll(rooms, opts, prev, now)
+	wantTiers := map[string]string{
+		"spaces/TEST_bridge_dm":      RoomTierP3,
+		"spaces/TEST_bot_dm":         RoomTierP3,
+		"spaces/TEST_human_dm":       RoomTierP0,
+		"spaces/TEST_war_room":       RoomTierP0,
+		"spaces/TEST_legacy_small":   RoomTierP3,
+		"spaces/TEST_big_group":      RoomTierP1,
+		"spaces/TEST_announce_mid":   RoomTierP2,
+		"spaces/TEST_giant_bcast":    RoomTierP2,
+		"spaces/TEST_pinned_big":     RoomTierP0,
+		"spaces/TEST_explicit_muted": RoomTierP3,
+		"spaces/TEST_excluded_id":    RoomTierP3,
+	}
+	for id, want := range wantTiers {
+		if tiers[id] != want {
+			t.Errorf("tier[%s] = %s, want %s", id, tiers[id], want)
+		}
+	}
+
+	// Expected strict priority order (capped at 4): pinned-big (P0 pinned) -> human-dm (P0) -> war-room (P0) -> big-group (P1).
+	wantOrder := []string{"spaces/TEST_pinned_big", "spaces/TEST_human_dm", "spaces/TEST_war_room", "spaces/TEST_big_group"}
+	if len(due) != len(wantOrder) {
+		t.Fatalf("expected %d due rooms, got %d: %+v", len(wantOrder), len(due), due)
+	}
+	for i, w := range wantOrder {
+		if due[i].RoomID != w {
+			t.Errorf("due[%d] = %s, want %s", i, due[i].RoomID, w)
+		}
+	}
+
+	// Verify ParseDiscoveredSpacesJSON handles real chat array format cleanly.
+	rawJSON := `[{"name":"spaces/TEST_abc","display_name":"War Room Alpha","space_type":"SPACE","membership_count":12,"last_active_time":"2026-12-20T22:55:00Z"},{"name":"spaces/TEST_dm1","space_type":"DIRECT_MESSAGE","membership_count":2,"last_active_time":"2026-12-20T22:59:00Z"}]`
+	parsed, err := connector.ParseDiscoveredSpacesJSON([]byte(rawJSON))
+	if err != nil || len(parsed) != 2 || parsed[0].RoomID != "spaces/TEST_abc" || parsed[0].MemberCount != 12 || parsed[1].SpaceType != "DIRECT_MESSAGE" {
+		t.Fatalf("ParseDiscoveredSpacesJSON unexpected: parsed=%+v err=%v", parsed, err)
+	}
+}

@@ -1649,14 +1649,22 @@ func evalBuiltinGChat(ctx context.Context, vaultDir string, rc ResolvedConnector
 	if accCfg.TransportKind == "cli" || (rc.Manifest.Transport.CLI != nil && strings.TrimSpace(rc.Manifest.Transport.CLI.Path) != "") {
 		if req.Op == "poll" || req.Op == "brief" {
 			var spaces []string
-			for _, sp := range accCfg.WatchSpaces {
-				if trimmed := strings.TrimSpace(sp); trimmed != "" {
-					spaces = append(spaces, trimmed)
+			if req.Params != nil {
+				if rawList := strings.TrimSpace(req.Params["spaces"]); rawList != "" {
+					for _, sp := range strings.Split(rawList, ",") {
+						if trimmed := strings.TrimSpace(sp); trimmed != "" {
+							spaces = append(spaces, trimmed)
+						}
+					}
+				} else if sp := strings.TrimSpace(req.Params["space"]); sp != "" {
+					spaces = []string{sp}
 				}
 			}
-			if len(spaces) == 0 && req.Params != nil {
-				if sp := strings.TrimSpace(req.Params["space"]); sp != "" {
-					spaces = []string{sp}
+			if len(spaces) == 0 {
+				for _, sp := range accCfg.WatchSpaces {
+					if trimmed := strings.TrimSpace(sp); trimmed != "" {
+						spaces = append(spaces, trimmed)
+					}
 				}
 			}
 			if len(spaces) == 0 {

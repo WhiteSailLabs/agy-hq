@@ -650,4 +650,17 @@ func TestConnectorSetSpacesCLI(t *testing.T) {
 	if len(ic2.Accounts["primary"].WatchSpaces) != 0 {
 		t.Fatalf("expected cleared WatchSpaces, got %+v", ic2.Accounts["primary"].WatchSpaces)
 	}
+
+	// 5. Auto-discover, excludes, and discovery budget knobs persist cleanly.
+	if out, err := runBin("conv-owner-spaces", "connector", "set-spaces", "gchat", "--auto-discover=true", "--max-rooms=8", "--war-room-max-members=30", "--exclude-spaces=spaces/M1,spaces/M2", "--json"); err != nil {
+		t.Fatalf("connector set-spaces --auto-discover failed: %v (%s)", err, out)
+	}
+	ic3, err := connector.LoadInstance(vaultDir, "gchat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc3 := ic3.Accounts["primary"]
+	if !acc3.IsAutoDiscoverSpaces() || acc3.MaxRoomsPerPoll != 8 || acc3.WarRoomMaxMembers != 30 || len(acc3.ExcludeSpaces) != 2 {
+		t.Fatalf("unexpected auto-discover instance state: %+v", acc3)
+	}
 }

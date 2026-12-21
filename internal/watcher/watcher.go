@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
+	"github.com/zjshen14/agy-hq/internal/channels"
 	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
@@ -671,11 +672,14 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		return PrecheckSummary{}, nil
 	}
 
-	// 2. Snapshot current watcher cursor/poison state under RankWatcher (30), then release immediately
+	// 2. Snapshot current watcher cursor/poison state & room watermarks under RankWatcher (30), then release immediately
 	prevState, err := LoadState(ctx, vaultDir)
 	if err != nil {
 		return PrecheckSummary{}, err
 	}
+	prevRoomWatermarks, _ := LoadRoomWatermarks(ctx, vaultDir)
+	preStructRules := LoadStructuredPrecheckRules(vaultDir)
+	bridgeDestSpaces := channels.BridgeDestinationSpaces(vaultDir)
 
 	type rawPollOutcome struct {
 		target         pollTarget
@@ -689,6 +693,7 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		degradedScopes map[string]string
 		scopeCooldowns map[string]ScopeCooldown
 		clearedScopes  []string
+		roomWMUpdates  map[string]RoomWatermark
 		truncated      bool
 		hasMore        bool
 		partialFailure bool
@@ -911,6 +916,124 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 				}
 			}
 
+			// Dynamic 4-tier room discovery (opt-in via account auto_discover_spaces + connector list_spaces verb).
+			accCfg := tgt.rc.Instance.Accounts[tgt.acct]
+			if accCfg.IsAutoDiscoverSpaces() && tgt.rc.SupportsListSpaces() {
+				discovered, dErr := connector.ListDiscoveredSpaces(connCtx, vaultDir, tgt.rc, tgt.acct, connector.DefaultListSpacesLimit, allowDesktop)
+				if dErr != nil {
+					if len(accCfg.WatchSpaces) == 0 {
+						return rawPollOutcome{
+							target:  tgt,
+							cfgHash: cfgHash,
+							pollErr: dErr,
+						}
+					}
+					// Fall back to pinned static WatchSpaces when discovery fails transiently.
+					allItems, nextCursor, partial, hasMore, degraded, pErr := pollPages(curAcctState.PollCursor, nil)
+					if pErr != nil {
+						return rawPollOutcome{target: tgt, cfgHash: cfgHash, pollErr: pErr}
+					}
+					if degraded == nil {
+						degraded = make(map[string]string)
+					}
+					degraded["room_discovery"] = connector.SanitizeStderr(dErr.Error())
+					return rawPollOutcome{
+						target:         tgt,
+						cfgHash:        cfgHash,
+						items:          allItems,
+						nextCursor:     nextCursor,
+						degradedScopes: degraded,
+						truncated:      hasMore,
+						hasMore:        hasMore,
+						partialFailure: true || partial,
+					}
+				}
+
+				discOpts := buildRoomDiscoveryOptions(tgt.rc.ID, accCfg, preStructRules, bridgeDestSpaces)
+				rooms := make([]RoomMetadata, 0, len(discovered))
+				roomByID := make(map[string]RoomMetadata, len(discovered))
+				for _, sp := range discovered {
+					rm := RoomMetadata{
+						RoomID:       sp.RoomID,
+						Name:         sp.Name,
+						SpaceType:    sp.SpaceType,
+						IsDM:         strings.EqualFold(sp.SpaceType, "DIRECT_MESSAGE"),
+						MemberCount:  sp.MemberCount,
+						LastActiveAt: sp.LastActiveAt,
+						Starred:      sp.Starred,
+						Muted:        sp.Muted,
+					}
+					rooms = append(rooms, rm)
+					roomByID[sp.RoomID] = rm
+				}
+				due, tiers := SelectDiscoveredRoomsForPoll(rooms, discOpts, prevRoomWatermarks.Accounts[aKey], now)
+				if len(due) == 0 {
+					return rawPollOutcome{
+						target:     tgt,
+						cfgHash:    cfgHash,
+						nextCursor: curAcctState.PollCursor,
+					}
+				}
+				dueIDs := make([]string, 0, len(due))
+				for _, r := range due {
+					dueIDs = append(dueIDs, r.RoomID)
+				}
+				allItems, nextCursor, partial, hasMore, degraded, pErr := pollPages(curAcctState.PollCursor, map[string]string{
+					"spaces": strings.Join(dueIDs, ","),
+				})
+				if pErr != nil {
+					return rawPollOutcome{
+						target:  tgt,
+						cfgHash: cfgHash,
+						pollErr: pErr,
+					}
+				}
+				// Enrich items lacking SubjectOrRoom with discovered human-readable room names.
+				for i := range allItems {
+					if strings.TrimSpace(allItems[i].SubjectOrRoom) != "" {
+						continue
+					}
+					if len(allItems[i].AuthenticatedParticipants) > 0 {
+						if rm, ok := roomByID[allItems[i].AuthenticatedParticipants[0]]; ok {
+							if strings.TrimSpace(rm.Name) != "" {
+								allItems[i].SubjectOrRoom = rm.Name
+							} else if rm.IsDM {
+								allItems[i].SubjectOrRoom = "Direct Message"
+							} else if strings.EqualFold(rm.SpaceType, "GROUP_CHAT") {
+								allItems[i].SubjectOrRoom = "Group Chat"
+							}
+						}
+					}
+				}
+				// Advance room watermarks ONLY for rooms actually polled without error.
+				polledStr := now.UTC().Format(time.RFC3339)
+				wmUpdates := make(map[string]RoomWatermark, len(due))
+				for _, r := range due {
+					if degraded != nil {
+						if _, failed := degraded[r.RoomID]; failed {
+							continue
+						}
+					}
+					wmUpdates[r.RoomID] = RoomWatermark{
+						RoomID:       r.RoomID,
+						Tier:         tiers[r.RoomID],
+						LastActiveAt: r.LastActiveAt,
+						LastPolledAt: polledStr,
+					}
+				}
+				return rawPollOutcome{
+					target:         tgt,
+					cfgHash:        cfgHash,
+					items:          allItems,
+					nextCursor:     nextCursor,
+					degradedScopes: degraded,
+					roomWMUpdates:  wmUpdates,
+					truncated:      hasMore,
+					hasMore:        hasMore,
+					partialFailure: partial,
+				}
+			}
+
 			allItems, nextCursor, partial, hasMore, degraded, pErr := pollPages(curAcctState.PollCursor, nil)
 			if pErr != nil {
 				return rawPollOutcome{
@@ -939,7 +1062,13 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 	waitingSet, goalTokens := loadWaitingAndGoalSignals(ctx, vaultDir)
 	priorityPatterns := loadPriorityPatterns(vaultDir)
 	excludePatterns := loadExcludePatterns(vaultDir)
-	structRules := LoadStructuredPrecheckRules(vaultDir)
+	structRules := preStructRules
+	allRoomWMUpdates := make(map[string]map[string]RoomWatermark)
+	for _, out := range outcomes {
+		if !out.skipped && out.pollErr == nil && len(out.roomWMUpdates) > 0 {
+			allRoomWMUpdates[accountKey(out.target.rc.ID, out.target.acct)] = out.roomWMUpdates
+		}
+	}
 	openCardThreads := loadOpenTaintedOutboxThreads(vaultDir)
 	proactiveCfg := proactive.LoadConfig(vaultDir)
 	type pendingBundleSpec struct {
@@ -1632,6 +1761,9 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		return nil
 	})
 	if err == nil && !opts.DryRun {
+		if len(allRoomWMUpdates) > 0 {
+			_ = UpdateRoomWatermarks(ctx, vaultDir, allRoomWMUpdates)
+		}
 		// 7. Post-commit best-effort desktop thread pre-staging (RFC-0036 P1-4).
 		if allowDesktop {
 			stagedBy := "daemon_precheck"

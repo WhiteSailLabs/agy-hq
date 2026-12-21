@@ -219,15 +219,24 @@ type TokenRefs struct {
 // AccountInstance holds pure data configuration for a single connector account in `instance.json`
 // (strictly forbidding executable `path`, `argv`, `verbs`, or `env` keys).
 type AccountInstance struct {
-	Email            string    `json:"email,omitempty"`
-	AgyAccount       string    `json:"agy_account,omitempty"`
-	Enabled          *bool     `json:"enabled,omitempty"`
-	StrictQuarantine bool      `json:"strict_quarantine,omitempty"`
-	TransportKind    string    `json:"transport_kind,omitempty"` // "cli" | "direct_oauth" | "oauth" | "webhook" | "cdp" | "gmail-bridge"
-	DefaultQuery     string    `json:"default_query,omitempty"`
-	WatchSpaces      []string  `json:"watch_spaces,omitempty"`
-	DeliveryMode     string    `json:"delivery_mode,omitempty"`
-	TokenRefs        TokenRefs `json:"token_refs,omitempty"`
+	Email              string    `json:"email,omitempty"`
+	AgyAccount         string    `json:"agy_account,omitempty"`
+	Enabled            *bool     `json:"enabled,omitempty"`
+	StrictQuarantine   bool      `json:"strict_quarantine,omitempty"`
+	TransportKind      string    `json:"transport_kind,omitempty"` // "cli" | "direct_oauth" | "oauth" | "webhook" | "cdp" | "gmail-bridge"
+	DefaultQuery       string    `json:"default_query,omitempty"`
+	WatchSpaces        []string  `json:"watch_spaces,omitempty"`
+	AutoDiscoverSpaces *bool     `json:"auto_discover_spaces,omitempty"`
+	ExcludeSpaces      []string  `json:"exclude_spaces,omitempty"`
+	MaxRoomsPerPoll    int       `json:"max_rooms_per_poll,omitempty"`
+	WarRoomMaxMembers  int       `json:"war_room_max_members,omitempty"`
+	DeliveryMode       string    `json:"delivery_mode,omitempty"`
+	TokenRefs          TokenRefs `json:"token_refs,omitempty"`
+}
+
+// IsAutoDiscoverSpaces reports whether dynamic room discovery is enabled for this account.
+func (a AccountInstance) IsAutoDiscoverSpaces() bool {
+	return a.AutoDiscoverSpaces != nil && *a.AutoDiscoverSpaces
 }
 
 // IsEnabled returns true unless Enabled is explicitly false.

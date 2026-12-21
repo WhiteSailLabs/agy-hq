@@ -420,3 +420,29 @@ func DiscoverBridges(vaultDir string) ([]ResolvedBridge, error) {
 	sort.Slice(out, func(i, j int) bool { return out[i].FQID < out[j].FQID })
 	return out, nil
 }
+
+// BridgeDestinationSpaces returns the set of space/room/channel IDs targeted by configured
+// channel bridges so dynamic chat watchers never poll an agent's own bridge destination in a loop.
+func BridgeDestinationSpaces(vaultDir string) map[string]bool {
+	out := make(map[string]bool)
+	bridges, err := DiscoverBridges(vaultDir)
+	if err != nil {
+		return out
+	}
+	for _, rb := range bridges {
+		if !rb.HasPrivateCfg || rb.PrivateCfgErr != nil {
+			continue
+		}
+		for k, v := range rb.PrivateCfg.Config.Destination {
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "space", "space_id", "room", "room_id", "channel", "channel_id":
+				if s, ok := v.(string); ok {
+					if trimmed := strings.TrimSpace(s); trimmed != "" {
+						out[trimmed] = true
+					}
+				}
+			}
+		}
+	}
+	return out
+}

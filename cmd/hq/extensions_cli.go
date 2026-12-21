@@ -431,12 +431,21 @@ func runConnectorCLI(vaultDir string, args []string) {
 		pos, fl := splitPositionalAndFlags(rest)
 		fs := flag.NewFlagSet("connector set-spaces", flag.ExitOnError)
 		acctFlag := fs.String("account", "", "Account alias (defaults to connector default_account)")
-		spacesFlag := fs.String("spaces", "", "Comma-separated watch_spaces list (e.g. spaces/AAA,spaces/BBB or owner/repo)")
+		spacesFlag := fs.String("spaces", "", "Comma-separated watch_spaces list (permanent P0 pins when --auto-discover=true)")
 		clearFlag := fs.Bool("clear", false, "Clear watch_spaces for the target account")
+		autoDiscoverFlag := fs.String("auto-discover", "", "Enable or disable dynamic room discovery via list_spaces (true|false)")
+		excludeFlag := fs.String("exclude-spaces", "", "Comma-separated space IDs permanently muted (P3) during dynamic discovery")
+		clearExcludesFlag := fs.Bool("clear-excludes", false, "Clear exclude_spaces for the target account")
+		maxRoomsFlag := fs.Int("max-rooms", 0, "Per-tick cap on discovered rooms fetched via list_messages (1..20)")
+		warRoomMaxFlag := fs.Int("war-room-max-members", 0, "Max members for automatic P0 ad-hoc/war-room tier (1..199)")
 		asJSON := fs.Bool("json", false, "Output JSON")
 		_ = fs.Parse(fl)
-		if len(pos) == 0 || (!*clearFlag && strings.TrimSpace(*spacesFlag) == "") {
-			fmt.Fprintln(os.Stderr, "usage: hq connector set-spaces <connector-id> [--account=<acct>] (--spaces=<s1,s2,...> | --clear) [--json]")
+		hasSpacesUpdate := *clearFlag || strings.TrimSpace(*spacesFlag) != ""
+		hasExcludeUpdate := *clearExcludesFlag || strings.TrimSpace(*excludeFlag) != ""
+		hasAutoDiscover := strings.TrimSpace(*autoDiscoverFlag) != ""
+		hasKnobs := *maxRoomsFlag != 0 || *warRoomMaxFlag != 0
+		if len(pos) == 0 || (!hasSpacesUpdate && !hasExcludeUpdate && !hasAutoDiscover && !hasKnobs) {
+			fmt.Fprintln(os.Stderr, "usage: hq connector set-spaces <connector-id> [--account=<acct>] [--spaces=<s1,s2,...> | --clear] [--auto-discover=true|false] [--exclude-spaces=<s1,...> | --clear-excludes] [--max-rooms=N] [--war-room-max-members=N] [--json]")
 			os.Exit(1)
 		}
 		connID := strings.TrimSpace(pos[0])
@@ -463,29 +472,79 @@ func runConnectorCLI(vaultDir string, args []string) {
 			fmt.Fprintf(os.Stderr, "hq connector set-spaces: account %q not found on connector %q\n", acct, connID)
 			os.Exit(1)
 		}
-		var spaces []string
-		if !*clearFlag {
+		parseSpaceCSV := func(rawCSV string) ([]string, error) {
+			var parsed []string
 			seen := make(map[string]bool)
-			for _, raw := range strings.Split(*spacesFlag, ",") {
+			for _, raw := range strings.Split(rawCSV, ",") {
 				sp := strings.TrimSpace(raw)
 				if sp == "" {
 					continue
 				}
 				if strings.HasPrefix(sp, "-") || strings.HasPrefix(sp, "@") || strings.ContainsAny(sp, " \t\r\n") {
-					fmt.Fprintf(os.Stderr, "hq connector set-spaces: invalid space identifier %q\n", sp)
-					os.Exit(1)
+					return nil, fmt.Errorf("invalid space identifier %q", sp)
 				}
 				if !seen[sp] {
 					seen[sp] = true
-					spaces = append(spaces, sp)
+					parsed = append(parsed, sp)
 				}
 			}
-			if len(spaces) == 0 {
-				fmt.Fprintln(os.Stderr, "hq connector set-spaces: at least one valid space identifier is required (or pass --clear)")
+			return parsed, nil
+		}
+		if hasSpacesUpdate {
+			if *clearFlag {
+				acc.WatchSpaces = nil
+			} else {
+				spaces, pErr := parseSpaceCSV(*spacesFlag)
+				if pErr != nil {
+					fmt.Fprintf(os.Stderr, "hq connector set-spaces: %v\n", pErr)
+					os.Exit(1)
+				}
+				if len(spaces) == 0 {
+					fmt.Fprintln(os.Stderr, "hq connector set-spaces: at least one valid space identifier is required (or pass --clear)")
+					os.Exit(1)
+				}
+				acc.WatchSpaces = spaces
+			}
+		}
+		if hasExcludeUpdate {
+			if *clearExcludesFlag {
+				acc.ExcludeSpaces = nil
+			} else {
+				excludes, pErr := parseSpaceCSV(*excludeFlag)
+				if pErr != nil {
+					fmt.Fprintf(os.Stderr, "hq connector set-spaces: %v\n", pErr)
+					os.Exit(1)
+				}
+				acc.ExcludeSpaces = excludes
+			}
+		}
+		if hasAutoDiscover {
+			switch strings.ToLower(strings.TrimSpace(*autoDiscoverFlag)) {
+			case "true":
+				v := true
+				acc.AutoDiscoverSpaces = &v
+			case "false":
+				v := false
+				acc.AutoDiscoverSpaces = &v
+			default:
+				fmt.Fprintf(os.Stderr, "hq connector set-spaces: --auto-discover must be true or false (got %q)\n", *autoDiscoverFlag)
 				os.Exit(1)
 			}
 		}
-		acc.WatchSpaces = spaces
+		if *maxRoomsFlag != 0 {
+			if *maxRoomsFlag < 1 || *maxRoomsFlag > watcher.HardCapMaxRoomsPerPoll {
+				fmt.Fprintf(os.Stderr, "hq connector set-spaces: --max-rooms must be between 1 and %d\n", watcher.HardCapMaxRoomsPerPoll)
+				os.Exit(1)
+			}
+			acc.MaxRoomsPerPoll = *maxRoomsFlag
+		}
+		if *warRoomMaxFlag != 0 {
+			if *warRoomMaxFlag < 1 || *warRoomMaxFlag >= 200 {
+				fmt.Fprintln(os.Stderr, "hq connector set-spaces: --war-room-max-members must be between 1 and 199")
+				os.Exit(1)
+			}
+			acc.WarRoomMaxMembers = *warRoomMaxFlag
+		}
 		ic.Accounts[acct] = acc
 		if err := connector.SaveInstance(context.Background(), vaultDir, ic); err != nil {
 			fmt.Fprintf(os.Stderr, "hq connector set-spaces save failed: %v\n", err)
@@ -493,13 +552,18 @@ func runConnectorCLI(vaultDir string, args []string) {
 		}
 		if *asJSON {
 			printJSON(map[string]interface{}{
-				"connector":    connID,
-				"account":      acct,
-				"watch_spaces": spaces,
+				"connector":            connID,
+				"account":              acct,
+				"watch_spaces":         acc.WatchSpaces,
+				"auto_discover_spaces": acc.IsAutoDiscoverSpaces(),
+				"exclude_spaces":       acc.ExcludeSpaces,
+				"max_rooms_per_poll":   acc.MaxRoomsPerPoll,
+				"war_room_max_members": acc.WarRoomMaxMembers,
 			})
 			return
 		}
-		fmt.Printf("Updated watch_spaces for %s:%s (%d space(s))\n", connID, acct, len(spaces))
+		fmt.Printf("Updated %s:%s (watch_spaces=%d, auto_discover=%v, exclude_spaces=%d)\n",
+			connID, acct, len(acc.WatchSpaces), acc.IsAutoDiscoverSpaces(), len(acc.ExcludeSpaces))
 
 	default:
 		fmt.Fprintf(os.Stderr, "unknown connector subcommand %q (expected list, lint, migrate, doctor, test, apply-offer, set-spaces)\n", sub)

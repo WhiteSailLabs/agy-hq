@@ -27,6 +27,7 @@ const (
 	RuleActionRollup StructuredRuleAction = "rollup"
 
 	minStructuredSubjectRunes = 4
+	minStructuredRoomRunes    = 3
 	maxOutboundWatermarks     = 512
 	outboundWatermarksTTL     = 7 * 24 * time.Hour
 )
@@ -101,21 +102,38 @@ func parseTypedPrecheckSelector(raw string) (kind, connID, val string, ok bool) 
 		return "subject", "", strings.ToLower(inner), true
 
 	case strings.HasPrefix(low, "connector:"):
-		fields := strings.Fields(s)
-		if len(fields) != 2 {
+		cPart, rest, hasRest := strings.Cut(s, " ")
+		if !hasRest {
 			return "", "", "", false
 		}
-		cPart := fields[0]
-		spPart := fields[1]
-		if !strings.HasPrefix(strings.ToLower(cPart), "connector:") || !strings.HasPrefix(strings.ToLower(spPart), "space:") {
+		rest = strings.TrimSpace(rest)
+		if !strings.HasPrefix(strings.ToLower(cPart), "connector:") || rest == "" {
 			return "", "", "", false
 		}
 		c := strings.ToLower(strings.TrimSpace(cPart[len("connector:"):]))
-		sp := strings.TrimSpace(spPart[len("space:"):])
-		if c == "" || sp == "" {
+		if c == "" {
 			return "", "", "", false
 		}
-		return "connector_space", c, sp, true
+		restLow := strings.ToLower(rest)
+		if strings.HasPrefix(restLow, "space:") {
+			sp := strings.TrimSpace(rest[len("space:"):])
+			if sp == "" || strings.ContainsAny(sp, " \t\r\n") {
+				return "", "", "", false
+			}
+			return "connector_space", c, sp, true
+		}
+		if strings.HasPrefix(restLow, "room:") {
+			quoted := strings.TrimSpace(rest[len("room:"):])
+			if len(quoted) < 2 || quoted[0] != '"' || quoted[len(quoted)-1] != '"' {
+				return "", "", "", false
+			}
+			inner := strings.TrimSpace(quoted[1 : len(quoted)-1])
+			if strings.ContainsRune(inner, '"') || len([]rune(inner)) < minStructuredRoomRunes {
+				return "", "", "", false
+			}
+			return "connector_room", c, strings.ToLower(inner), true
+		}
+		return "", "", "", false
 	}
 	return "", "", "", false
 }
@@ -289,6 +307,13 @@ func MatchStructuredPrecheckRule(connID string, item connector.NormalizedItem, r
 			}
 			spaceLower := strings.ToLower(rule.Value)
 			if tkLower == spaceLower || strings.HasPrefix(tkLower, spaceLower+"/") || subjLower == spaceLower {
+				return rule, true
+			}
+		case "connector_room":
+			if connLower != rule.Connector {
+				continue
+			}
+			if subjLower != "" && strings.Contains(subjLower, rule.Value) {
 				return rule, true
 			}
 		}
