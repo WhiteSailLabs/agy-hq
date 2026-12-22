@@ -3964,6 +3964,48 @@ document.addEventListener('click', function(ev) {
     openRoutePickerPopover(hostAnchor, id, rev, discards);
     return;
   }
+  if (act === 'sign-edit-send' && id) {
+    const sha = btn.getAttribute('data-sha') || '';
+    const tgt = btn.getAttribute('data-target') || '';
+    const cardEl = btn.closest('[data-card-id]');
+    const rowEl = btn.closest('.nm-sign-subrow') || cardEl;
+    const quoteEl = rowEl && rowEl.querySelector('.preview-quote');
+    const initialBody = quoteEl ? (quoteEl.textContent || '').trim() : '';
+    mountInlinePopover(btn, (pop) => {
+      pop.innerHTML = '<div><strong>Edit &amp; send</strong></div>' +
+        '<div class="muted" style="font-size:11px;margin-top:4px">' + escapeHTML(tgt ? ('To: ' + tgt + ' · ') : '') + 'Sends your edited text directly to the locked thread (0-LLM, immediate).</div>' +
+        '<textarea maxlength="16000" data-edit-body="1" style="min-height:92px"></textarea>' +
+        '<div class="pop-actions">' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-edit-cancel="1">Cancel</button>' +
+        '<button type="button" class="btn btn-approve btn-sm" data-edit-send="1">✓ Send edited reply</button>' +
+        '</div>';
+      const ta = pop.querySelector('[data-edit-body]');
+      const sendBtn = pop.querySelector('[data-edit-send]');
+      const doSend = () => {
+        const body = ta ? ta.value.trim() : '';
+        if (!body) {
+          if (typeof showToast === 'function') showToast('Message cannot be empty', 'error');
+          return;
+        }
+        if (cardEl) unpinCard(cardEl);
+        closeInlinePopover();
+        hqPost('/api/approve/edit', { id: id, sha256: sha, body: body }, 'Sent edited reply (' + id + ')');
+      };
+      if (ta) {
+        ta.value = initialBody;
+        ta.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') closeInlinePopover();
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            doSend();
+          }
+        });
+      }
+      pop.querySelector('[data-edit-cancel]').addEventListener('click', closeInlinePopover);
+      sendBtn.addEventListener('click', doSend);
+    });
+    return;
+  }
   if (act === 'sign-done' && id) {
     const cardEl = btn.closest('[data-card-id]');
     if (cardEl) unpinCard(cardEl);
@@ -4286,7 +4328,8 @@ document.addEventListener('click', function(ev) {
     const slug = btn.getAttribute('data-slug') || '';
     if (!anchor || !slug) return;
     closeInlinePopover();
-    hqPost('/api/needs-me/unlink', { anchor: anchor, taskSlug: slug }, 'Unlinked from ' + slug).then(r => {
+    const toastLabel = slug === '*' ? 'Cleared task match' : ('Unlinked from ' + slug);
+    hqPost('/api/needs-me/unlink', { anchor: anchor, taskSlug: slug }, toastLabel).then(r => {
       if (r && r.data && r.data.ok) {
         showUndoToast('Unlinked from ' + slug, () => hqPost('/api/needs-me/relink', { anchor: anchor, taskSlug: slug }, 'Relinked ' + slug), { durationMs: 8000, label: 'Undo' });
       }

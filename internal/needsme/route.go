@@ -493,16 +493,7 @@ func (idx *routeIndex) softMatches(it outbox.OutboxItem) []RouteCandidate {
 			}
 		}
 	}
-	// 3. Scope equality (excluding generic "general" / "prepared").
-	itemScope := strings.ToLower(strings.TrimSpace(it.Scope))
-	if itemScope != "" && itemScope != "general" && itemScope != "prepared" {
-		for _, et := range idx.untainted {
-			if strings.EqualFold(et.task.EffectiveScope(), itemScope) {
-				add(et, 10, "same scope ("+itemScope+")")
-			}
-		}
-	}
-	// 4. Token overlap with injected FocusTopic hints and workspace names.
+	// 3. Token overlap with injected FocusTopic hints and workspace names.
 	toks := extractRouteTokens(text)
 	if len(toks) > 0 {
 		for _, et := range idx.untainted {
@@ -516,6 +507,17 @@ func (idx *routeIndex) softMatches(it outbox.OutboxItem) []RouteCandidate {
 			}
 			if overlap >= 2 {
 				add(et, overlap*8, "topic overlap")
+			}
+		}
+	}
+	// 4. Scope equality acts strictly as a tie-breaker boost for tasks that already
+	// matched a concrete signal (mentions ref, key match, or >=2 topic token overlap).
+	// Never create standalone "same scope" soft matches across unrelated threads.
+	itemScope := strings.ToLower(strings.TrimSpace(it.Scope))
+	if itemScope != "" && itemScope != "general" && itemScope != "prepared" {
+		for _, et := range idx.untainted {
+			if hits[et.slug] != nil && strings.EqualFold(et.task.EffectiveScope(), itemScope) {
+				hits[et.slug].score += 10
 			}
 		}
 	}
@@ -910,22 +912,26 @@ func (idx *routeIndex) planItem(
 	})
 
 	// 3. Soft matches (never SuggestedSlug; exclude self-source, claimed, and suppressed).
-	rawSoft := idx.softMatches(it)
+	// Wildcard suppression (anchor, "*") silences all heuristic soft guesses on this thread
+	// in one click so unrelated new issues never whack-a-mole through secondary candidates.
 	var softHits []RouteCandidate
-	softHits = append(softHits, decayedSoft...)
-	for _, sc := range rawSoft {
-		if claimed[sc.TaskSlug] {
-			continue
+	if !isSuppressed(threadAnchor, "*") {
+		rawSoft := idx.softMatches(it)
+		softHits = append(softHits, decayedSoft...)
+		for _, sc := range rawSoft {
+			if claimed[sc.TaskSlug] {
+				continue
+			}
+			if et := idx.bySlug[sc.TaskSlug]; et == nil || isSelfSource(et) {
+				continue
+			}
+			if isSuppressed(threadAnchor, sc.TaskSlug) {
+				continue
+			}
+			sc.Mode = untaintedMode
+			sc.Anchor = threadAnchor
+			softHits = append(softHits, sc)
 		}
-		if et := idx.bySlug[sc.TaskSlug]; et == nil || isSelfSource(et) {
-			continue
-		}
-		if isSuppressed(threadAnchor, sc.TaskSlug) {
-			continue
-		}
-		sc.Mode = untaintedMode
-		sc.Anchor = threadAnchor
-		softHits = append(softHits, sc)
 	}
 
 	// Build ranked Candidates (cap 3) and enrich AllowedTargets metadata.
@@ -1746,10 +1752,14 @@ func deriveViewRouting(
 
 			// Shared overflow tail: unlink_task (Not this task), extra evidence, mute_pulse, open_space, copy_id.
 			if card.MatchedAnchor != "" && card.MatchedSlug != "" && card.MatchTier != "" && card.MatchTier != "reader" {
+				unlinkSlug := card.MatchedSlug
+				if card.MatchTier == "soft" {
+					unlinkSlug = "*"
+				}
 				addOvfUnique(CardAction{
 					Verb: "unlink_task", Label: "Not this task", Slot: "overflow",
 					Class: "mutate", Origin: "derived",
-					TargetKey: card.MatchedAnchor, TargetSlug: card.MatchedSlug,
+					TargetKey: card.MatchedAnchor, TargetSlug: unlinkSlug,
 				})
 			}
 			for _, evAct := range extraEvActs {

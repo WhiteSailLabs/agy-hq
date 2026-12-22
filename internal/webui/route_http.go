@@ -465,7 +465,11 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 			return
 		}
 		finishPreparedMutation(vaultDir, now)
-		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "anchor": anchor, "taskSlug": slug, "message": "Unlinked from " + slug})
+		msg := "Unlinked from " + slug
+		if slug == "*" {
+			msg = "Cleared task match"
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "anchor": anchor, "taskSlug": slug, "message": msg})
 	})
 
 	// POST /api/needs-me/relink: remove a suppression entry for (anchor, taskSlug) (Phase C).

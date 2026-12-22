@@ -193,6 +193,7 @@ type postActionPayload struct {
 	Resume         bool   `json:"resume"`
 	CloseDonor     bool   `json:"closeDonor"`
 	AlreadyHandled bool   `json:"alreadyHandled"`
+	Body           string `json:"body"`
 	CSRFToken      string `json:"csrf_token"`
 }
 
@@ -527,6 +528,10 @@ func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) *http.ServeM
 
 	registerCSRFPost(mux, vaultDir, csrfToken, "/api/approve", true, func(p postActionPayload) csrfPostResult {
 		return handleApproveProposalPost(vaultDir, p)
+	})
+
+	registerCSRFPost(mux, vaultDir, csrfToken, "/api/approve/edit", true, func(p postActionPayload) csrfPostResult {
+		return handleEditApproveProposalPost(vaultDir, p)
 	})
 
 	registerCSRFPost(mux, vaultDir, csrfToken, "/api/reject", true, func(p postActionPayload) csrfPostResult {

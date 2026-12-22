@@ -444,6 +444,9 @@
       {{- if or (eq .Class "sign") (eq .Class "nav")}}
         {{- if eq .Slot "primary"}}
           <button type="button" class="btn btn-approve btn-sm" data-hq-action="approve" data-id="{{$r.ID}}" data-sha="{{$r.SHA256}}" data-action-type="{{$r.ActionType}}" data-target="{{$r.Target}}"{{if $r.DirectApproveEligible}} data-direct-approve="1"{{end}}{{if $r.RiskFlags}} data-risk-flags="{{joinComma $r.RiskFlags}}"{{end}} title="{{.Label}} (sha {{$r.SHA12}})" aria-label="{{.Label}} (sha {{$r.SHA12}})">✓ {{.Label}}</button>
+          {{- if and $r.DirectApproveEligible (eq $r.ActionType "connector_offer")}}
+          <button type="button" class="btn btn-secondary btn-sm" data-hq-action="sign-edit-send" data-id="{{$r.ID}}" data-sha="{{$r.SHA256}}" data-target="{{$r.Target}}" title="Edit reply text and send directly (0-LLM)">✎ Edit &amp; send</button>
+          {{- end}}
         {{- else if eq .Slot "secondary"}}
           <button type="button" class="btn btn-reject btn-sm" data-hq-action="reject" data-id="{{$r.ID}}"{{if $r.Donor}} data-has-donor="1"{{end}}{{if $r.RSIID}} data-rsi="1"{{end}}>✕ {{.Label}}{{if $r.Donor}} ▾{{end}}</button>
         {{- end}}

@@ -174,12 +174,24 @@ func isProposalAlreadyApproved(vaultDir, id string) bool {
 }
 
 func handleApproveProposalPost(vaultDir string, p postActionPayload) csrfPostResult {
-	id := strings.TrimSpace(p.ID)
+	return finishApproveProposalPost(vaultDir, p.ID, func(id string) (string, error) {
+		return approvals.ApproveFromTrustedDaemon(vaultDir, id, p.SHA256)
+	})
+}
+
+func handleEditApproveProposalPost(vaultDir string, p postActionPayload) csrfPostResult {
+	return finishApproveProposalPost(vaultDir, p.ID, func(id string) (string, error) {
+		return approvals.ApproveOfferWithEditedBody(vaultDir, id, p.SHA256, p.Body)
+	})
+}
+
+func finishApproveProposalPost(vaultDir, rawID string, run func(id string) (string, error)) csrfPostResult {
+	id := strings.TrimSpace(rawID)
 	var resumeOnDecide bool
 	if prop, ok := approvals.LoadPendingByID(vaultDir, id); ok {
 		resumeOnDecide = prop.ResumeOnDecide
 	}
-	out, err := approvals.ApproveFromTrustedDaemon(vaultDir, id, p.SHA256)
+	out, err := run(id)
 	if err == nil {
 		now := time.Now()
 		_, recErr := outbox.ReconcileSettledProposals(vaultDir, now)

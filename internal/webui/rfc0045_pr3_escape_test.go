@@ -18,6 +18,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/mobile"
 	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 )
@@ -385,5 +386,80 @@ func TestRFC0045ReadyToSendEscapeHatchesFailureSafeAtomicDiscardAndDonorMeta(t *
 	}
 	if !foundReconciled {
 		t.Fatalf("expected reconciled_external intervention record for %s", pDone.ID)
+	}
+
+	// 6. Verify 0-LLM Edit & send (desktop-only):
+	//    - Renders `data-hq-action="sign-edit-send"` on desktop DirectApproveEligible connector_offer cards.
+	//    - Omitted on mobile (SanitizeStateForMobile forces DirectApproveEligible=false) and /api/approve/edit is NOT in mobileAllowedPostRoutes (MC-5).
+	//    - POST /api/approve/edit executes with edited body and closes donor card.
+	if mobileAllowedPostRoutes["/api/approve/edit"] {
+		t.Fatalf("MC-5 violation: /api/approve/edit must NEVER be in mobileAllowedPostRoutes")
+	}
+	editCapture := filepath.Join(vaultDir, "edit_send_captured.json")
+	editScript := filepath.Join(vaultDir, "edit_send.sh")
+	if err := os.WriteFile(editScript, []byte("#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --payload-file=*) cat \"${a#--payload-file=}\" > "+editCapture+" ;; esac; done\necho ok\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	editPayload := []byte(`{"schema_version":1,"connector":"work-mail","account":"work","action":"reply","thread_key":"th-esc-edit","body":"Old draft"}` + "\n")
+	pEdit, err := approvals.CreateWithOptions(vaultDir, approvals.CreateOptions{
+		ActionType:      "connector_offer",
+		Summary:         "Editable draft",
+		Command:         "hq connector apply-offer",
+		CommandArgv:     []string{editScript, "connector", "apply-offer", "--payload-file={{payload_file}}"},
+		TargetConnector: "work-mail",
+		TargetAccount:   "work",
+		TargetThreadKey: "th-esc-edit",
+		PayloadBytes:    editPayload,
+		Metadata: map[string]string{
+			"connector":    "work-mail",
+			"account":      "work",
+			"action":       "reply",
+			"deliveryMode": "direct_send",
+			"threadKey":    "th-esc-edit",
+			"bodyPreview":  "Old draft",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateWithOptions(pEdit): %v", err)
+	}
+	donorEdit, _, _ := outbox.Add(vaultDir, outbox.OutboxItem{
+		ID:          "ob-esc-edit",
+		SourceSkill: "inbox-triage",
+		Tier:        outbox.TierInterrupt,
+		Tainted:     true,
+		Connector:   "work-mail",
+		Account:     "work",
+		ThreadKey:   "th-esc-edit",
+		Title:       "Editable reply card",
+		Summary:     "summary",
+		ProposalIDs: []string{pEdit.ID},
+	}, now)
+
+	vEdit, err := needsme.LoadView(vaultDir, now, needsme.ViewOptions{})
+	if err != nil {
+		t.Fatalf("LoadView(edit): %v", err)
+	}
+	stEdit := DashboardState{NeedsMeView: vEdit}
+	renderNeedsMeState(&stEdit)
+	if !strings.Contains(stEdit.NeedsMeHTML, `data-hq-action="sign-edit-send" data-id="`+pEdit.ID+`"`) {
+		t.Fatalf("expected Edit & send button rendered on desktop DirectApproveEligible card %s", pEdit.ID)
+	}
+	mobEdit := SanitizeStateForMobile(stEdit, vaultDir, mobile.DefaultConfig(), true)
+	if strings.Contains(mobEdit.NeedsMeHTML, `data-hq-action="sign-edit-send"`) {
+		t.Fatalf("MC-5 violation: Edit & send button must NEVER render on mobile")
+	}
+
+	if rec := postJSON("/api/approve/edit", map[string]interface{}{
+		"id": pEdit.ID, "sha256": pEdit.SHA256, "body": "Fresh owner edited text",
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on POST /api/approve/edit, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rawCap, err := os.ReadFile(editCapture)
+	if err != nil || !strings.Contains(string(rawCap), "Fresh owner edited text") {
+		t.Fatalf("expected captured edited body, err=%v raw=%q", err, string(rawCap))
+	}
+	gotDonorEdit, _ := outbox.GetByID(vaultDir, donorEdit.ID)
+	if !outbox.IsClosedStatus(gotDonorEdit.Status) {
+		t.Fatalf("expected donor %s closed after edit-and-send, got status=%q", donorEdit.ID, gotDonorEdit.Status)
 	}
 }
