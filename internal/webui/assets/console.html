@@ -638,12 +638,12 @@
 {{$ceil := effectiveCeiling .Observability.Budget}}
 
 <button type="button" class="mobile-kpi-toggle" id="mobile-kpi-toggle" aria-expanded="false">
-  <span id="mobile-kpi-summary">Needs you: {{$actCnt}} · Work: {{len .Tasks}} · {{fmtUSD .Observability.TodayEstCostUSD}}</span>
+  <span id="mobile-kpi-summary">Needs Me: {{$actCnt}} · Work: {{len .Tasks}} · {{fmtUSD .Observability.TodayEstCostUSD}}</span>
   <span>▾</span>
 </button>
 <div class="top-kpi-strip" id="global-kpi-strip">
-  <div class="kpi-tile tone-{{$actTone}}" id="gkpi-actions-tile" title="{{$nmC.SummaryBar}}" aria-label="Action Required: {{$actCnt}}. {{$actSub}}">
-    <div class="kpi-label">Action Required</div>
+  <div class="kpi-tile tone-{{$actTone}}" id="gkpi-actions-tile" title="{{$nmC.SummaryBar}}" aria-label="Needs Me: {{$actCnt}}. {{$actSub}}">
+    <div class="kpi-label">Needs Me</div>
     <div class="kpi-val" id="gkpi-actions">{{$actCnt}}</div>
     <div class="kpi-sub" id="gkpi-actions-sub">{{$actSub}}</div>
   </div>
@@ -5011,7 +5011,7 @@ function renderAllFromState(state) {
   setLinkRules(state.linkRules);
   const obs = state.observability || {};
   const nm = state.needsMe || {};
-  const nmC = nm.counts || { n: 0, s: 0, a: 0, u: 0, k: 0, l: 0, tone: 'ok', subtitle: 'All clear', summaryBar: 'Needs you: 0' };
+  const nmC = nm.counts || { n: 0, s: 0, a: 0, u: 0, k: 0, l: 0, tone: 'ok', subtitle: 'All clear', summaryBar: 'Needs Me: 0' };
   const tasks = state.tasks || [];
   const goals = state.goals || [];
   const workspaces = state.workspaces || [];
@@ -5050,7 +5050,7 @@ function renderAllFromState(state) {
   if (gkActTile) {
     gkActTile.className = 'kpi-tile tone-' + actTone;
     if (nmC.summaryBar) gkActTile.title = nmC.summaryBar;
-    gkActTile.setAttribute('aria-label', 'Action Required: ' + actionTotal + '. ' + (nmC.subtitle || ''));
+    gkActTile.setAttribute('aria-label', 'Needs Me: ' + actionTotal + '. ' + (nmC.subtitle || ''));
   }
   setText('gkpi-actions', actionTotal);
   setText('gkpi-actions-sub', nmC.subtitle || (actionTotal > 0 ? 'Waiting on you' : 'All clear'));
@@ -5420,7 +5420,7 @@ function applyMobileRuntimeState(state) {
     const actCnt = Number((state.needsMe && state.needsMe.counts && state.needsMe.counts.n) || 0);
     const taskCnt = Array.isArray(state.tasks) ? state.tasks.length : 0;
     const cost = (state.observability && state.observability.todayEstCostUsd) || 0;
-    mobSum.textContent = 'Needs you: ' + actCnt + ' · Work: ' + taskCnt + ' · ' + fmtUSD(cost);
+    mobSum.textContent = 'Needs Me: ' + actCnt + ' · Work: ' + taskCnt + ' · ' + fmtUSD(cost);
   }
   if (MOBILE_MODE) {
     document.querySelectorAll('[data-hq-action="approve"]').forEach((b) => {

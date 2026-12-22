@@ -952,7 +952,7 @@ func finalizeCounts(c Counts, now time.Time) Counts {
 		c.Subtitle = "All clear"
 		c.Tone = "ok"
 	}
-	parts := []string{fmt.Sprintf("Needs you: %d", c.N)}
+	parts := []string{fmt.Sprintf("Needs Me: %d", c.N)}
 	if c.InProgress > 0 {
 		parts = append(parts, fmt.Sprintf("%d in progress", c.InProgress))
 	}

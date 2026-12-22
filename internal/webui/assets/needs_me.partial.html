@@ -4,7 +4,7 @@
 {{- $knownHosts := .ConfiguredLinkHosts -}}
 <div class="nm-wrap" id="nm-wrap" data-nm-count="{{$c.N}}">
   <div class="nm-summary-bar" id="nm-summary-bar">
-    <span class="nm-sum-item nm-sum-strong">Needs you: <strong>{{$c.N}}</strong></span>
+    <span class="nm-sum-item nm-sum-strong">Needs Me: <strong>{{$c.N}}</strong></span>
     {{- if gt $c.InProgress 0}}<span class="nm-dot">·</span><button type="button" class="nm-link-nav" data-hq-action="open-drawer" data-drawer-target="in-progress">{{$c.InProgress}} in progress</button>{{end -}}
     {{- if gt $c.K 0}}<span class="nm-dot">·</span><span class="nm-sum-item nm-sum-warn">{{$c.K}} timed out</span>{{end -}}
     {{- if gt $c.L 0}}<span class="nm-dot">·</span><button type="button" class="nm-link-nav" data-hq-action="open-drawer" data-drawer-target="later">{{$c.L}} later</button>{{end -}}
@@ -41,7 +41,7 @@
   {{- $hasEligibleTasks := gt (len $v.EligibleTasks) 0 -}}
   <section class="nm-lane" id="nm-lane-action" data-lane="action">
     <h2>
-      <span>Action Required (<span id="action-count">{{$c.N}}</span>)</span>
+      <span>Needs Me (<span id="action-count">{{$c.N}}</span>)</span>
     </h2>
     <div class="nm-cards" id="nm-action-list">
       {{- range $idx, $item := $feed}}
