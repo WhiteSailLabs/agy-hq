@@ -381,11 +381,13 @@ func SpawnTaskWithOptions(vaultDir, trigger, skill, title, prompt, modelID strin
 			}
 			autoUsed := state.EffectiveAutoSpawns()
 			if autoUsed >= state.MaxDailySpawns {
-				_ = UpdateQuota(vaultDir, func(st *QuotaState) (bool, error) {
-					st.CircuitOpen = true
-					st.CircuitReason = fmt.Sprintf("daily spawn budget reached (%d/%d)", autoUsed, st.MaxDailySpawns)
-					return true, nil
-				})
+				if !opts.IsAutoDraft {
+					_ = UpdateQuota(vaultDir, func(st *QuotaState) (bool, error) {
+						st.CircuitOpen = true
+						st.CircuitReason = fmt.Sprintf("daily spawn budget reached (%d/%d)", autoUsed, st.MaxDailySpawns)
+						return true, nil
+					})
+				}
 				return "", fmt.Errorf("daily spawn budget exhausted (%d/%d)", autoUsed, state.MaxDailySpawns)
 			}
 		}

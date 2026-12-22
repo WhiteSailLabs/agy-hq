@@ -401,8 +401,12 @@
   </div>
   <div class="nm-chips">
     {{- if and (not $isMulti) $donorInFlight}}
-      {{- if eq $donorInFlight.Status "waiting_desktop"}}
-        <span class="nm-chip nm-chip-warn" data-inflight="{{$donorInFlight.Kind}}" data-inflight-status="waiting_desktop">Waiting for desktop</span>
+      {{- if eq $donorInFlight.Status "failed"}}
+        <span class="nm-chip nm-chip-danger" data-inflight="{{$donorInFlight.Kind}}" data-inflight-status="failed" title="{{$donorInFlight.Error}}">Draft failed</span>
+      {{- else if eq $donorInFlight.Status "waiting_desktop"}}
+        <span class="nm-chip nm-chip-warn" data-inflight="{{$donorInFlight.Kind}}" data-inflight-status="waiting_desktop" title="{{$donorInFlight.Error}}">Waiting for desktop</span>
+      {{- else if eq $donorInFlight.Status "circuit_open"}}
+        <span class="nm-chip nm-chip-warn" data-inflight="{{$donorInFlight.Kind}}" data-inflight-status="circuit_open" title="{{$donorInFlight.Error}}">429 circuit open</span>
       {{- else if eq $donorInFlight.Status "queued"}}
         <span class="nm-chip nm-chip-info" data-inflight="draft_reply" data-inflight-status="queued">Drafting reply…</span>
       {{- else if eq $donorInFlight.Status "running"}}
@@ -484,7 +488,7 @@
 <div class="nm-divider {{if $tainted}}nm-divider-warn{{end}}">
   <span>{{if $tainted}}Context from external source (unverified){{else}}Context{{end}}</span>
 </div>
-<div class="nm-donor">
+<div class="nm-donor"{{if $tainted}} data-hq-tainted="1"{{end}}>
   <div class="nm-donor-head"{{if $d.HasBrief}} data-brief-toggle-row="1"{{end}}>
     {{- if $d.HasBrief}}
     <button type="button" class="nm-brief-toggle nm-brief-sm" aria-expanded="false" data-hq-action="prepared-brief" data-id="{{$d.Item.ID}}" data-rev="{{$d.Rev}}"><span class="nm-chev">▸</span> <span class="nm-brief-pill">Brief</span></button>
@@ -507,7 +511,7 @@
   <div class="nm-ev-upd-row">
     {{- range $d.InlineEvidence}}
     {{- $host := urlHost .URL}}
-    <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}" title="External link: {{.URL}}"{{if $host}} data-hq-host="{{$host}}"{{end}}{{if needsExtConfirm .URL $knownHosts}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if showExtHost .URL $knownHosts}} <span class="muted">({{$host}})</span>{{end}}</button>
+    <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}" title="External link: {{.URL}}"{{if $tainted}} data-hq-tainted="1"{{end}}{{if $host}} data-hq-host="{{$host}}"{{end}}{{if needsExtConfirm .URL $knownHosts}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if showExtHost .URL $knownHosts}} <span class="muted">({{$host}})</span>{{end}}</button>
     {{- end}}
   </div>
   {{- end}}

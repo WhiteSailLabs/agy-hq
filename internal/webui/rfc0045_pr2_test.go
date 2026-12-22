@@ -29,7 +29,7 @@ func TestRFC0045MobileSanitizeRebuildsActionFeedAndScrubsMeta(t *testing.T) {
 					ID:                    "prop-1",
 					ActionType:            "connector_offer",
 					Summary:               "Reply to Alice",
-					Target:                "alice@example.com",
+					Target:                vaultDir + "/secret/targets.txt",
 					BodyPreview:           "TOP SECRET SSN 123-45-6789",
 					DisplayCommand:        "hq approve " + vaultDir + "/secret/file",
 					RiskFlags:             []string{"ssn"},
@@ -37,12 +37,18 @@ func TestRFC0045MobileSanitizeRebuildsActionFeedAndScrubsMeta(t *testing.T) {
 					SHA256:                strings.Repeat("a", 64),
 					SHA12:                 strings.Repeat("a", 12),
 					Donor: &needsme.ItemEntry{
-						Rev:  "1",
-						Item: outbox.OutboxItem{ID: "ob-donor-1", Title: "Donor title", Tainted: true},
+						Rev: "1",
+						Item: outbox.OutboxItem{
+							ID:      "ob-donor-1",
+							Title:   "Donor " + vaultDir + "/note.md",
+							InShort: "SECRET DONOR INSHORT",
+							Tainted: true,
+						},
 						InlineEvidence: []outbox.EvidenceRef{
 							{Label: "Issue #42", URL: "https://issues.example.com/42"},
 						},
 					},
+					DonorTainted: true,
 					Actions: []needsme.CardAction{
 						{Verb: "approve_proposal", Label: "Send reply", Slot: "primary", Class: "sign", ProposalID: "prop-1"},
 					},
@@ -91,8 +97,14 @@ func TestRFC0045MobileSanitizeRebuildsActionFeedAndScrubsMeta(t *testing.T) {
 	if mobRow.BodyPreview != "" {
 		t.Fatalf("mobile strict_redacted ActionFeed leaked RiskFlags BodyPreview: %q", mobRow.BodyPreview)
 	}
-	if strings.Contains(mob.NeedsMeHTML, "TOP SECRET SSN") || strings.Contains(mob.NeedsMeHTML, `data-direct-approve="1"`) {
-		t.Fatalf("mobile NeedsMeHTML leaked redacted preview or desktop direct-approve attribute")
+	if strings.Contains(mobRow.Target, vaultDir) {
+		t.Fatalf("mobile ActionFeed leaked host path in Target: %q", mobRow.Target)
+	}
+	if in.NeedsMeView.SignGroups[0].Rows[0].Donor.Item.InShort != "SECRET DONOR INSHORT" {
+		t.Fatalf("SanitizeStateForMobile mutated desktop Donor pointer")
+	}
+	if strings.Contains(mob.NeedsMeHTML, "TOP SECRET SSN") || strings.Contains(mob.NeedsMeHTML, "SECRET DONOR INSHORT") || strings.Contains(mob.NeedsMeHTML, vaultDir) || strings.Contains(mob.NeedsMeHTML, `data-direct-approve="1"`) {
+		t.Fatalf("mobile NeedsMeHTML leaked redacted preview/donor/path or desktop direct-approve attribute")
 	}
 
 	// Mobile MetaByID must scrub host paths and blank RiskFlags donor Summary.
@@ -261,6 +273,8 @@ func TestRFC0045UnifiedTemplateRendersDirectApproveTargetDonorEvidenceAndPreset(
 		`alice@example.com`,
 		`data-direct-approve="1"`,
 		`✓ Send reply`,
+		`class="nm-donor" data-hq-tainted="1"`,
+		`data-url="https://docs.example.com/rollout" title="External link: https://docs.example.com/rollout" data-hq-tainted="1"`,
 		`↗ Rollout Doc`,
 		`data-latest-update="1"`,
 		`Author pushed fix commit`,

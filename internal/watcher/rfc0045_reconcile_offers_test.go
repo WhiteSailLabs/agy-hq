@@ -88,6 +88,23 @@ echo '{"items":[],"next_cursor":"c1"}'`
 	pSameHead := createOffer("th-same-head", "head-same-1")
 	pSkew := createOffer("th-skew", "head-s0")
 	pStaged := createOffer("th-staged", "head-st0")
+	// Non-reply connector_offer (e.g. merge_pr) on th-standalone MUST NOT be reconciled by an outbound reply (P1-4).
+	pNonReply, err := approvals.CreateWithOptions(vaultDir, approvals.CreateOptions{
+		ActionType:      "connector_offer",
+		Summary:         "Merge PR on th-standalone",
+		Command:         "hq watch status",
+		TargetConnector: "work-mail",
+		TargetAccount:   "work",
+		TargetThreadKey: "th-standalone",
+		Metadata: map[string]string{
+			"action":             "merge_pr",
+			"expectedHeadItemId": "head-0",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateWithOptions(non-reply): %v", err)
+	}
+	setProposalCreatedAt(t, vaultDir, pNonReply.ID, propCreated)
 
 	// Donor outbox card linked to pDonor.
 	donorCard, _, err := outbox.Add(vaultDir, outbox.OutboxItem{
@@ -139,11 +156,12 @@ echo '{"items":[],"next_cursor":"c1"}'`
 		}
 	}
 
-	// Should remain pending: pEmptyTS, pSameHead, pSkew.
+	// Should remain pending: pEmptyTS, pSameHead, pSkew, pNonReply.
 	for name, id := range map[string]string{
 		"empty-ts":  pEmptyTS.ID,
 		"same-head": pSameHead.ID,
 		"skew":      pSkew.ID,
+		"non-reply": pNonReply.ID,
 	} {
 		if !pendByID[id] {
 			t.Errorf("expected %s offer (%s) to stay pending (guard violation), but it was reconciled", name, id)

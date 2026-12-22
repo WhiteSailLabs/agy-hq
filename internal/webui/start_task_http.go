@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/outbox"
@@ -494,6 +495,20 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 			return
 		}
 
+		// Re-verify verifiedDiscard proposals are still pending immediately before spawning (P1-5).
+		for _, pid := range verifiedDiscard {
+			if _, stillPending := approvals.LoadPendingByID(vaultDir, pid); !stillPending {
+				writeJSON(w, http.StatusConflict, map[string]interface{}{
+					"ok":       false,
+					"conflict": true,
+					"code":     "proposal_already_decided",
+					"error":    "proposal_already_decided",
+					"message":  "Pending draft was already decided — refreshed.",
+				})
+				return
+			}
+		}
+
 		baseSlug, title := buildStartTaskSlugAndTitle(scopeHint, instruction)
 		envelope := buildStartTaskEnvelope(instruction, selectedRefs)
 		const tier = "standard"
@@ -619,9 +634,9 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 		}
 
 		// Failure-safe order (RFC-0045 §5.2): discard linked pending drafts ONLY AFTER task spawn succeeds!
-		var discardedProps []string
+		var discardedProps, raceLostProps []string
 		if len(verifiedDiscard) > 0 {
-			discardedProps, _ = executeDiscardProposals(vaultDir, verifiedDiscard, "Discarded draft — started task "+finalSlug, time.Now().UTC())
+			discardedProps, raceLostProps = executeDiscardProposals(vaultDir, verifiedDiscard, "Discarded draft — started task "+finalSlug, time.Now().UTC())
 		}
 
 		// Independently upsert pins[threadAnchor] = finalSlug on ask cards when all 4 pin guards hold
@@ -638,6 +653,10 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 		}
 
 		finishPreparedMutation(vaultDir, time.Now().UTC())
+		msg := "Started task " + finalSlug
+		if len(raceLostProps) > 0 {
+			msg = "Started task " + finalSlug + " (draft already decided — refreshed)"
+		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"ok":                 true,
 			"id":                 cardID,
@@ -648,7 +667,7 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 			"sourceCardId":       cardID,
 			"pinned":             pinned,
 			"discardedProposals": discardedProps,
-			"message":            "Started task " + finalSlug,
+			"message":            msg,
 		})
 	}
 }

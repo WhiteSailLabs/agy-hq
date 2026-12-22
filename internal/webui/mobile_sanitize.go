@@ -111,22 +111,52 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 		st.Pending = ps
 	}
 
-	// Copy and sanitize NeedsMeView SIGN rows (strict_redacted hides RiskFlags body previews,
-	// forces DirectApproveEligible=false on mobile as defense-in-depth for MC-5, and rebuilds
-	// ActionFeed strictly from sanitized copies so zero desktop pointers or unredacted previews leak — MC-7).
+	// Copy and sanitize NeedsMeView SIGN rows (strict_redacted hides RiskFlags body previews &
+	// donor context text, scrubs Target and Donor host paths, forces DirectApproveEligible=false
+	// on mobile as defense-in-depth for MC-5, and rebuilds ActionFeed strictly from sanitized
+	// copies so zero desktop pointers or unredacted previews leak — MC-7).
 	nmv := in.NeedsMeView
 	riskDonorIDs := make(map[string]bool)
+	sanitizeDonor := func(d *needsme.ItemEntry, redactBody bool) *needsme.ItemEntry {
+		if d == nil {
+			return nil
+		}
+		cd := *d
+		cd.Item.Title = scrubPathText(d.Item.Title)
+		if redactBody {
+			cd.Item.InShort = ""
+			cd.Item.PrepSummary = ""
+			cd.Item.Summary = ""
+			cd.CleanWhyNow = ""
+			cd.LatestUpdate = nil
+		} else {
+			cd.Item.InShort = scrubPathText(d.Item.InShort)
+			cd.Item.PrepSummary = scrubPathText(d.Item.PrepSummary)
+			cd.Item.Summary = scrubPathText(d.Item.Summary)
+			cd.CleanWhyNow = scrubPathText(d.CleanWhyNow)
+			if d.LatestUpdate != nil {
+				cu := *d.LatestUpdate
+				cu.Summary = scrubPathText(cu.Summary)
+				cd.LatestUpdate = &cu
+			}
+		}
+		return &cd
+	}
 	if len(in.NeedsMeView.SignGroups) > 0 {
 		groups := make([]needsme.SignGroup, len(in.NeedsMeView.SignGroups))
 		for i, grp := range in.NeedsMeView.SignGroups {
 			cg := grp
+			groupHasRisk := false
 			if len(grp.Rows) > 0 {
 				rows := make([]needsme.SignCard, len(grp.Rows))
 				for j, r := range grp.Rows {
 					cr := r
 					cr.DirectApproveEligible = false
+					cr.Target = scrubPathText(r.Target)
 					cr.DisplayCommand = scrubPathText(r.DisplayCommand)
-					if strictRedacted && len(r.RiskFlags) > 0 {
+					rowRisk := strictRedacted && len(r.RiskFlags) > 0
+					if rowRisk {
+						groupHasRisk = true
 						cr.BodyPreview = ""
 						if r.Donor != nil {
 							riskDonorIDs[r.Donor.Item.ID] = true
@@ -135,10 +165,12 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 							riskDonorIDs[grp.Donor.Item.ID] = true
 						}
 					}
+					cr.Donor = sanitizeDonor(r.Donor, rowRisk)
 					rows[j] = cr
 				}
 				cg.Rows = rows
 			}
+			cg.Donor = sanitizeDonor(grp.Donor, groupHasRisk)
 			groups[i] = cg
 		}
 		nmv.SignGroups = groups

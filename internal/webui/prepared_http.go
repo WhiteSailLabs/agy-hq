@@ -1011,13 +1011,9 @@ func handlePreparedDraftReply(vaultDir, csrfToken string) http.HandlerFunc {
 			},
 		}
 
-		// Failure-safe order (RFC-0045 §5.2): discard old draft(s) ONLY AFTER all pre-checks
-		// (replyable, revision, LS reachability, circuit breaker, single-flight, draft_in_flight, quota) pass.
-		var discardedProps []string
-		if len(verifiedDiscard) > 0 {
-			discardedProps, _ = executeDiscardProposals(vaultDir, verifiedDiscard, "Discarded draft — owner requested re-draft", now)
-		}
-
+		// Failure-safe order (RFC-0045 §5.2, P0-2): enqueue manual draft event FIRST without
+		// waking daemon yet; if enqueue fails (e.g. concurrent daemon leased an auto-draft ->
+		// ErrDraftAlreadyLeased), the owner's existing pending draft stays 100% untouched.
 		enqEv, _, err := events.EnqueueOrReplacePendingAutoDraft(vaultDir, ev, now)
 		if errors.Is(err, events.ErrDraftAlreadyLeased) {
 			writeJSON(w, http.StatusConflict, map[string]interface{}{
@@ -1032,6 +1028,26 @@ func handlePreparedDraftReply(vaultDir, csrfToken string) http.HandlerFunc {
 			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
 		}
+
+		// Now atomically discard verified pending draft(s). If a concurrent approval already sent
+		// the draft (raceLost non-empty), cleanly archive the newly enqueued draft event without
+		// waking so we never re-draft a reply that was just sent.
+		var discardedProps, raceLostProps []string
+		if len(verifiedDiscard) > 0 {
+			discardedProps, raceLostProps = executeDiscardProposals(vaultDir, verifiedDiscard, "Discarded draft — owner requested re-draft", now)
+			if len(raceLostProps) > 0 {
+				_, _ = events.CompleteIDsWithOutcome(vaultDir, []string{enqEv.ID}, "aborted_proposal_race", now)
+				finishPreparedMutation(vaultDir, now)
+				writeJSON(w, http.StatusConflict, map[string]interface{}{
+					"ok":       false,
+					"conflict": true,
+					"code":     "proposal_already_decided",
+					"error":    "Pending draft was already decided — refreshed.",
+				})
+				return
+			}
+		}
+
 		events.TriggerWake()
 		finishPreparedMutation(vaultDir, now)
 		writeJSON(w, http.StatusAccepted, map[string]interface{}{

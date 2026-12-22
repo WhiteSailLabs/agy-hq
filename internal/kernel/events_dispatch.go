@@ -1072,6 +1072,12 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 					restoreAutoTaskAfterFailedSpawn(vaultDir, prevTask, linkedConvID, failedConvID)
 				}
 			}
+			if isAutoDraft && isQuotaDeferralError(spawnErr) {
+				_, _ = events.CompleteIDsWithOutcome(vaultDir, ids, "quota_skipped", now)
+				metrics.Count(vaultDir, "proactive.funnel.auto_draft_quota_skipped", 1)
+				actions = append(actions, fmt.Sprintf("%s (deferred: auto-draft skipped: %v)", label, spawnErr))
+				continue
+			}
 			newlyDropped, _ := events.DeferBatchOnSpawnError(vaultDir, ids, spawnErr.Error(), isQuotaDeferralError(spawnErr), now)
 			emitDroppedEventAlerts(vaultDir, newlyDropped, now)
 			actions = append(actions, fmt.Sprintf("%s (deferred: %v)", label, spawnErr))

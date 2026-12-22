@@ -418,7 +418,7 @@ func donorContextUpdatedAfter(donor *ItemEntry, propCreatedAt string) (bool, *ou
 		u := donor.Item.Updates[i]
 		if uTS, ok := store.ParseRFC3339(u.At); ok && uTS.After(propTS) {
 			updated = true
-			if latest == nil || uTS.After(latestTS) {
+			if strings.TrimSpace(u.Summary) != "" && (latest == nil || uTS.After(latestTS)) {
 				cp := u
 				latest = &cp
 				latestTS = uTS

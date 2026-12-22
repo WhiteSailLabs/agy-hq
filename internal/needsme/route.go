@@ -1190,6 +1190,10 @@ func deriveViewRouting(
 			if inf, ok := inFlightByCard[dItem.ID]; ok {
 				cpInf := inf
 				grp.DonorInFlight = &cpInf
+				// Fold DonorInFlight into every row's Rev so keyed patching refreshes chips (P1-3).
+				for ri := range grp.Rows {
+					grp.Rows[ri].Rev = appendDerivedDigest(grp.Rows[ri].Rev, grp.Rows[ri].Actions, grp.DonorInFlight, "")
+				}
 			}
 			// Build effectivePendSet omitting this group's own live proposals so idx.planItem
 			// computes real routing Candidates & ThreadAnchor instead of early-returning HasPending=true.
@@ -1675,8 +1679,9 @@ func deriveViewRouting(
 						sec.Slot = "secondary"
 						secondaryAct = &sec
 					case replyable:
-						// ③ replyable -> plain Draft reply
+						// ③ replyable -> non-split Draft reply (never two wide split buttons side by side, P1-2)
 						sec := mkDraft("secondary")
+						sec.Mode = "popover"
 						secondaryAct = &sec
 					case plan.ReuseReader != nil && hasSafeReader(it):
 						// ④ live same-thread reader -> Resume reader
@@ -1685,6 +1690,10 @@ func deriveViewRouting(
 						// ⑤ else -> Deep Research
 						sec := deepResearchAction(it.ID, "secondary")
 						secondaryAct = &sec
+					}
+					if replyable {
+						// Preserve displaced Draft reply in overflow whenever a hard route took Secondary (P1-2).
+						addOvfUnique(mkDraft("overflow"))
 					}
 				case ak == outbox.ActionKindDecision && replyable:
 					// Genuine policy/priority decision: open steering popover directly so owner chooses A vs. B.

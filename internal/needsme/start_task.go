@@ -43,7 +43,7 @@ const (
 func taskVerbForChangeProvider(provider string) string {
 	p := strings.ToLower(strings.TrimSpace(provider))
 	switch p {
-	case "github", "gitlab", "gerrit", "critique", "phabricator", "bitbucket", "pr", "cl", "review", "code-review":
+	case "github", "gitlab", "gerrit", "phabricator", "bitbucket", "pr", "cl", "review", "code-review":
 		return "review"
 	}
 	if strings.Contains(p, "review") || strings.Contains(p, "git") || strings.HasSuffix(p, "-pr") || strings.HasSuffix(p, "-cl") {

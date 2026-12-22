@@ -1143,6 +1143,15 @@ func AutoSettleCorroboratedCards(ctx context.Context, vaultDir string, liveItemM
 		if !strings.EqualFold(strings.TrimSpace(p.ActionType), "connector_offer") {
 			continue
 		}
+		offerAct := ""
+		if p.Metadata != nil {
+			offerAct = strings.ToLower(strings.TrimSpace(p.Metadata["action"]))
+		}
+		switch offerAct {
+		case "reply", "send_reply", "comment":
+		default:
+			continue
+		}
 		c := strings.ToLower(strings.TrimSpace(p.TargetConnector))
 		tk := strings.TrimSpace(p.TargetThreadKey)
 		if c == "" || tk == "" {
@@ -1281,7 +1290,7 @@ func AutoSettleCorroboratedCards(ctx context.Context, vaultDir string, liveItemM
 							}
 						}
 						latestID := strings.TrimSpace(latest.ItemID)
-						if senderMatchesOwnerEmail(latest.Sender, ownerEmail) && latestID != "" && latestID != expectedHead && hasLatestTS && latestTS.After(propCreatedAt) {
+						if senderMatchesOwnerEmail(latest.Sender, ownerEmail) && expectedHead != "" && latestID != "" && latestID != expectedHead && hasLatestTS && latestTS.After(propCreatedAt.Add(externalReplySkewGuard)) {
 							matchedReason = fmt.Sprintf("owner_replied_externally (staged head %s at %s)", latestID, latest.Timestamp)
 						}
 					}
