@@ -967,11 +967,23 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 					roomByID[sp.RoomID] = rm
 				}
 				due, tiers := SelectDiscoveredRoomsForPoll(rooms, discOpts, prevRoomWatermarks.Accounts[aKey], now)
+				wmUpdates := make(map[string]RoomWatermark, len(due))
+				prevAcctWMs := prevRoomWatermarks.Accounts[aKey]
+				for _, r := range rooms {
+					if prev, exists := prevAcctWMs[r.RoomID]; exists {
+						if prev.Name != r.Name || prev.SpaceType != r.SpaceType {
+							prev.Name = r.Name
+							prev.SpaceType = r.SpaceType
+							wmUpdates[r.RoomID] = prev
+						}
+					}
+				}
 				if len(due) == 0 {
 					return rawPollOutcome{
-						target:     tgt,
-						cfgHash:    cfgHash,
-						nextCursor: curAcctState.PollCursor,
+						target:        tgt,
+						cfgHash:       cfgHash,
+						nextCursor:    curAcctState.PollCursor,
+						roomWMUpdates: wmUpdates,
 					}
 				}
 				dueIDs := make([]string, 0, len(due))
@@ -1005,20 +1017,8 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 						}
 					}
 				}
-				// Advance room watermarks ONLY for rooms actually polled without error,
-				// and backfill Name/SpaceType metadata on already-tracked rooms without altering poll timestamps.
+				// Advance room watermarks ONLY for rooms actually polled without error.
 				polledStr := now.UTC().Format(time.RFC3339)
-				wmUpdates := make(map[string]RoomWatermark, len(due))
-				prevAcctWMs := prevRoomWatermarks.Accounts[aKey]
-				for _, r := range rooms {
-					if prev, exists := prevAcctWMs[r.RoomID]; exists {
-						if prev.Name != r.Name || prev.SpaceType != r.SpaceType {
-							prev.Name = r.Name
-							prev.SpaceType = r.SpaceType
-							wmUpdates[r.RoomID] = prev
-						}
-					}
-				}
 				for _, r := range due {
 					if degraded != nil {
 						if _, failed := degraded[r.RoomID]; failed {
