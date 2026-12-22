@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/living"
+	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/store"
@@ -171,8 +172,61 @@ func consoleTemplateFuncs() template.FuncMap {
 		"actionCount": ConsoleActionCount,
 		"defaultTab":  ConsoleDefaultTab,
 		"stateJSON":   StateBootstrapJSON,
+		"add":         func(a, b int) int { return a + b },
 		"sub":         func(a, b int) int { return a - b },
 		"joinComma":   func(s []string) string { return strings.Join(s, ", ") },
+		"taskOriginCards": func(m map[string][]needsme.TaskLinkedCard, slug string) []needsme.TaskLinkedCard {
+			if m == nil {
+				return nil
+			}
+			var out []needsme.TaskLinkedCard
+			for _, c := range m[slug] {
+				if c.Relation == "spawned" {
+					out = append(out, c)
+				}
+			}
+			return out
+		},
+		"taskRoutedCards": func(m map[string][]needsme.TaskLinkedCard, slug string) []needsme.TaskLinkedCard {
+			if m == nil {
+				return nil
+			}
+			var out []needsme.TaskLinkedCard
+			for _, c := range m[slug] {
+				if c.Relation != "spawned" {
+					out = append(out, c)
+				}
+			}
+			return out
+		},
+		"linkedStatusLabel": func(badge string) string {
+			switch badge {
+			case "ready_to_send":
+				return "Ready to send"
+			case "new_update":
+				return "New update"
+			case "action_required":
+				return "Action required"
+			case "in_progress":
+				return "In progress"
+			case "routed":
+				return "Routed"
+			case "handled":
+				return "Handled"
+			default:
+				return badge
+			}
+		},
+		"linkedStatusClass": func(badge string) string {
+			switch badge {
+			case "ready_to_send", "in_progress":
+				return "nm-chip-info"
+			case "new_update", "action_required":
+				return "nm-chip-warn"
+			default:
+				return "nm-chip-muted"
+			}
+		},
 		"dict": func(kv ...interface{}) map[string]interface{} {
 			m := make(map[string]interface{}, len(kv)/2)
 			for i := 0; i+1 < len(kv); i += 2 {

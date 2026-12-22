@@ -1248,63 +1248,96 @@ func deriveViewRouting(
 		}
 	}
 
-	// 2. DECIDE lane: Cases A, B1, B2, B3, C, D, E (RFC-0042 §2.1, strict 1 primary + <=1 secondary + 0 duplicate verbs).
-	for ci := range view.Decide {
-		card := &view.Decide[ci]
-		startedTask := FindActiveSpawnedTask(tasks, tl, card.ID, now)
-		if startedTask != nil {
-			card.ActiveTaskSlug = startedTask.TaskSlug
-			card.ActiveTaskConvID = startedTask.ConversationID
-		}
-		switch card.Kind {
-		case "workspace":
-			if card.Workspace == nil {
-				continue
-			}
+	// 2. DECIDE & InProgress lanes: Cases A, B1, B2, B3, C, D, E + RFC-0046 re-promotion/archived actions
+	// (strict 1 primary + <=1 secondary + 0 duplicate verbs).
+	routeCardSlice := func(cards []Card) {
+		for ci := range cards {
+			card := &cards[ci]
+			startedTask := FindActiveSpawnedTask(tasks, tl, card.ID, now)
 			if startedTask != nil {
-				// Case B1 (workspace): Primary = Open task, Secondary = Open in Work, Overflow = Start another task + Copy workspace.
-				var quiet, ovf []CardAction
-				for _, a := range card.Actions {
-					if a.Slot == "quiet" {
-						quiet = append(quiet, a)
-					} else if a.Slot == "overflow" {
-						ovf = append(ovf, a)
+				card.ActiveTaskSlug = startedTask.TaskSlug
+				card.ActiveTaskConvID = startedTask.ConversationID
+				card.ActiveTaskStatus = startedTask.EffectiveStatus(now)
+				card.ActiveTaskTurns = startedTask.TurnCount
+				card.ActiveTaskUpdated = startedTask.LastUpdatedAt
+			}
+			unlinkCardAct := func() *CardAction {
+				if startedTask == nil {
+					return nil
+				}
+				return &CardAction{
+					Verb: "unlink_card", Label: "Unlink task", Slot: "overflow",
+					Class: "mutate", Origin: "derived",
+					TargetKey: card.ID, TargetSlug: startedTask.TaskSlug,
+				}
+			}
+			switch card.Kind {
+			case "workspace":
+				if card.Workspace == nil {
+					continue
+				}
+				if startedTask != nil {
+					// Case B1 (workspace): Primary = Open task, Secondary = Open in Work, Overflow = Unlink task + Start another task + Copy workspace.
+					var quiet, ovf []CardAction
+					for _, a := range card.Actions {
+						if a.Slot == "quiet" {
+							quiet = append(quiet, a)
+						} else if a.Slot == "overflow" {
+							ovf = append(ovf, a)
+						}
 					}
-				}
-				rebuilt := []CardAction{
-					{
-						Verb:       "open_task",
-						Label:      "Open task",
-						Slot:       "primary",
-						Class:      "nav",
-						Origin:     "derived",
-						Mode:       "client_nav",
-						TargetSlug: startedTask.TaskSlug,
-						TargetKey:  startedTask.ConversationID,
-					},
-					{
-						Verb:      "open_in_work",
-						Label:     "Open in Work",
-						Slot:      "secondary",
-						Class:     "nav",
-						Origin:    "builtin",
-						TargetKey: card.Workspace.Key,
-					},
-				}
-				rebuilt = append(rebuilt, quiet...)
-				rebuilt = append(rebuilt, startTaskAction(card.ID, "allow_another", "overflow", "Start another task"))
-				rebuilt = append(rebuilt, ovf...)
-				card.Actions = rebuilt
-				card.MatchSummary = "started task (" + startedTask.TaskSlug + ")"
-				card.MatchedSlug = startedTask.TaskSlug
-			} else {
-				wsSlug := strings.TrimSpace(card.Workspace.WriterTask)
-				if et := idx.bySlug[wsSlug]; et != nil && !et.isReader {
-					// Case E with live writer task: replace Start task in secondary with Open <writer-task>.
-					replaced := false
-					for ai := range card.Actions {
-						if card.Actions[ai].Slot == "secondary" {
-							card.Actions[ai] = CardAction{
+					rebuilt := []CardAction{
+						{
+							Verb:       "open_task",
+							Label:      "Open task",
+							Slot:       "primary",
+							Class:      "nav",
+							Origin:     "derived",
+							Mode:       "client_nav",
+							TargetSlug: startedTask.TaskSlug,
+							TargetKey:  startedTask.ConversationID,
+						},
+						{
+							Verb:      "open_in_work",
+							Label:     "Open in Work",
+							Slot:      "secondary",
+							Class:     "nav",
+							Origin:    "builtin",
+							TargetKey: card.Workspace.Key,
+						},
+					}
+					rebuilt = append(rebuilt, quiet...)
+					if ul := unlinkCardAct(); ul != nil {
+						rebuilt = append(rebuilt, *ul)
+					}
+					rebuilt = append(rebuilt, startTaskAction(card.ID, "allow_another", "overflow", "Start another task"))
+					rebuilt = append(rebuilt, ovf...)
+					card.Actions = rebuilt
+					card.MatchSummary = "started task (" + startedTask.TaskSlug + ")"
+					card.MatchedSlug = startedTask.TaskSlug
+				} else {
+					wsSlug := strings.TrimSpace(card.Workspace.WriterTask)
+					if et := idx.bySlug[wsSlug]; et != nil && !et.isReader {
+						// Case E with live writer task: replace Start task in secondary with Open <writer-task>.
+						replaced := false
+						for ai := range card.Actions {
+							if card.Actions[ai].Slot == "secondary" {
+								card.Actions[ai] = CardAction{
+									Verb:       "open_task",
+									Label:      "Open " + displayTaskLabel(et),
+									Slot:       "secondary",
+									Class:      "nav",
+									Origin:     "derived",
+									Mode:       "client_nav",
+									TargetSlug: et.slug,
+									TargetKey:  et.convID,
+								}
+								replaced = true
+								break
+							}
+						}
+						if !replaced {
+							card.Actions = append(card.Actions, CardAction{
 								Verb:       "open_task",
 								Label:      "Open " + displayTaskLabel(et),
 								Slot:       "secondary",
@@ -1313,497 +1346,570 @@ func deriveViewRouting(
 								Mode:       "client_nav",
 								TargetSlug: et.slug,
 								TargetKey:  et.convID,
-							}
-							replaced = true
-							break
+							})
+						}
+						card.MatchSummary = "writer task (" + displayTaskLabel(et) + ")"
+						card.MatchedSlug = et.slug
+						view.WouldRoute = append(view.WouldRoute, WouldRouteRow{
+							CardID:   card.ID,
+							Lane:     "DECIDE",
+							Title:    card.Title,
+							TaskSlug: et.slug,
+							Tier:     "hard",
+							Reason:   "workspace writer task",
+							Verb:     "open_task",
+							Mode:     "client_nav",
+						})
+					}
+				}
+			case "wait":
+				if startedTask != nil {
+					// Case B1 (wait): Primary = Open task, Secondary = Open goal in Work, Overflow = expired reply (if any) + Unlink task + Start another task + Open space + Copy ID.
+					var quiet, ovf []CardAction
+					var restageAct *CardAction
+					for _, a := range card.Actions {
+						switch {
+						case a.Verb == "restage_proposal":
+							cp := a
+							cp.Slot = "overflow"
+							restageAct = &cp
+						case a.Slot == "quiet":
+							quiet = append(quiet, a)
+						case a.Slot == "overflow" && a.Verb != "start_task":
+							ovf = append(ovf, a)
 						}
 					}
-					if !replaced {
-						card.Actions = append(card.Actions, CardAction{
+					goalTarget := ""
+					if card.Wait != nil {
+						goalTarget = "goal:" + card.Wait.GoalSlug
+					}
+					rebuilt := []CardAction{
+						{
 							Verb:       "open_task",
-							Label:      "Open " + displayTaskLabel(et),
-							Slot:       "secondary",
+							Label:      "Open task",
+							Slot:       "primary",
 							Class:      "nav",
 							Origin:     "derived",
 							Mode:       "client_nav",
-							TargetSlug: et.slug,
-							TargetKey:  et.convID,
-						})
+							TargetSlug: startedTask.TaskSlug,
+							TargetKey:  startedTask.ConversationID,
+						},
+						{
+							Verb:      "open_in_work",
+							Label:     "Open goal in Work",
+							Slot:      "secondary",
+							Class:     "nav",
+							Origin:    "builtin",
+							TargetKey: goalTarget,
+						},
 					}
-					card.MatchSummary = "writer task (" + displayTaskLabel(et) + ")"
-					card.MatchedSlug = et.slug
-					view.WouldRoute = append(view.WouldRoute, WouldRouteRow{
-						CardID:   card.ID,
-						Lane:     "DECIDE",
-						Title:    card.Title,
-						TaskSlug: et.slug,
-						Tier:     "hard",
-						Reason:   "workspace writer task",
-						Verb:     "open_task",
-						Mode:     "client_nav",
-					})
-				}
-			}
-		case "wait":
-			if startedTask != nil {
-				// Case B1 (wait): Primary = Open task, Secondary = Open goal in Work, Overflow = expired reply (if any) + Start another task + Open space + Copy ID.
-				var quiet, ovf []CardAction
-				var restageAct *CardAction
-				for _, a := range card.Actions {
-					switch {
-					case a.Verb == "restage_proposal":
-						cp := a
-						cp.Slot = "overflow"
-						restageAct = &cp
-					case a.Slot == "quiet":
-						quiet = append(quiet, a)
-					case a.Slot == "overflow" && a.Verb != "start_task":
-						ovf = append(ovf, a)
+					rebuilt = append(rebuilt, quiet...)
+					if restageAct != nil {
+						rebuilt = append(rebuilt, *restageAct)
 					}
+					if ul := unlinkCardAct(); ul != nil {
+						rebuilt = append(rebuilt, *ul)
+					}
+					rebuilt = append(rebuilt, startTaskAction(card.ID, "allow_another", "overflow", "Start another task"))
+					rebuilt = append(rebuilt, ovf...)
+					card.Actions = rebuilt
+					card.MatchSummary = "started task (" + startedTask.TaskSlug + ")"
+					card.MatchedSlug = startedTask.TaskSlug
+				} else if card.TaskNotice == TaskNoticeArchivedNoReply {
+					// Archived unengaged task on wait card: Primary = Done (mark_replied), Secondary = Start task.
+					var quiet, ovf []CardAction
+					for _, a := range card.Actions {
+						if a.Slot == "quiet" && a.Verb != "mark_replied" {
+							quiet = append(quiet, a)
+						} else if a.Slot == "overflow" && a.Verb != "start_task" {
+							ovf = append(ovf, a)
+						}
+					}
+					rebuilt := []CardAction{
+						{Verb: "mark_replied", Label: "Done", Slot: "primary", Class: "mutate", Origin: "builtin", TargetKey: card.ID},
+						startTaskAction(card.ID, "wait", "secondary", "Start task"),
+					}
+					rebuilt = append(rebuilt, quiet...)
+					rebuilt = append(rebuilt, ovf...)
+					card.Actions = rebuilt
 				}
-				goalTarget := ""
 				if card.Wait != nil {
-					goalTarget = "goal:" + card.Wait.GoalSlug
-				}
-				rebuilt := []CardAction{
-					{
-						Verb:       "open_task",
-						Label:      "Open task",
-						Slot:       "primary",
-						Class:      "nav",
-						Origin:     "derived",
-						Mode:       "client_nav",
-						TargetSlug: startedTask.TaskSlug,
-						TargetKey:  startedTask.ConversationID,
-					},
-					{
-						Verb:      "open_in_work",
-						Label:     "Open goal in Work",
-						Slot:      "secondary",
-						Class:     "nav",
-						Origin:    "builtin",
-						TargetKey: goalTarget,
-					},
-				}
-				rebuilt = append(rebuilt, quiet...)
-				if restageAct != nil {
-					rebuilt = append(rebuilt, *restageAct)
-				}
-				rebuilt = append(rebuilt, startTaskAction(card.ID, "allow_another", "overflow", "Start another task"))
-				rebuilt = append(rebuilt, ovf...)
-				card.Actions = rebuilt
-				card.MatchSummary = "started task (" + startedTask.TaskSlug + ")"
-				card.MatchedSlug = startedTask.TaskSlug
-			}
-			if card.Wait != nil {
-				if g, ok := idx.goalBySlug[strings.TrimSpace(card.Wait.GoalSlug)]; ok {
-					if sp := strings.TrimSpace(g.SpaceSlug); sp != "" {
-						card.Actions = insertOverflowBeforeCopyID(card.Actions, []CardAction{{
-							Verb: "open_space", Label: "Open space", Slot: "overflow",
-							Class: "nav", Origin: "derived", Mode: "client_nav",
-							TargetKey: "/living-spaces/" + sp,
-						}})
+					if g, ok := idx.goalBySlug[strings.TrimSpace(card.Wait.GoalSlug)]; ok {
+						if sp := strings.TrimSpace(g.SpaceSlug); sp != "" {
+							card.Actions = insertOverflowBeforeCopyID(card.Actions, []CardAction{{
+								Verb: "open_space", Label: "Open space", Slot: "overflow",
+								Class: "nav", Origin: "derived", Mode: "client_nav",
+								TargetKey: "/living-spaces/" + sp,
+							}})
+						}
 					}
 				}
-			}
-		case "ask":
-			if card.Item == nil {
-				continue
-			}
-			it := *card.Item
-			var storedCons []CardAction
-			var quietActs, extraEvActs []CardAction
-			var muteAct, copyAct *CardAction
-			for _, a := range card.Actions {
-				switch {
-				case a.Origin == "stored" && a.Verb == "outbox_act":
-					storedCons = append(storedCons, a)
-				case a.Slot == "quiet":
-					quietActs = append(quietActs, a)
-				case a.Verb == "open_source":
-					extraEvActs = append(extraEvActs, a)
-				case a.Verb == "mute_pulse":
-					cp := a
-					muteAct = &cp
-				case a.Verb == "copy_id":
-					cp := a
-					copyAct = &cp
-				}
-			}
-			hasLiveCons := len(storedCons) > 0
-			plan := idx.planItem(it, "DECIDE", hasLiveCons, pendingSet, forwardedTo, tl)
-			for _, u := range plan.UnmatchedChanges {
-				unmatchedSet[u] = true
-			}
-			if plan.MatchSummary != "" {
-				card.MatchSummary = plan.MatchSummary
-				card.MatchedSlug = plan.MatchedSlug
-				card.MatchedAnchor = plan.MatchedAnchor
-				card.MatchTier = plan.MatchTier
-			}
-			if len(plan.Candidates) > 0 {
-				card.RouteCandidates = plan.Candidates
-			}
-			if plan.ReuseReader != nil && plan.WouldRoute == nil {
-				view.WouldRoute = append(view.WouldRoute, WouldRouteRow{
-					CardID: card.ID, Lane: "DECIDE", Title: card.Title, Tainted: true,
-					TaskSlug: plan.ReuseReader.TaskSlug, Tier: "reader",
-					Reason: "existing same-thread reader", Anchor: plan.ThreadAnchor,
-					Verb: "resume_review", Mode: "direct",
-				})
-			}
-			if plan.WouldRoute != nil {
-				view.WouldRoute = append(view.WouldRoute, *plan.WouldRoute)
-			}
-
-			var replySpec ReplyOfferSpec
-			replyable := false
-			if !plan.HasPending && strings.TrimSpace(it.Connector) != "" && strings.TrimSpace(it.ThreadKey) != "" {
-				replySpec, replyable = ResolveReplyOfferForItemFromConnectors(conns, it)
-			}
-			var sourceET *eligibleTask
-			if !it.Tainted && strings.TrimSpace(it.SourceConvID) != "" {
-				if et := idx.byConv[strings.ToLower(strings.TrimSpace(it.SourceConvID))]; et != nil && !et.isReader {
-					sourceET = et
-					if plan.MatchedSlug == "" {
-						card.MatchSummary = "source task (" + displayTaskLabel(et) + ")"
-						card.MatchedSlug = et.slug
-					}
-				}
-			}
-			var openSpaceAct *CardAction
-			for _, gCand := range []string{strings.TrimSpace(it.Scope), strings.TrimPrefix(strings.TrimSpace(it.EntityKey), "goal:")} {
-				if gCand == "" {
+			case "ask":
+				if card.Item == nil {
 					continue
 				}
-				if g, ok := idx.goalBySlug[gCand]; ok && strings.TrimSpace(g.SpaceSlug) != "" {
-					openSpaceAct = &CardAction{
-						Verb: "open_space", Label: "Open space", Slot: "overflow",
-						Class: "nav", Origin: "derived", Mode: "client_nav",
-						TargetKey: "/living-spaces/" + strings.TrimSpace(g.SpaceSlug),
+				it := *card.Item
+				var storedCons []CardAction
+				var quietActs, extraEvActs []CardAction
+				var muteAct, copyAct *CardAction
+				for _, a := range card.Actions {
+					switch {
+					case a.Origin == "stored" && a.Verb == "outbox_act":
+						storedCons = append(storedCons, a)
+					case a.Slot == "quiet":
+						quietActs = append(quietActs, a)
+					case a.Verb == "open_source":
+						extraEvActs = append(extraEvActs, a)
+					case a.Verb == "mute_pulse":
+						cp := a
+						muteAct = &cp
+					case a.Verb == "copy_id":
+						cp := a
+						copyAct = &cp
 					}
-					break
 				}
-			}
+				hasLiveCons := len(storedCons) > 0
+				plan := idx.planItem(it, "DECIDE", hasLiveCons, pendingSet, forwardedTo, tl)
+				for _, u := range plan.UnmatchedChanges {
+					unmatchedSet[u] = true
+				}
+				if plan.MatchSummary != "" {
+					card.MatchSummary = plan.MatchSummary
+					card.MatchedSlug = plan.MatchedSlug
+					card.MatchedAnchor = plan.MatchedAnchor
+					card.MatchTier = plan.MatchTier
+				}
+				if len(plan.Candidates) > 0 {
+					card.RouteCandidates = plan.Candidates
+				}
+				if plan.ReuseReader != nil && plan.WouldRoute == nil {
+					view.WouldRoute = append(view.WouldRoute, WouldRouteRow{
+						CardID: card.ID, Lane: "DECIDE", Title: card.Title, Tainted: true,
+						TaskSlug: plan.ReuseReader.TaskSlug, Tier: "reader",
+						Reason: "existing same-thread reader", Anchor: plan.ThreadAnchor,
+						Verb: "resume_review", Mode: "direct",
+					})
+				}
+				if plan.WouldRoute != nil {
+					view.WouldRoute = append(view.WouldRoute, *plan.WouldRoute)
+				}
 
-			mkDraft := func(slot string) CardAction {
-				return CardAction{
-					Verb: "draft_reply", Label: replySpec.Label, Slot: slot,
-					Class: "mutate", Origin: "derived", TargetKey: it.ID,
+				var replySpec ReplyOfferSpec
+				replyable := false
+				if !plan.HasPending && strings.TrimSpace(it.Connector) != "" && strings.TrimSpace(it.ThreadKey) != "" {
+					replySpec, replyable = ResolveReplyOfferForItemFromConnectors(conns, it)
 				}
-			}
-			mkReader := func(slot string) *CardAction {
-				if !hasSafeReader(it) {
-					return nil
+				var sourceET *eligibleTask
+				if !it.Tainted && strings.TrimSpace(it.SourceConvID) != "" {
+					if et := idx.byConv[strings.ToLower(strings.TrimSpace(it.SourceConvID))]; et != nil && !et.isReader {
+						sourceET = et
+						if plan.MatchedSlug == "" {
+							card.MatchSummary = "source task (" + displayTaskLabel(et) + ")"
+							card.MatchedSlug = et.slug
+						}
+					}
 				}
-				if plan.ReuseReader != nil {
+				var openSpaceAct *CardAction
+				for _, gCand := range []string{strings.TrimSpace(it.Scope), strings.TrimPrefix(strings.TrimSpace(it.EntityKey), "goal:")} {
+					if gCand == "" {
+						continue
+					}
+					if g, ok := idx.goalBySlug[gCand]; ok && strings.TrimSpace(g.SpaceSlug) != "" {
+						openSpaceAct = &CardAction{
+							Verb: "open_space", Label: "Open space", Slot: "overflow",
+							Class: "nav", Origin: "derived", Mode: "client_nav",
+							TargetKey: "/living-spaces/" + strings.TrimSpace(g.SpaceSlug),
+						}
+						break
+					}
+				}
+
+				mkDraft := func(slot string) CardAction {
+					return CardAction{
+						Verb: "draft_reply", Label: replySpec.Label, Slot: slot,
+						Class: "mutate", Origin: "derived", TargetKey: it.ID,
+					}
+				}
+				mkReader := func(slot string) *CardAction {
+					if !hasSafeReader(it) {
+						return nil
+					}
+					if plan.ReuseReader != nil {
+						return &CardAction{
+							Verb: "resume_review", Label: "Resume reader", Slot: slot,
+							Class: "nav", Origin: "derived", Mode: "direct",
+							TargetSlug: plan.ReuseReader.TaskSlug, TargetKey: it.ID,
+							StaticCLI: "Review prepared item " + it.ID,
+						}
+					}
 					return &CardAction{
-						Verb: "resume_review", Label: "Resume reader", Slot: slot,
-						Class: "nav", Origin: "derived", Mode: "direct",
-						TargetSlug: plan.ReuseReader.TaskSlug, TargetKey: it.ID,
+						Verb: "open_thread", Label: "Safe reader", Slot: slot,
+						Class: "nav", Origin: "builtin", TargetKey: it.ID,
 						StaticCLI: "Review prepared item " + it.ID,
 					}
 				}
-				return &CardAction{
-					Verb: "open_thread", Label: "Safe reader", Slot: slot,
-					Class: "nav", Origin: "builtin", TargetKey: it.ID,
-					StaticCLI: "Review prepared item " + it.ID,
-				}
-			}
-			var primaryAct CardAction
-			var secondaryAct *CardAction
-			var overflowActs []CardAction
+				var primaryAct CardAction
+				var secondaryAct *CardAction
+				var overflowActs []CardAction
 
-			addOvfUnique := func(a CardAction) {
-				a.Slot = "overflow"
-				if primaryAct.Verb == a.Verb && primaryAct.TargetSlug == a.TargetSlug && primaryAct.OptionID == a.OptionID {
-					return
-				}
-				if secondaryAct != nil && secondaryAct.Verb == a.Verb && secondaryAct.TargetSlug == a.TargetSlug && secondaryAct.OptionID == a.OptionID {
-					return
-				}
-				for _, ex := range overflowActs {
-					if ex.Verb == a.Verb && ex.TargetSlug == a.TargetSlug && ex.OptionID == a.OptionID && ex.TargetKey == a.TargetKey {
+				addOvfUnique := func(a CardAction) {
+					a.Slot = "overflow"
+					if primaryAct.Verb == a.Verb && primaryAct.TargetSlug == a.TargetSlug && primaryAct.OptionID == a.OptionID {
 						return
 					}
-				}
-				overflowActs = append(overflowActs, a)
-			}
-
-			switch {
-			case hasLiveCons:
-				// Case A: Stored consequential DecisionOption.
-				primaryAct = storedCons[0]
-				primaryAct.Slot = "primary"
-				if plan.Primary != nil {
-					sec := *plan.Primary
-					sec.Slot = "secondary"
-					secondaryAct = &sec
-				} else if plan.Secondary != nil && (plan.MatchTier == "pinned" || plan.MatchTier == "hard") {
-					sec := *plan.Secondary
-					sec.Slot = "secondary"
-					secondaryAct = &sec
-				} else {
-					sec := startTaskAction(it.ID, "ask", "secondary", "Start task")
-					secondaryAct = &sec
-				}
-				for _, extra := range storedCons[1:] {
-					addOvfUnique(extra)
-				}
-				if startedTask != nil {
-					addOvfUnique(CardAction{
-						Verb: "open_task", Label: "Open task", Slot: "overflow",
-						Class: "nav", Origin: "derived", Mode: "client_nav",
-						TargetSlug: startedTask.TaskSlug, TargetKey: startedTask.ConversationID,
-					})
-				} else {
-					addOvfUnique(startTaskAction(it.ID, "ask", "overflow", "Start task"))
-				}
-				if replyable {
-					addOvfUnique(mkDraft("overflow"))
-				}
-				for _, oa := range plan.Overflow {
-					addOvfUnique(oa)
-				}
-				addOvfUnique(deepResearchAction(it.ID, "overflow"))
-				if rAct := mkReader("overflow"); rAct != nil {
-					addOvfUnique(*rAct)
-				}
-
-			case startedTask != nil:
-				// Case B1: Live task started from this card (D1: card stays open with Open task primary).
-				primaryAct = CardAction{
-					Verb: "open_task", Label: "Open task", Slot: "primary",
-					Class: "nav", Origin: "derived", Mode: "client_nav",
-					TargetSlug: startedTask.TaskSlug, TargetKey: startedTask.ConversationID,
-				}
-				if replyable {
-					sec := mkDraft("secondary")
-					secondaryAct = &sec
-				} else {
-					sec := deepResearchAction(it.ID, "secondary")
-					secondaryAct = &sec
-				}
-				routeMode := "direct"
-				if it.Tainted {
-					routeMode = "popover_note"
-				}
-				addOvfUnique(CardAction{
-					Verb: "route_to_task", Label: "Send note to " + startedTask.TaskSlug, Slot: "overflow",
-					Class: "mutate", Origin: "derived", Mode: routeMode, Tier: "pinned",
-					TargetSlug: startedTask.TaskSlug, TargetKey: it.ID,
-				})
-				if len(plan.AllowedTargets) > 0 {
-					addOvfUnique(CardAction{
-						Verb: "route_pick", Label: "Route to… ▾", Slot: "overflow",
-						Class: "mutate", Origin: "derived", TargetKey: it.ID,
-					})
-				}
-				addOvfUnique(deepResearchAction(it.ID, "overflow"))
-				if rAct := mkReader("overflow"); rAct != nil {
-					addOvfUnique(*rAct)
-				}
-				addOvfUnique(startTaskAction(it.ID, "allow_another", "overflow", "Start another task"))
-				if card.MatchSummary == "" {
-					card.MatchSummary = "started task (" + startedTask.TaskSlug + ")"
-					card.MatchedSlug = startedTask.TaskSlug
-				}
-
-			case plan.Primary != nil:
-				// Case B2: Pinned to another active task (no started task).
-				primaryAct = *plan.Primary
-				primaryAct.Slot = "primary"
-				switch {
-				case replyable:
-					sec := mkDraft("secondary")
-					secondaryAct = &sec
-				case plan.ReuseReader != nil && hasSafeReader(it):
-					secondaryAct = mkReader("secondary")
-				default:
-					sec := startTaskAction(it.ID, "ask", "secondary", "Start task")
-					secondaryAct = &sec
-				}
-				addOvfUnique(startTaskAction(it.ID, "ask", "overflow", "Start task"))
-				for _, oa := range plan.Overflow {
-					addOvfUnique(oa)
-				}
-				addOvfUnique(deepResearchAction(it.ID, "overflow"))
-				if rAct := mkReader("overflow"); rAct != nil {
-					addOvfUnique(*rAct)
-				}
-
-			case sourceET != nil:
-				// Case B3: Untainted card emitted by live task (SourceConvID).
-				primaryAct = CardAction{
-					Verb: "open_task", Label: "Open " + displayTaskLabel(sourceET), Slot: "primary",
-					Class: "nav", Origin: "derived", Mode: "client_nav",
-					TargetSlug: sourceET.slug, TargetKey: sourceET.convID,
-				}
-				if replyable {
-					sec := mkDraft("secondary")
-					secondaryAct = &sec
-				} else {
-					sec := startTaskAction(it.ID, "ask", "secondary", "Start task")
-					secondaryAct = &sec
-				}
-				addOvfUnique(startTaskAction(it.ID, "ask", "overflow", "Start task"))
-				for _, oa := range plan.Overflow {
-					addOvfUnique(oa)
-				}
-				addOvfUnique(deepResearchAction(it.ID, "overflow"))
-
-			default:
-				// Case C: Action-Kind-Aware Unpinned Open Ask (RFC-0045 §4.2).
-				// Split presets live strictly in the Primary slot (never duplicate start_task in Overflow).
-				ak := strings.ToLower(strings.TrimSpace(it.ActionKind))
-				mkStartPrimary := func() CardAction {
-					if card.StartTaskPreset != nil {
-						return CardAction{
-							Verb:      "start_task",
-							Label:     card.StartTaskPreset.Label,
-							Slot:      "primary",
-							Class:     "mutate",
-							Origin:    "builtin",
-							Mode:      "preset",
-							TargetKey: fmt.Sprintf("%d:%s", card.StartTaskPreset.RefIndex, card.StartTaskPreset.Verb),
+					if secondaryAct != nil && secondaryAct.Verb == a.Verb && secondaryAct.TargetSlug == a.TargetSlug && secondaryAct.OptionID == a.OptionID {
+						return
+					}
+					for _, ex := range overflowActs {
+						if ex.Verb == a.Verb && ex.TargetSlug == a.TargetSlug && ex.OptionID == a.OptionID && ex.TargetKey == a.TargetKey {
+							return
 						}
 					}
-					return startTaskAction(it.ID, "ask", "primary", "Start task")
+					overflowActs = append(overflowActs, a)
 				}
+
 				switch {
-				case ak == outbox.ActionKindTask || !replyable:
-					primaryAct = mkStartPrimary()
-					switch {
-					case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_to_task":
-						// ① unique hard -> Send to <slug>
+				case hasLiveCons:
+					// Case A: Stored consequential DecisionOption.
+					primaryAct = storedCons[0]
+					primaryAct.Slot = "primary"
+					if plan.Primary != nil {
+						sec := *plan.Primary
+						sec.Slot = "secondary"
+						secondaryAct = &sec
+					} else if plan.Secondary != nil && (plan.MatchTier == "pinned" || plan.MatchTier == "hard") {
 						sec := *plan.Secondary
 						sec.Slot = "secondary"
 						secondaryAct = &sec
-					case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_pick":
-						// ② multi-hard tie -> Route to… ▾
-						sec := *plan.Secondary
-						sec.Slot = "secondary"
+					} else {
+						sec := startTaskAction(it.ID, "ask", "secondary", "Start task")
 						secondaryAct = &sec
-					case replyable:
-						// ③ replyable -> non-split Draft reply (never two wide split buttons side by side)
+					}
+					for _, extra := range storedCons[1:] {
+						addOvfUnique(extra)
+					}
+					if startedTask != nil {
+						addOvfUnique(CardAction{
+							Verb: "open_task", Label: "Open task", Slot: "overflow",
+							Class: "nav", Origin: "derived", Mode: "client_nav",
+							TargetSlug: startedTask.TaskSlug, TargetKey: startedTask.ConversationID,
+						})
+						if ul := unlinkCardAct(); ul != nil {
+							addOvfUnique(*ul)
+						}
+					} else {
+						addOvfUnique(startTaskAction(it.ID, "ask", "overflow", "Start task"))
+					}
+					if replyable {
+						addOvfUnique(mkDraft("overflow"))
+					}
+					for _, oa := range plan.Overflow {
+						addOvfUnique(oa)
+					}
+					addOvfUnique(deepResearchAction(it.ID, "overflow"))
+					if rAct := mkReader("overflow"); rAct != nil {
+						addOvfUnique(*rAct)
+					}
+
+				case startedTask != nil && card.TaskNotice == TaskNoticeNewUpdate:
+					// RFC-0046 §4.2 Re-promoted 1:1 card with new inbound reply: Primary = Send update to <slug>, Secondary = Open task.
+					routeMode := "direct"
+					if it.Tainted {
+						routeMode = "popover_note"
+					}
+					primaryAct = CardAction{
+						Verb: "route_to_task", Label: "Send update to " + startedTask.TaskSlug, Slot: "primary",
+						Class: "mutate", Origin: "derived", Mode: routeMode, Tier: "pinned",
+						TargetSlug: startedTask.TaskSlug, TargetKey: it.ID,
+					}
+					sec := CardAction{
+						Verb: "open_task", Label: "Open task", Slot: "secondary",
+						Class: "nav", Origin: "derived", Mode: "client_nav",
+						TargetSlug: startedTask.TaskSlug, TargetKey: startedTask.ConversationID,
+					}
+					secondaryAct = &sec
+					if replyable {
+						addOvfUnique(mkDraft("overflow"))
+					}
+					if len(plan.AllowedTargets) > 0 {
+						addOvfUnique(CardAction{
+							Verb: "route_pick", Label: "Route to… ▾", Slot: "overflow",
+							Class: "mutate", Origin: "derived", TargetKey: it.ID,
+						})
+					}
+					addOvfUnique(deepResearchAction(it.ID, "overflow"))
+					if rAct := mkReader("overflow"); rAct != nil {
+						addOvfUnique(*rAct)
+					}
+					if ul := unlinkCardAct(); ul != nil {
+						addOvfUnique(*ul)
+					}
+					addOvfUnique(startTaskAction(it.ID, "allow_another", "overflow", "Start another task"))
+					if card.MatchSummary == "" {
+						card.MatchSummary = "started task (" + startedTask.TaskSlug + ")"
+						card.MatchedSlug = startedTask.TaskSlug
+					}
+
+				case startedTask != nil:
+					// Case B1: Live task started from this card (In Progress drawer or re-promoted stalled/overdue).
+					primaryAct = CardAction{
+						Verb: "open_task", Label: "Open task", Slot: "primary",
+						Class: "nav", Origin: "derived", Mode: "client_nav",
+						TargetSlug: startedTask.TaskSlug, TargetKey: startedTask.ConversationID,
+					}
+					if replyable {
 						sec := mkDraft("secondary")
-						sec.Mode = "popover"
 						secondaryAct = &sec
-					case plan.ReuseReader != nil && hasSafeReader(it):
-						// ④ live same-thread reader -> Resume reader
-						secondaryAct = mkReader("secondary")
-					default:
-						// ⑤ else -> Deep Research
+					} else {
 						sec := deepResearchAction(it.ID, "secondary")
 						secondaryAct = &sec
 					}
+					routeMode := "direct"
+					if it.Tainted {
+						routeMode = "popover_note"
+					}
+					addOvfUnique(CardAction{
+						Verb: "route_to_task", Label: "Send note to " + startedTask.TaskSlug, Slot: "overflow",
+						Class: "mutate", Origin: "derived", Mode: routeMode, Tier: "pinned",
+						TargetSlug: startedTask.TaskSlug, TargetKey: it.ID,
+					})
+					if len(plan.AllowedTargets) > 0 {
+						addOvfUnique(CardAction{
+							Verb: "route_pick", Label: "Route to… ▾", Slot: "overflow",
+							Class: "mutate", Origin: "derived", TargetKey: it.ID,
+						})
+					}
+					addOvfUnique(deepResearchAction(it.ID, "overflow"))
+					if rAct := mkReader("overflow"); rAct != nil {
+						addOvfUnique(*rAct)
+					}
+					if ul := unlinkCardAct(); ul != nil {
+						addOvfUnique(*ul)
+					}
+					addOvfUnique(startTaskAction(it.ID, "allow_another", "overflow", "Start another task"))
+					if card.MatchSummary == "" {
+						card.MatchSummary = "started task (" + startedTask.TaskSlug + ")"
+						card.MatchedSlug = startedTask.TaskSlug
+					}
+
+				case card.TaskNotice == TaskNoticeArchivedNoReply:
+					// RFC-0046 §4.2 Archived unengaged task: Primary = Done, Secondary = Start task.
+					primaryAct = CardAction{
+						Verb: "resolve_item", Label: "Done", Slot: "primary",
+						Class: "mutate", Origin: "builtin", TargetKey: it.ID,
+					}
+					sec := startTaskAction(it.ID, "ask", "secondary", "Start task")
+					secondaryAct = &sec
+					// Remove duplicate resolve_item from quietActs so Done renders cleanly once in Primary.
+					filteredQuiet := make([]CardAction, 0, len(quietActs))
+					for _, qa := range quietActs {
+						if qa.Verb != "resolve_item" {
+							filteredQuiet = append(filteredQuiet, qa)
+						}
+					}
+					quietActs = filteredQuiet
 					if replyable {
-						// Preserve displaced Draft reply in overflow whenever a hard route took Secondary.
 						addOvfUnique(mkDraft("overflow"))
 					}
-				case ak == outbox.ActionKindDecision && replyable:
-					// Genuine policy/priority decision: open steering popover directly so owner chooses A vs. B.
-					primaryAct = mkDraft("primary")
-					primaryAct.Mode = "popover"
-					primaryAct.Label += "…"
+					for _, oa := range plan.Overflow {
+						addOvfUnique(oa)
+					}
+					addOvfUnique(deepResearchAction(it.ID, "overflow"))
+					if rAct := mkReader("overflow"); rAct != nil {
+						addOvfUnique(*rAct)
+					}
+
+				case plan.Primary != nil:
+					// Case B2: Pinned to another active task (no started task).
+					primaryAct = *plan.Primary
+					primaryAct.Slot = "primary"
 					switch {
-					case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_to_task":
-						sec := *plan.Secondary
-						sec.Slot = "secondary"
+					case replyable:
+						sec := mkDraft("secondary")
 						secondaryAct = &sec
-					case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_pick":
-						sec := *plan.Secondary
-						sec.Slot = "secondary"
-						secondaryAct = &sec
+					case plan.ReuseReader != nil && hasSafeReader(it):
+						secondaryAct = mkReader("secondary")
 					default:
 						sec := startTaskAction(it.ID, "ask", "secondary", "Start task")
 						secondaryAct = &sec
 					}
 					addOvfUnique(startTaskAction(it.ID, "ask", "overflow", "Start task"))
+					for _, oa := range plan.Overflow {
+						addOvfUnique(oa)
+					}
+					addOvfUnique(deepResearchAction(it.ID, "overflow"))
+					if rAct := mkReader("overflow"); rAct != nil {
+						addOvfUnique(*rAct)
+					}
+
+				case sourceET != nil:
+					// Case B3: Untainted card emitted by live task (SourceConvID).
+					primaryAct = CardAction{
+						Verb: "open_task", Label: "Open " + displayTaskLabel(sourceET), Slot: "primary",
+						Class: "nav", Origin: "derived", Mode: "client_nav",
+						TargetSlug: sourceET.slug, TargetKey: sourceET.convID,
+					}
+					if replyable {
+						sec := mkDraft("secondary")
+						secondaryAct = &sec
+					} else {
+						sec := startTaskAction(it.ID, "ask", "secondary", "Start task")
+						secondaryAct = &sec
+					}
+					addOvfUnique(startTaskAction(it.ID, "ask", "overflow", "Start task"))
+					for _, oa := range plan.Overflow {
+						addOvfUnique(oa)
+					}
+					addOvfUnique(deepResearchAction(it.ID, "overflow"))
+
 				default:
-					// ActionKind == "reply" (or legacy "") AND replyable: 1-click split Draft reply.
-					primaryAct = mkDraft("primary")
-					switch {
-					case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_to_task":
-						sec := *plan.Secondary
-						sec.Slot = "secondary"
-						secondaryAct = &sec
-					case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_pick":
-						sec := *plan.Secondary
-						sec.Slot = "secondary"
-						secondaryAct = &sec
-					default:
-						sec := startTaskAction(it.ID, "ask", "secondary", "Start task")
-						secondaryAct = &sec
+					// Case C: Action-Kind-Aware Unpinned Open Ask (RFC-0045 §4.2).
+					// Split presets live strictly in the Primary slot (never duplicate start_task in Overflow).
+					ak := strings.ToLower(strings.TrimSpace(it.ActionKind))
+					mkStartPrimary := func() CardAction {
+						if card.StartTaskPreset != nil {
+							return CardAction{
+								Verb:      "start_task",
+								Label:     card.StartTaskPreset.Label,
+								Slot:      "primary",
+								Class:     "mutate",
+								Origin:    "builtin",
+								Mode:      "preset",
+								TargetKey: fmt.Sprintf("%d:%s", card.StartTaskPreset.RefIndex, card.StartTaskPreset.Verb),
+							}
+						}
+						return startTaskAction(it.ID, "ask", "primary", "Start task")
 					}
-					addOvfUnique(startTaskAction(it.ID, "ask", "overflow", "Start task"))
+					switch {
+					case ak == outbox.ActionKindTask || !replyable:
+						primaryAct = mkStartPrimary()
+						switch {
+						case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_to_task":
+							sec := *plan.Secondary
+							sec.Slot = "secondary"
+							secondaryAct = &sec
+						case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_pick":
+							sec := *plan.Secondary
+							sec.Slot = "secondary"
+							secondaryAct = &sec
+						case replyable:
+							sec := mkDraft("secondary")
+							sec.Mode = "popover"
+							secondaryAct = &sec
+						case plan.ReuseReader != nil && hasSafeReader(it):
+							secondaryAct = mkReader("secondary")
+						default:
+							sec := deepResearchAction(it.ID, "secondary")
+							secondaryAct = &sec
+						}
+						if replyable {
+							addOvfUnique(mkDraft("overflow"))
+						}
+					case ak == outbox.ActionKindDecision && replyable:
+						primaryAct = mkDraft("primary")
+						primaryAct.Mode = "popover"
+						primaryAct.Label += "…"
+						switch {
+						case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_to_task":
+							sec := *plan.Secondary
+							sec.Slot = "secondary"
+							secondaryAct = &sec
+						case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_pick":
+							sec := *plan.Secondary
+							sec.Slot = "secondary"
+							secondaryAct = &sec
+						default:
+							sec := startTaskAction(it.ID, "ask", "secondary", "Start task")
+							secondaryAct = &sec
+						}
+						addOvfUnique(startTaskAction(it.ID, "ask", "overflow", "Start task"))
+					default:
+						primaryAct = mkDraft("primary")
+						switch {
+						case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_to_task":
+							sec := *plan.Secondary
+							sec.Slot = "secondary"
+							secondaryAct = &sec
+						case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_pick":
+							sec := *plan.Secondary
+							sec.Slot = "secondary"
+							secondaryAct = &sec
+						default:
+							sec := startTaskAction(it.ID, "ask", "secondary", "Start task")
+							secondaryAct = &sec
+						}
+						addOvfUnique(startTaskAction(it.ID, "ask", "overflow", "Start task"))
+					}
+					if plan.Secondary != nil && plan.MatchTier == "reader" {
+						addOvfUnique(*plan.Secondary)
+					}
+					for _, oa := range plan.Overflow {
+						addOvfUnique(oa)
+					}
+					addOvfUnique(deepResearchAction(it.ID, "overflow"))
+					if rAct := mkReader("overflow"); rAct != nil {
+						addOvfUnique(*rAct)
+					}
 				}
-				if plan.Secondary != nil && plan.MatchTier == "reader" {
-					addOvfUnique(*plan.Secondary)
-				}
-				for _, oa := range plan.Overflow {
-					addOvfUnique(oa)
-				}
-				addOvfUnique(deepResearchAction(it.ID, "overflow"))
-				if rAct := mkReader("overflow"); rAct != nil {
-					addOvfUnique(*rAct)
-				}
-			}
 
-			// Shared overflow tail: unlink_task (Not this task), extra evidence, mute_pulse, open_space, copy_id.
-			if card.MatchedAnchor != "" && card.MatchedSlug != "" && card.MatchTier != "" && card.MatchTier != "reader" {
-				unlinkSlug := card.MatchedSlug
-				if card.MatchTier == "soft" {
-					unlinkSlug = "*"
+				// Shared overflow tail: unlink_task (Not this task), extra evidence, mute_pulse, open_space, copy_id.
+				if card.MatchedAnchor != "" && card.MatchedSlug != "" && card.MatchTier != "" && card.MatchTier != "reader" {
+					unlinkSlug := card.MatchedSlug
+					if card.MatchTier == "soft" {
+						unlinkSlug = "*"
+					}
+					addOvfUnique(CardAction{
+						Verb: "unlink_task", Label: "Not this task", Slot: "overflow",
+						Class: "mutate", Origin: "derived",
+						TargetKey: card.MatchedAnchor, TargetSlug: unlinkSlug,
+					})
 				}
-				addOvfUnique(CardAction{
-					Verb: "unlink_task", Label: "Not this task", Slot: "overflow",
-					Class: "mutate", Origin: "derived",
-					TargetKey: card.MatchedAnchor, TargetSlug: unlinkSlug,
-				})
-			}
-			for _, evAct := range extraEvActs {
-				addOvfUnique(evAct)
-			}
-			if muteAct != nil {
-				addOvfUnique(*muteAct)
-			}
-			if openSpaceAct != nil {
-				addOvfUnique(*openSpaceAct)
-			}
-			if copyAct != nil {
-				overflowActs = append(overflowActs, *copyAct)
-			}
+				for _, evAct := range extraEvActs {
+					addOvfUnique(evAct)
+				}
+				if muteAct != nil {
+					addOvfUnique(*muteAct)
+				}
+				if openSpaceAct != nil {
+					addOvfUnique(*openSpaceAct)
+				}
+				if copyAct != nil {
+					overflowActs = append(overflowActs, *copyAct)
+				}
 
-			rebuilt := []CardAction{primaryAct}
-			if secondaryAct != nil {
-				rebuilt = append(rebuilt, *secondaryAct)
-			}
-			rebuilt = append(rebuilt, quietActs...)
-			rebuilt = append(rebuilt, overflowActs...)
-			card.Actions = rebuilt
+				rebuilt := []CardAction{primaryAct}
+				if secondaryAct != nil {
+					rebuilt = append(rebuilt, *secondaryAct)
+				}
+				rebuilt = append(rebuilt, quietActs...)
+				rebuilt = append(rebuilt, overflowActs...)
+				card.Actions = rebuilt
 
-			if inf, ok := inFlightByCard[card.ID]; ok {
-				cpInf := inf
-				card.InFlight = &cpInf
+				if inf, ok := inFlightByCard[card.ID]; ok {
+					cpInf := inf
+					card.InFlight = &cpInf
+				}
+				if m, ok := view.MetaByID[card.ID]; ok {
+					m.ThreadAnchor = plan.ThreadAnchor
+					m.Candidates = plan.Candidates
+					view.MetaByID[card.ID] = m
+				}
 			}
+			card.Rev = appendDerivedDigest(card.Rev, card.Actions, card.InFlight, cardTaskDigestSeed(*card))
 			if m, ok := view.MetaByID[card.ID]; ok {
-				m.ThreadAnchor = plan.ThreadAnchor
-				m.Candidates = plan.Candidates
+				m.Rev = card.Rev
+				m.MatchSummary = card.MatchSummary
+				m.MatchedSlug = card.MatchedSlug
+				m.MatchedAnchor = card.MatchedAnchor
+				m.ActiveTaskSlug = card.ActiveTaskSlug
+				m.ActiveTaskConvID = card.ActiveTaskConvID
 				view.MetaByID[card.ID] = m
 			}
 		}
-		card.Rev = appendDerivedDigest(card.Rev, card.Actions, card.InFlight, card.ActiveTaskSlug)
-		if m, ok := view.MetaByID[card.ID]; ok {
-			m.Rev = card.Rev
-			m.MatchSummary = card.MatchSummary
-			m.MatchedSlug = card.MatchedSlug
-			m.MatchedAnchor = card.MatchedAnchor
-			m.ActiveTaskSlug = card.ActiveTaskSlug
-			m.ActiveTaskConvID = card.ActiveTaskConvID
-			view.MetaByID[card.ID] = m
-		}
 	}
+	routeCardSlice(view.Decide)
+	routeCardSlice(view.InProgress)
+	view.TaskLinkedCards = buildTaskLinkedCards(view, tasks, wsEntries, goals, conns, pendingSet, forwardedTo, tl)
 
 	// Active unexpired LATER filing rules indexed by anchor (Phase C; never hides SIGN/Critical/DECIDE).
 	activeFiledByAnchor := make(map[string]kernel.FiledRule)

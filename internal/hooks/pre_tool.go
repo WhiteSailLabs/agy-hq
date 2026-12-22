@@ -95,11 +95,11 @@ func isBlockedSidecarAPIShell(cmdLine string) bool {
 	return re.MatchString(cmdLine)
 }
 
-func isBlockedCompleteShell(cmdLine string) bool {
-	if isBlockedTopLevelHQVerbShell(cmdLine, "complete") {
+func isBlockedLifecycleVerbShell(cmdLine, verb string) bool {
+	if isBlockedTopLevelHQVerbShell(cmdLine, verb) {
 		return true
 	}
-	// Unwrap `hq [flags] exec-sandboxed [flags] -- <inner>` so restricted callers cannot smuggle `hq complete`.
+	// Unwrap `hq [flags] exec-sandboxed [flags] -- <inner>` so restricted callers cannot smuggle lifecycle verbs.
 	for _, seg := range obs.SplitShellSegmentsUnquoted(cmdLine) {
 		rest, ok := extractHQSegmentArgs(seg)
 		if !ok || len(rest) < 4 {
@@ -123,7 +123,7 @@ func isBlockedCompleteShell(cmdLine string) bool {
 			}
 			if a == "--" && i+1 < len(rest) {
 				inner := strings.Join(rest[i+1:], " ")
-				if isBlockedTopLevelHQVerbShell(inner, "complete") {
+				if isBlockedTopLevelHQVerbShell(inner, verb) {
 					return true
 				}
 				break
@@ -131,6 +131,14 @@ func isBlockedCompleteShell(cmdLine string) bool {
 		}
 	}
 	return false
+}
+
+func isBlockedCompleteShell(cmdLine string) bool {
+	return isBlockedLifecycleVerbShell(cmdLine, "complete")
+}
+
+func isBlockedArchiveShell(cmdLine string) bool {
+	return isBlockedLifecycleVerbShell(cmdLine, "archive")
 }
 
 func isMCPOrBrowserTool(toolName string) bool {
@@ -830,6 +838,9 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 	}
 	if (ctx.isSubagent() || isUnattended || isTaintedForTamper) && isBlockedCompleteShell(cmdLine) {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Task Lifecycle policy (RFC-0046): subagents, autonomous [Auto] workers, and quarantined sessions cannot invoke `hq complete`.")
+	}
+	if (ctx.isSubagent() || isUnattended || isTaintedForTamper) && isBlockedArchiveShell(cmdLine) {
+		return true, writePreToolDeny(w, "Blocked by agy-hq Task Lifecycle policy (RFC-0046): subagents, autonomous [Auto] workers, and quarantined sessions cannot invoke `hq archive`.")
 	}
 	if (ctx.isSubagent() || isUnattended || isTaintedForTamper) && isBlockedReaderOpenShell(cmdLine) {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Reader Isolation policy (RFC-0040): subagents, autonomous [Auto] workers, and quarantined sessions cannot invoke `hq reader open`.")

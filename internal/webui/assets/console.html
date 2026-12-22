@@ -428,6 +428,13 @@
   .task-summary { margin: 4px 0 8px; color: var(--hq-text-secondary); max-height: 220px; overflow-y: auto; }
   .nm-drawer { border: 1px solid var(--hq-border); border-radius: 8px; background: var(--hq-card-alt); padding: 7px 11px; margin: 8px 0; font-size: 12px; }
   .nm-drawer-warn { border-color: rgba(245, 158, 11, 0.4); }
+  .nm-in-progress { border-left: 3px solid var(--hq-info-fg); }
+  .task-origin-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin: 6px 0; padding: 5px 8px; border-radius: 6px; background: var(--hq-card-alt); border: 1px solid var(--hq-border); border-left: 3px solid var(--hq-info-fg); font-size: 11.5px; }
+  .task-origin-main { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; flex: 1; }
+  .task-origin-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .task-linked-row { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 3px 0; flex-wrap: wrap; }
+  .task-linked-main { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; flex: 1; }
+  .task-linked-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
   .nm-drawer > summary { cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--hq-text-secondary); font-weight: 500; list-style: none; }
   .nm-drawer > summary::-webkit-details-marker { display: none; }
   .nm-drawer > summary > span:first-child::before { content: "▸"; display: inline-block; margin-right: 6px; color: var(--hq-muted); }
@@ -714,13 +721,53 @@
         Slug: <code>{{.TaskSlug}}</code> · Model: {{.Model}} · Conv: <a href="conversation://{{.ConversationID}}">{{.ConversationID}}</a>{{if taskBadge $.Observability.TaskBadges .ConversationID}} · Tokens: <code>{{taskBadge $.Observability.TaskBadges .ConversationID}}</code>{{end}}
       </div>
       {{if .LastSummary}}<div class="muted hq-md task-summary" data-hq-md="block">{{.LastSummary}}</div>{{end}}
-      {{$fu := index $.NeedsMeView.FiledUpdates .TaskSlug}}{{if $fu}}
-      <details class="nm-inline-details" style="margin-top:6px"><summary><span class="badge badge-info">Updates ({{len $fu}})</span> Filed LATER updates</summary>
+      {{$origins := taskOriginCards $.NeedsMeView.TaskLinkedCards .TaskSlug}}
+      {{- range $origins}}
+      <div class="task-origin-strip" data-task-origin-card="{{.CardID}}">
+        <span class="task-origin-main">
+          <span class="muted">From Needs Me:</span>
+          <span class="badge {{if .Tainted}}badge-warn{{else}}badge-info{{end}}">{{if .Tainted}}EXTERNAL{{else}}LOCAL{{end}}</span>
+          <strong>{{.Title}}</strong>
+          {{- if .SourceTag}}<span class="muted">· {{.SourceTag}}</span>{{end}}
+          {{- if .JumpCardID}}
+            <button type="button" class="nm-chip {{linkedStatusClass .StatusBadge}} nm-chip-btn" data-hq-action="jump-needs-me" data-card-id="{{.JumpCardID}}" title="Jump to card in Needs Me">{{linkedStatusLabel .StatusBadge}}</button>
+          {{- else}}
+            <span class="nm-chip {{linkedStatusClass .StatusBadge}}">{{linkedStatusLabel .StatusBadge}}</span>
+          {{- end}}
+        </span>
+        <span class="task-origin-actions">
+          {{- if and .HasBrief .JumpCardID}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="jump-needs-me" data-card-id="{{.JumpCardID}}" data-open-brief="1">Brief</button>{{end}}
+          {{- if and .Replyable (eq .CardKind "ask")}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="draft-reply" data-id="{{.CardID}}" data-rev="{{if .ItemRev}}{{.ItemRev}}{{else}}1{{end}}" data-label="{{if .ReplyLabel}}{{.ReplyLabel}}{{else}}Draft reply{{end}}">{{if .ReplyLabel}}{{.ReplyLabel}}{{else}}Draft reply{{end}}</button>{{end}}
+        </span>
+      </div>
+      {{- end}}
+      {{$routed := taskRoutedCards $.NeedsMeView.TaskLinkedCards .TaskSlug}}
+      {{$fu := index $.NeedsMeView.FiledUpdates .TaskSlug}}
+      {{$linkedCount := add (len $routed) (len $fu)}}
+      {{if gt $linkedCount 0}}
+      <details class="nm-inline-details" style="margin-top:6px"><summary><span class="badge badge-info">Linked items ({{$linkedCount}})</span> Routed &amp; filed updates</summary>
         <div class="updates-box">
+          {{- range $routed}}
+          <div class="task-linked-row" data-task-linked-card="{{.CardID}}">
+            <span class="task-linked-main">
+              <span class="badge {{if .Tainted}}badge-warn{{else}}badge-info{{end}}">{{if .Tainted}}EXTERNAL{{else}}LOCAL{{end}}</span>
+              <strong>{{.Title}}</strong>
+              {{- if .SourceTag}}<span class="muted">· {{.SourceTag}}</span>{{end}}
+              <span class="nm-chip {{linkedStatusClass .StatusBadge}}">{{linkedStatusLabel .StatusBadge}}</span>
+            </span>
+            <span class="task-linked-actions">
+              {{- if .JumpCardID}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="jump-needs-me" data-card-id="{{.JumpCardID}}">View</button>{{end}}
+              {{- if and .Replyable (eq .CardKind "ask")}}<button type="button" class="btn btn-ghost btn-sm" data-hq-action="draft-reply" data-id="{{.CardID}}" data-rev="{{if .ItemRev}}{{.ItemRev}}{{else}}1{{end}}" data-label="{{if .ReplyLabel}}{{.ReplyLabel}}{{else}}Draft reply{{end}}">{{if .ReplyLabel}}{{.ReplyLabel}}{{else}}Draft reply{{end}}</button>{{end}}
+            </span>
+          </div>
+          {{- end}}
           {{- range $fu}}
-          <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;padding:3px 0">
-            <span><strong>{{.Item.Title}}</strong> <span class="muted">· {{.SourceTag}}</span></span>
-            <span><button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-open-thread" data-id="{{.Item.ID}}">Open</button> <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{.Item.ID}}">Done</button></span>
+          <div class="task-linked-row">
+            <span class="task-linked-main">
+              <span class="badge {{if .Item.Tainted}}badge-warn{{else}}badge-info{{end}}">{{if .Item.Tainted}}EXTERNAL{{else}}LOCAL{{end}}</span>
+              <strong>{{.Item.Title}}</strong> <span class="muted">· {{.SourceTag}}</span>
+            </span>
+            <span class="task-linked-actions"><button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-open-thread" data-id="{{.Item.ID}}">Open</button> <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{.Item.ID}}">Done</button></span>
           </div>
           {{- end}}
         </div>
@@ -2701,7 +2748,7 @@ async function submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, 
     const r = await postRouteJSON(payload);
     const d = r.data || {};
     if (r.status === 422 && d.code === 'note_required') {
-      openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discards);
+      openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discards, forceResend);
       return;
     }
     if ((r.status === 409 || r.status === 503) && d.code === 'unknown_delivery') {
@@ -2757,7 +2804,7 @@ const HQ_START_INTENT_CHIPS = [
   { label: 'Plan fix', text: 'Investigate the selected issue in the workspace and propose an implementation plan before making edits.' }
 ];
 
-function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discardProposalIds) {
+function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discardProposalIds, forceResend) {
   const discards = Array.isArray(discardProposalIds) ? discardProposalIds.filter(Boolean) : [];
   const meta = getNeedsMeMeta(id);
   const summary = String(meta.summary || '').trim();
@@ -2820,7 +2867,7 @@ function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discardPro
           e.preventDefault();
           const v = ta.value.trim();
           if (!v) { showFlash('Write a short note before sending.', true); ta.focus(); return; }
-          submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, false, collectRefs(), discards);
+          submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, Boolean(forceResend), collectRefs(), discards);
         }
       });
     }
@@ -2830,7 +2877,7 @@ function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discardPro
     pop.querySelector('[data-route-send]').addEventListener('click', () => {
       const v = ta ? ta.value.trim() : '';
       if (!v) { showFlash('Write a short note before sending.', true); if (ta) ta.focus(); return; }
-      submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, false, collectRefs(), discards);
+      submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, Boolean(forceResend), collectRefs(), discards);
     });
   });
 }
@@ -3103,15 +3150,33 @@ function openDerivedSnoozePopover(anchorBtn, cardId) {
   });
 }
 
-function resolvePreparedCard(id, mode) {
+function resolvePreparedCard(id, mode, keepTaskOpen) {
   closeInlinePopover();
-  const body = mode ? { id: id, mode: mode } : { id: id };
-  const label = mode === 'skip' ? 'Skipped' : 'Marked done';
+  const body = { id: id };
+  if (mode) body.mode = mode;
+  if (keepTaskOpen) body.keepTaskOpen = true;
+  const baseLabel = mode === 'skip' ? 'Skipped' : 'Marked done';
   const fallback = mode === 'skip' ? ('Skipped ' + id) : ('Resolved ' + id);
-  hqPost('/api/prepared/resolve', body, fallback).then(r => {
+  const buildMsg = (d) => {
+    if (!d || !d.ok) return (d && (d.message || d.error)) || fallback;
+    if (d.completedTaskSlug) return baseLabel + ' · Completed task ' + d.completedTaskSlug;
+    if (d.keptTaskSlug) {
+      const r = d.keptTaskReasonLabel || d.keptTaskReason || '';
+      return baseLabel + ' · Kept task ' + d.keptTaskSlug + (r ? (' (' + r + ')') : '');
+    }
+    return baseLabel;
+  };
+  hqPost('/api/prepared/resolve', body, fallback, buildMsg).then(r => {
     if (r && r.data && r.data.ok) {
-      const prevStatus = r.data.previousStatus || 'delivered';
-      showUndoToast(label, () => hqPost('/api/prepared/undo', { id: id, previousStatus: prevStatus }, 'Restored ' + id), { durationMs: 5000 });
+      const d = r.data;
+      const prevStatus = d.previousStatus || 'delivered';
+      const undoBody = { id: id, previousStatus: prevStatus };
+      if (d.completedTaskSlug) undoBody.reopenTaskSlug = d.completedTaskSlug;
+      showUndoToast(
+        buildMsg(d),
+        () => hqPost('/api/prepared/undo', undoBody, 'Restored ' + id),
+        { durationMs: d.completedTaskSlug ? 8000 : 5000 }
+      );
     }
   });
 }
@@ -3352,11 +3417,18 @@ function patchNeedsMe(state) {
   } else if (nextCalm && curCalm) {
     curCalm.replaceWith(nextCalm.cloneNode(true));
   }
-  // Patch drawers whose contents have no pinned card.
-  ['timed-out', 'stale', 'later'].forEach(did => {
+  // Patch drawers whose contents have no pinned card (in-progress stays directly above timed-out/stale/later).
+  const drawerOrder = ['in-progress', 'timed-out', 'stale', 'later'];
+  drawerOrder.forEach((did, idx) => {
     const cd = curWrap.querySelector('details[data-drawer-id="' + did + '"]');
     const nd = nextWrap.querySelector('details[data-drawer-id="' + did + '"]');
     if (cd && Array.from(cd.querySelectorAll('[data-card-id]')).some(isCardPinned)) {
+      if (did === 'in-progress' && nd) {
+        const cs = cd.querySelector(':scope > summary');
+        const ns = nd.querySelector(':scope > summary');
+        if (cs && ns) cs.replaceWith(ns.cloneNode(true));
+        patchCardContainer(curWrap, nextWrap, '#nm-in-progress-list');
+      }
       return;
     }
     if (cd && nd) {
@@ -3367,8 +3439,13 @@ function patchNeedsMe(state) {
       hydrateRelativeTimes(clone);
     } else if (!cd && nd) {
       const clone = nd.cloneNode(true);
-      const footer = curWrap.querySelector('#nm-footer');
-      if (footer) curWrap.insertBefore(clone, footer);
+      let anchor = null;
+      for (let j = idx + 1; j < drawerOrder.length; j++) {
+        anchor = curWrap.querySelector('details[data-drawer-id="' + drawerOrder[j] + '"]');
+        if (anchor) break;
+      }
+      if (!anchor) anchor = curWrap.querySelector('#nm-footer');
+      if (anchor) curWrap.insertBefore(clone, anchor);
       else curWrap.appendChild(clone);
       hydrateRichText(clone);
       hydrateRelativeTimes(clone);
@@ -3376,6 +3453,11 @@ function patchNeedsMe(state) {
       cd.remove();
     }
   });
+  const curFooter = curWrap.querySelector('#nm-footer');
+  const nextFooter = nextWrap.querySelector('#nm-footer');
+  if (curFooter && nextFooter) curFooter.replaceWith(nextFooter.cloneNode(true));
+  else if (!curFooter && nextFooter) curWrap.appendChild(nextFooter.cloneNode(true));
+  else if (curFooter && !nextFooter) curFooter.remove();
   lastNeedsMeHash = nextHash;
 }
 
@@ -3939,6 +4021,28 @@ document.addEventListener('click', function(ev) {
     }
     return;
   }
+  if (act === 'jump-needs-me') {
+    closeInlinePopover();
+    const cid = btn.getAttribute('data-card-id') || '';
+    const openBrief = btn.getAttribute('data-open-brief') === '1';
+    activateTab('needs_me', true);
+    if (!cid) return;
+    const cardEl = document.querySelector('#needs-me-root [data-card-id="' + CSS.escape(cid) + '"]');
+    if (cardEl) {
+      const parentDetails = cardEl.closest('details');
+      if (parentDetails) parentDetails.open = true;
+      cardEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      cardEl.classList.add('nm-highlight');
+      setTimeout(() => cardEl.classList.remove('nm-highlight'), 1800);
+      if (openBrief) {
+        const briefBtn = cardEl.querySelector('[data-hq-action="prepared-brief"]');
+        if (briefBtn && briefBtn.getAttribute('aria-expanded') !== 'true') {
+          togglePreparedBrief(briefBtn, briefBtn.getAttribute('data-id') || '', briefBtn.getAttribute('data-rev') || '1');
+        }
+      }
+    }
+    return;
+  }
   if (act === 'copy-id') {
     closeInlinePopover();
     const v = btn.getAttribute('data-copy') || id;
@@ -4201,10 +4305,32 @@ document.addEventListener('click', function(ev) {
     }
   } else if (act === 'complete-task') {
     const slug = btn.getAttribute('data-slug') || '';
-    hqPost('/api/tasks/complete', { slug: slug }, 'Completed ' + slug);
+    hqPost('/api/tasks/complete', { slug: slug }, 'Completed ' + slug).then(r => {
+      const d = r && r.data;
+      if (d && d.ok && Array.isArray(d.closedCardIds) && d.closedCardIds.length > 0) {
+        const cid = d.closedCardIds[0];
+        const tSlug = d.taskSlug || slug;
+        showUndoToast(
+          d.message || ('Completed ' + tSlug + ' · Cleared linked Needs Me card'),
+          () => hqPost('/api/prepared/undo', { id: cid, previousStatus: 'delivered', reopenTaskSlug: tSlug }, 'Restored ' + tSlug),
+          { durationMs: 8000 }
+        );
+      }
+    });
   } else if (act === 'archive-task') {
     const slug = btn.getAttribute('data-slug') || '';
-    hqPost('/api/tasks/archive', { slug: slug }, 'Archived ' + slug);
+    hqPost('/api/tasks/archive', { slug: slug }, 'Archived ' + slug).then(r => {
+      const d = r && r.data;
+      if (d && d.ok && Array.isArray(d.closedCardIds) && d.closedCardIds.length > 0) {
+        const cid = d.closedCardIds[0];
+        const tSlug = d.taskSlug || slug;
+        showUndoToast(
+          d.message || ('Archived ' + tSlug + ' · Cleared linked Needs Me card'),
+          () => hqPost('/api/prepared/undo', { id: cid, previousStatus: 'delivered', reopenTaskSlug: tSlug }, 'Restored card'),
+          { durationMs: 8000, label: 'Undo (reopen card)' }
+        );
+      }
+    });
   } else if (act === 'idea-action' && id) {
     const op = btn.getAttribute('data-idea-op') || '';
     if (op === 'dismiss') {
@@ -4243,19 +4369,25 @@ document.addEventListener('click', function(ev) {
     }
     flushPendingCard(id);
   } else if (act === 'prepared-resolve' && id) {
-    resolvePreparedCard(id, '');
+    resolvePreparedCard(id, '', false);
+  } else if (act === 'prepared-resolve-keep' && id) {
+    resolvePreparedCard(id, '', true);
   } else if (act === 'done-menu' && id) {
     const mutable = btn.getAttribute('data-mutable') === '1';
+    const hasTask = btn.getAttribute('data-has-task') || '';
     mountInlinePopover(btn, (pop) => {
       pop.innerHTML = '<div class="nm-menu-list">' +
         '<button type="button" class="nm-menu-item" data-dm="done">Done (handled)</button>' +
+        (hasTask ? '<button type="button" class="nm-menu-item" data-dm="done-keep">Done (keep task open)</button>' : '') +
         '<button type="button" class="nm-menu-item" data-dm="skip">Skip (won&#39;t do)</button>' +
         '<button type="button" class="nm-menu-item" data-dm="not-useful">Not useful…</button>' +
         (mutable ? '<button type="button" class="nm-menu-item" data-dm="mute">Mute similar…</button>' : '') +
         '<button type="button" class="nm-menu-item muted" data-pop-cancel="1">Cancel</button></div>';
       pop.querySelector('[data-pop-cancel]').addEventListener('click', closeInlinePopover);
-      pop.querySelector('[data-dm="done"]').addEventListener('click', () => resolvePreparedCard(id, ''));
-      pop.querySelector('[data-dm="skip"]').addEventListener('click', () => resolvePreparedCard(id, 'skip'));
+      pop.querySelector('[data-dm="done"]').addEventListener('click', () => resolvePreparedCard(id, '', false));
+      const dkb = pop.querySelector('[data-dm="done-keep"]');
+      if (dkb) dkb.addEventListener('click', () => resolvePreparedCard(id, '', true));
+      pop.querySelector('[data-dm="skip"]').addEventListener('click', () => resolvePreparedCard(id, 'skip', false));
       pop.querySelector('[data-dm="not-useful"]').addEventListener('click', () => promptNotUseful(btn, id));
       const mb = pop.querySelector('[data-dm="mute"]');
       if (mb) mb.addEventListener('click', () => openMuteMenu(btn, id));
@@ -4303,17 +4435,24 @@ document.addEventListener('click', function(ev) {
     const slug = btn.getAttribute('data-slug') || '';
     const mode = btn.getAttribute('data-mode') || 'popover_note';
     const rev = Number(btn.getAttribute('data-rev')) || 1;
+    const forceResend = btn.getAttribute('data-force-resend') === '1';
     const hostAnchor = btn.closest('[data-card-id], .card') || btn;
     if (!slug) return;
     if (mode === 'direct') {
-      submitRouteRequest(hostAnchor, id, rev, slug, 'route_to_task', '', false);
+      submitRouteRequest(hostAnchor, id, rev, slug, 'route_to_task', '', forceResend);
     } else {
-      openRouteNotePopover(hostAnchor, id, rev, slug, 'route_to_task');
+      openRouteNotePopover(hostAnchor, id, rev, slug, 'route_to_task', [], forceResend);
     }
   } else if (act === 'route-pick' && id) {
     const rev = Number(btn.getAttribute('data-rev')) || 1;
     const hostAnchor = btn.closest('[data-card-id], .card') || btn;
     openRoutePickerPopover(hostAnchor, id, rev);
+  } else if (act === 'unlink-card' && id) {
+    const slug = btn.getAttribute('data-slug') || '';
+    closeInlinePopover();
+    const cardEl = btn.closest('[data-card-id]');
+    if (cardEl) unpinCard(cardEl);
+    hqPost('/api/needs-me/unlink-card', { id: id, taskSlug: slug }, slug ? ('Unlinked from ' + slug) : 'Unlinked task');
   } else if (act === 'unlink-task') {
     const anchor = btn.getAttribute('data-anchor') || '';
     const slug = btn.getAttribute('data-slug') || '';
@@ -4970,11 +5109,63 @@ function renderAllFromState(state) {
         const tokBadgeHtml = (tb && tb.grossTokens > 0 && tb.compactLabel)
           ? (' · Tokens: <code>' + escapeHTML(tb.compactLabel) + '</code>')
           : '';
+        const linkedByTask = (nm && nm.taskLinkedCards && Array.isArray(nm.taskLinkedCards[t.taskSlug])) ? nm.taskLinkedCards[t.taskSlug] : [];
+        const originCards = linkedByTask.filter(lc => lc && lc.relation === 'spawned');
+        const routedCards = linkedByTask.filter(lc => lc && lc.relation !== 'spawned');
+        const linkedStatusLabel = (b) => ({
+          ready_to_send: 'Ready to send',
+          new_update: 'New update',
+          action_required: 'Action required',
+          in_progress: 'In progress',
+          routed: 'Routed',
+          handled: 'Handled'
+        }[b] || b || '');
+        const linkedStatusClass = (b) => (b === 'ready_to_send' || b === 'in_progress') ? 'nm-chip-info'
+          : ((b === 'new_update' || b === 'action_required') ? 'nm-chip-warn' : 'nm-chip-muted');
+        // Strictly escapeHTML on all TaskLinkedCard fields (never renderRichHTML, RFC-0046 RT-1).
+        const originHtml = originCards.map(lc => {
+          const badge = lc.tainted ? '<span class="badge badge-warn">EXTERNAL</span>' : '<span class="badge badge-info">LOCAL</span>';
+          const src = lc.sourceTag ? ('<span class="muted">· ' + escapeHTML(lc.sourceTag) + '</span>') : '';
+          const stLbl = escapeHTML(linkedStatusLabel(lc.statusBadge));
+          const stCls = linkedStatusClass(lc.statusBadge);
+          const statusEl = lc.jumpCardId
+            ? ('<button type="button" class="nm-chip ' + stCls + ' nm-chip-btn" data-hq-action="jump-needs-me" data-card-id="' + escapeHTML(lc.jumpCardId) + '" title="Jump to card in Needs Me">' + stLbl + '</button>')
+            : ('<span class="nm-chip ' + stCls + '">' + stLbl + '</span>');
+          const briefBtn = (lc.hasBrief && lc.jumpCardId)
+            ? ('<button type="button" class="btn btn-ghost btn-sm" data-hq-action="jump-needs-me" data-card-id="' + escapeHTML(lc.jumpCardId) + '" data-open-brief="1">Brief</button>')
+            : '';
+          const replyLbl = escapeHTML(lc.replyLabel || 'Draft reply');
+          const replyBtn = (lc.replyable && lc.cardKind === 'ask')
+            ? ('<button type="button" class="btn btn-ghost btn-sm" data-hq-action="draft-reply" data-id="' + escapeHTML(lc.cardId || '') + '" data-rev="' + escapeHTML(String(lc.itemRev || 1)) + '" data-label="' + replyLbl + '">' + replyLbl + '</button>')
+            : '';
+          return '<div class="task-origin-strip" data-task-origin-card="' + escapeHTML(lc.cardId || '') + '">' +
+            '<span class="task-origin-main"><span class="muted">From Needs Me:</span>' + badge +
+            '<strong>' + escapeHTML(lc.title || '') + '</strong>' + src + statusEl + '</span>' +
+            '<span class="task-origin-actions">' + briefBtn + replyBtn + '</span></div>';
+        }).join('');
         const filedByTask = (nm && nm.filedUpdates && Array.isArray(nm.filedUpdates[t.taskSlug])) ? nm.filedUpdates[t.taskSlug] : [];
-        const filedHtml = filedByTask.length > 0
-          ? ('<details class="nm-inline-details" style="margin-top:6px"><summary><span class="badge badge-info">Updates (' + filedByTask.length + ')</span> Filed LATER updates</summary><div class="updates-box">' +
-              filedByTask.map(fu => '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;padding:3px 0"><span><strong>' + escapeHTML((fu.item && fu.item.title) || '') + '</strong> <span class="muted">· ' + escapeHTML(fu.sourceTag || '') + '</span></span>' +
-                '<span><button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-open-thread" data-id="' + escapeHTML((fu.item && fu.item.id) || '') + '">Open</button> <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="' + escapeHTML((fu.item && fu.item.id) || '') + '">Done</button></span></div>').join('') +
+        const totalLinked = routedCards.length + filedByTask.length;
+        const linkedHtml = totalLinked > 0
+          ? ('<details class="nm-inline-details" style="margin-top:6px"><summary><span class="badge badge-info">Linked items (' + totalLinked + ')</span> Routed &amp; filed updates</summary><div class="updates-box">' +
+              routedCards.map(lc => {
+                const badge = lc.tainted ? '<span class="badge badge-warn">EXTERNAL</span>' : '<span class="badge badge-info">LOCAL</span>';
+                const src = lc.sourceTag ? ('<span class="muted">· ' + escapeHTML(lc.sourceTag) + '</span>') : '';
+                const stPill = '<span class="nm-chip ' + linkedStatusClass(lc.statusBadge) + '">' + escapeHTML(linkedStatusLabel(lc.statusBadge)) + '</span>';
+                const viewBtn = lc.jumpCardId ? ('<button type="button" class="btn btn-ghost btn-sm" data-hq-action="jump-needs-me" data-card-id="' + escapeHTML(lc.jumpCardId) + '">View</button>') : '';
+                const replyLbl = escapeHTML(lc.replyLabel || 'Draft reply');
+                const replyBtn = (lc.replyable && lc.cardKind === 'ask')
+                  ? ('<button type="button" class="btn btn-ghost btn-sm" data-hq-action="draft-reply" data-id="' + escapeHTML(lc.cardId || '') + '" data-rev="' + escapeHTML(String(lc.itemRev || 1)) + '" data-label="' + replyLbl + '">' + replyLbl + '</button>')
+                  : '';
+                return '<div class="task-linked-row" data-task-linked-card="' + escapeHTML(lc.cardId || '') + '"><span class="task-linked-main">' + badge +
+                  '<strong>' + escapeHTML(lc.title || '') + '</strong>' + src + stPill + '</span>' +
+                  '<span class="task-linked-actions">' + viewBtn + replyBtn + '</span></div>';
+              }).join('') +
+              filedByTask.map(fu => {
+                const badge = (fu.item && fu.item.tainted) ? '<span class="badge badge-warn">EXTERNAL</span>' : '<span class="badge badge-info">LOCAL</span>';
+                return '<div class="task-linked-row"><span class="task-linked-main">' + badge +
+                  '<strong>' + escapeHTML((fu.item && fu.item.title) || '') + '</strong> <span class="muted">· ' + escapeHTML(fu.sourceTag || '') + '</span></span>' +
+                  '<span class="task-linked-actions"><button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-open-thread" data-id="' + escapeHTML((fu.item && fu.item.id) || '') + '">Open</button> <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="' + escapeHTML((fu.item && fu.item.id) || '') + '">Done</button></span></div>';
+              }).join('') +
               '</div></details>')
           : '';
         html += '<div class="card" id="task-' + escapeHTML(t.taskSlug) + '">' +
@@ -4982,7 +5173,7 @@ function renderAllFromState(state) {
           '<span class="badge ' + badgeClass + '">' + escapeHTML(t.status) + '</span></div>' +
           '<div class="muted" style="margin:4px 0">Slug: <code>' + escapeHTML(t.taskSlug) + '</code> · Model: ' + escapeHTML(t.model) + ' · Conv: <a href="conversation://' + escapeHTML(t.conversationId) + '">' + escapeHTML(t.conversationId) + '</a>' + tokBadgeHtml + '</div>' +
           (t.lastSummary ? '<div class="muted hq-md task-summary">' + renderRichHTML(t.lastSummary, { block: true, tainted: false }) + '</div>' : '') +
-          filedHtml +
+          originHtml + linkedHtml +
           '<div class="actions">' +
           (t.status === 'active' ? '<button type="button" class="btn btn-approve btn-sm" data-hq-action="complete-task" data-slug="' + escapeHTML(t.taskSlug) + '">Complete</button>' : '') +
           (t.status !== 'archived' ? '<button type="button" class="btn btn-secondary btn-sm" data-hq-action="archive-task" data-slug="' + escapeHTML(t.taskSlug) + '">Archive</button>' : '') +

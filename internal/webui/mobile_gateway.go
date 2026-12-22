@@ -97,6 +97,7 @@ var mobileAllowedPostRoutes = map[string]bool{
 	"/api/prepared/start-task":       true,
 	"/api/needs-me/route":            true,
 	"/api/needs-me/unlink":           true,
+	"/api/needs-me/unlink-card":      true,
 	"/api/needs-me/relink":           true,
 	"/api/needs-me/file-rule":        true,
 	"/api/needs-me/unfile-rule":      true,

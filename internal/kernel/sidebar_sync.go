@@ -846,6 +846,20 @@ func HasQueuedSidebarArchive(vaultDir, convID string) bool {
 	return ok && it.DesiredArchived
 }
 
+// HasQueuedSidebarUnarchive reports whether convID currently has a pending unarchive (DesiredArchived == false)
+// entry in sidebar_sync_queue.json (RFC-0046 §5.5 Guard #4, blocking reverse sidebar re-archive loops).
+func HasQueuedSidebarUnarchive(vaultDir, convID string) bool {
+	cid := normalizeUUID(convID)
+	if cid == "" || !HasPendingSidebarSyncQueue(vaultDir) {
+		return false
+	}
+	sidebarQueueMu.Lock()
+	defer sidebarQueueMu.Unlock()
+	q := loadSidebarSyncQueueUnlocked(vaultDir)
+	it, ok := q.Items[cid]
+	return ok && !it.DesiredArchived
+}
+
 func isRetryOrAutoQueueReason(it SidebarSyncQueueItem) bool {
 	if strings.HasPrefix(strings.TrimSpace(it.TaskSlug), "auto-") {
 		return true

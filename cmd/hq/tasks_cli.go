@@ -355,18 +355,24 @@ func runCompleteCLI(vaultDir string, args []string) {
 	fs := flag.NewFlagSet("complete", flag.ExitOnError)
 	summary := fs.String("summary", "", "Optional completion summary")
 	_ = fs.Parse(args[1:])
-	if err := kernel.CompleteTask(vaultDir, target, *summary); err != nil {
+	cascadeRes, err := kernel.CompleteTaskWithCascade(vaultDir, target, *summary, time.Now().UTC())
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "hq complete error: %v\n", err)
 		os.Exit(1)
 	}
 	_ = webui.SyncMarkdownConsole(vaultDir)
-	fmt.Printf("Marked task %q as completed\n", target)
+	if len(cascadeRes.ClosedCardIDs) > 0 {
+		fmt.Printf("Marked task %q as completed (cleared %d linked Needs Me card(s))\n", target, len(cascadeRes.ClosedCardIDs))
+	} else {
+		fmt.Printf("Marked task %q as completed\n", target)
+	}
 
 }
 
 func runArchiveCLI(vaultDir string, args []string) {
-	denyIfCallerTainted(vaultDir, "archive")
-	if workspaceCallerBlockedAsAuto(vaultDir, "archive", os.Stderr) {
+	denyIfCallerRestricted(vaultDir, "archive")
+	if workspaceCallerIsAutoWorker(vaultDir) {
+		fmt.Fprintln(os.Stderr, "hq archive blocked: autonomous [Auto] workers cannot invoke this command")
 		os.Exit(1)
 	}
 	var target string
@@ -388,13 +394,13 @@ func runArchiveCLI(vaultDir string, args []string) {
 		fmt.Fprintln(os.Stderr, "usage: hq archive <task-slug-or-conv-id> [--force] [--no-sidebar]")
 		os.Exit(1)
 	}
-	syncRes, err := kernel.ArchiveTaskWithOptions(vaultDir, target, kernel.ArchiveTaskOptions{
+	syncRes, cascadeRes, err := kernel.ArchiveTaskWithCascade(vaultDir, target, kernel.ArchiveTaskOptions{
 		Force:     force,
 		NoSidebar: noSidebar,
 		WorkspaceNote: func(note string) {
 			fmt.Printf("  workspace: %s\n", note)
 		},
-	})
+	}, time.Now().UTC())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "hq archive error: %v\n", err)
 		os.Exit(1)
@@ -404,7 +410,11 @@ func runArchiveCLI(vaultDir string, args []string) {
 	if syncRes.SkippedReason == "ui_pinned" || syncRes.SkippedReason == "ui_starred" {
 		fmt.Fprintln(os.Stderr, "note: archived locally, but skipped Antigravity sidebar archive because conversation is pinned/starred in UI (unpin in UI or pass --force)")
 	}
-	fmt.Printf("Archived task %q (worktree cleaned up)\n", target)
+	if len(cascadeRes.ClosedCardIDs) > 0 {
+		fmt.Printf("Archived task %q (worktree cleaned up; cleared %d linked Needs Me card(s))\n", target, len(cascadeRes.ClosedCardIDs))
+	} else {
+		fmt.Printf("Archived task %q (worktree cleaned up)\n", target)
+	}
 
 }
 

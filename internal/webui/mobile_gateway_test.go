@@ -564,13 +564,95 @@ func TestMobileSanitizeDeepCopiesAndScrubsTasksDecideAndFiledUpdates(t *testing.
 					InFlight:       &needsme.InFlightInfo{Kind: "draft_reply", Status: "failed", Error: "err at " + vaultDir},
 				},
 			},
+			InProgress: []needsme.Card{
+				{
+					ID:             "ob-inprog-1",
+					Kind:           "ask",
+					InProgress:     true,
+					ActiveTaskSlug: "task-alpha",
+					Title:          "InProgress card " + vaultDir,
+					Body:           "InProgress body " + vaultDir,
+					Item:           &inItem,
+				},
+			},
+			Stale: []needsme.ItemEntry{
+				{
+					Item: outbox.OutboxItem{
+						ID:           "ob-stale-1",
+						Title:        "Dormant stale card at " + vaultDir + "/old.md",
+						InShort:      "Stale short body " + vaultDir,
+						Summary:      "Stale full summary " + vaultDir,
+						BriefRelPath: "briefs/ob-stale-1.html",
+					},
+					SourceTag:       "gmail · " + vaultDir,
+					TaskArchiveHint: "Linked task archived from " + vaultDir,
+				},
+			},
+			SignGroups: []needsme.SignGroup{
+				{
+					ID: "sg-risk-1",
+					Rows: []needsme.SignCard{
+						{
+							ID:          "prop-risk-1",
+							RiskFlags:   []string{"pii_email"},
+							BodyPreview: "Secret preview " + vaultDir,
+							Donor: &needsme.ItemEntry{
+								Item: outbox.OutboxItem{
+									ID:    "ob-risk-linked",
+									Title: "Sensitive PII title " + vaultDir,
+								},
+							},
+						},
+					},
+				},
+			},
 			FiledUpdates: map[string][]needsme.ItemEntry{
 				"task-alpha": {inFiled},
+			},
+			TaskLinkedCards: map[string][]needsme.TaskLinkedCard{
+				"task-alpha": {
+					{
+						CardID:    "ob-inprog-1",
+						CardKind:  "ask",
+						Relation:  "spawned",
+						Title:     "Linked origin at " + vaultDir + "/spec.md",
+						SourceTag: "gmail · " + vaultDir,
+						Tainted:   true,
+					},
+					{
+						CardID:    "ob-risk-linked",
+						CardKind:  "ask",
+						Relation:  "routed",
+						Title:     "Sensitive PII linked title " + vaultDir,
+						SourceTag: "gmail",
+						Tainted:   true,
+					},
+				},
 			},
 		},
 		NeedsMe: &NeedsMeClientPayload{
 			FiledUpdates: map[string][]needsme.ItemEntry{
 				"task-alpha": {inFiled},
+			},
+			TaskLinkedCards: map[string][]needsme.TaskLinkedCard{
+				"task-alpha": {
+					{
+						CardID:    "ob-inprog-1",
+						CardKind:  "ask",
+						Relation:  "spawned",
+						Title:     "Linked origin at " + vaultDir + "/spec.md",
+						SourceTag: "gmail · " + vaultDir,
+						Tainted:   true,
+					},
+					{
+						CardID:    "ob-risk-linked",
+						CardKind:  "ask",
+						Relation:  "routed",
+						Title:     "Sensitive PII linked title " + vaultDir,
+						SourceTag: "gmail",
+						Tainted:   true,
+					},
+				},
 			},
 		},
 	}
@@ -605,8 +687,36 @@ func TestMobileSanitizeDeepCopiesAndScrubsTasksDecideAndFiledUpdates(t *testing.
 	if dc.Item.BriefRelPath != "" {
 		t.Fatalf("MC-7 violation: expected Decide Item.BriefRelPath cleared, got %q", dc.Item.BriefRelPath)
 	}
-	if len(std.NeedsMeView.ActionFeed) != 1 || std.NeedsMeView.ActionFeed[0].Card == nil || strings.Contains(std.NeedsMeView.ActionFeed[0].Card.Title, vaultDir) {
-		t.Fatalf("expected ActionFeed rebuilt from sanitized Decide copy, got %+v", std.NeedsMeView.ActionFeed)
+	if len(std.NeedsMeView.ActionFeed) != 2 || std.NeedsMeView.ActionFeed[1].Card == nil || strings.Contains(std.NeedsMeView.ActionFeed[1].Card.Title, vaultDir) {
+		t.Fatalf("expected ActionFeed rebuilt from sanitized SignGroups+Decide copy, got %+v", std.NeedsMeView.ActionFeed)
+	}
+	if len(std.NeedsMeView.InProgress) != 1 {
+		t.Fatalf("expected 1 sanitized InProgress card, got %d", len(std.NeedsMeView.InProgress))
+	}
+	ip := std.NeedsMeView.InProgress[0]
+	if strings.Contains(ip.Title, vaultDir) || strings.Contains(ip.Body, vaultDir) || ip.Item.BriefRelPath != "" {
+		t.Fatalf("MC-7 violation: sanitized InProgress card leaked host path or brief path: %+v", ip)
+	}
+	if len(std.NeedsMeView.Stale) != 1 {
+		t.Fatalf("expected 1 sanitized Stale entry, got %d", len(std.NeedsMeView.Stale))
+	}
+	stEntry := std.NeedsMeView.Stale[0]
+	for _, field := range []string{stEntry.Item.Title, stEntry.Item.InShort, stEntry.Item.Summary, stEntry.SourceTag, stEntry.TaskArchiveHint} {
+		if strings.Contains(field, vaultDir) || strings.Contains(field, parentDir) {
+			t.Fatalf("MC-7 violation: sanitized Stale entry leaked host path in %q", field)
+		}
+	}
+	if stEntry.Item.BriefRelPath != "" {
+		t.Fatalf("MC-7 violation: expected Stale Item.BriefRelPath cleared, got %q", stEntry.Item.BriefRelPath)
+	}
+	for _, tlMap := range []map[string][]needsme.TaskLinkedCard{std.NeedsMeView.TaskLinkedCards, std.NeedsMe.TaskLinkedCards} {
+		rows := tlMap["task-alpha"]
+		if len(rows) != 2 {
+			t.Fatalf("expected 2 TaskLinkedCards, got %+v", rows)
+		}
+		if strings.Contains(rows[0].Title, vaultDir) || strings.Contains(rows[0].SourceTag, vaultDir) {
+			t.Fatalf("MC-7 violation: TaskLinkedCards leaked host path: %+v", rows[0])
+		}
 	}
 	for _, fuMap := range []map[string][]needsme.ItemEntry{std.NeedsMeView.FiledUpdates, std.NeedsMe.FiledUpdates} {
 		fu := fuMap["task-alpha"][0]
@@ -628,11 +738,31 @@ func TestMobileSanitizeDeepCopiesAndScrubsTasksDecideAndFiledUpdates(t *testing.
 	if in.NeedsMe.FiledUpdates["task-alpha"][0].Item.BriefRelPath != "briefs/ob-filed-1.html" || !strings.Contains(in.NeedsMe.FiledUpdates["task-alpha"][0].Item.Summary, vaultDir) {
 		t.Fatalf("SanitizeStateForMobile mutated input FiledUpdates in place: %+v", in.NeedsMe.FiledUpdates["task-alpha"][0])
 	}
+	if !strings.Contains(in.NeedsMeView.InProgress[0].Title, vaultDir) || !strings.Contains(in.NeedsMe.TaskLinkedCards["task-alpha"][0].Title, vaultDir) {
+		t.Fatalf("SanitizeStateForMobile mutated input InProgress/TaskLinkedCards in place")
+	}
+	if !strings.Contains(in.NeedsMeView.Stale[0].Item.Title, vaultDir) || in.NeedsMeView.Stale[0].Item.BriefRelPath != "briefs/ob-stale-1.html" || !strings.Contains(in.NeedsMeView.Stale[0].TaskArchiveHint, vaultDir) {
+		t.Fatalf("SanitizeStateForMobile mutated input Stale in place: %+v", in.NeedsMeView.Stale[0])
+	}
 
-	// 2. strict_redacted mode: blanks Tasks[].LastSummary and FiledUpdates bodies/snippets while preserving desktop input.
+	// 2. strict_redacted mode: blanks Tasks[].LastSummary, Stale/FiledUpdates bodies/snippets, and risk-donor TaskLinkedCards titles.
 	strict := SanitizeStateForMobile(in, vaultDir, mobile.DefaultConfig(), true)
 	if strict.Tasks[0].LastSummary != "" {
 		t.Fatalf("MC-7 strict_redacted violation: expected blank Task.LastSummary, got %q", strict.Tasks[0].LastSummary)
+	}
+	if strict.NeedsMeView.Stale[0].Item.InShort != "" || strict.NeedsMeView.Stale[0].Item.Summary != "" {
+		t.Fatalf("MC-7 strict_redacted violation: expected Stale body redacted, got %+v", strict.NeedsMeView.Stale[0].Item)
+	}
+	if !strings.Contains(in.NeedsMeView.Stale[0].Item.InShort, vaultDir) {
+		t.Fatalf("strict_redacted mutated desktop Stale.Item.InShort in place")
+	}
+	for _, tlMap := range []map[string][]needsme.TaskLinkedCard{strict.NeedsMeView.TaskLinkedCards, strict.NeedsMe.TaskLinkedCards} {
+		if tlMap["task-alpha"][1].Title != "Redacted item" {
+			t.Fatalf("MC-7 strict_redacted violation: expected risk-donor TaskLinkedCard title redacted, got %q", tlMap["task-alpha"][1].Title)
+		}
+	}
+	if !strings.Contains(in.NeedsMe.TaskLinkedCards["task-alpha"][1].Title, vaultDir) {
+		t.Fatalf("strict_redacted mutated desktop TaskLinkedCards in place")
 	}
 	for _, fuMap := range []map[string][]needsme.ItemEntry{strict.NeedsMeView.FiledUpdates, strict.NeedsMe.FiledUpdates} {
 		fu := fuMap["task-alpha"][0]

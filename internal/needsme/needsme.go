@@ -127,6 +127,7 @@ type Counts struct {
 	Ideas       int    `json:"ideas"`      // L sub-count
 	Snoozed     int    `json:"snoozed"`    // LATER -> Snoozed (excluded from L)
 	Stale       int    `json:"stale"`      // collapsed probably outdated rows in DECIDE
+	InProgress  int    `json:"inProgress"` // uncounted 1:1 spawned-task cards in Needs Me -> In Progress (RFC-0046 1A)
 	Muted       int    `json:"muted"`      // hidden pulse rows muted/snoozed
 	Settled     int    `json:"settled"`    // hidden settled rows
 	Dwell       int    `json:"dwell"`      // hidden D9 rows below dwell threshold
@@ -167,6 +168,7 @@ type ItemEntry struct {
 	MatchedSlug       string                `json:"matchedSlug,omitempty"`
 	FileAnchor        string                `json:"fileAnchor,omitempty"`
 	LatestUpdate      *outbox.ItemUpdate    `json:"latestUpdate,omitempty"`
+	TaskArchiveHint   string                `json:"taskArchiveHint,omitempty"`
 }
 
 // SignCard represents one pending outbound proposal signing row in SIGN.
@@ -285,6 +287,12 @@ type Card struct {
 	InFlight             *InFlightInfo                 `json:"inFlight,omitempty"`
 	ActiveTaskSlug       string                        `json:"activeTaskSlug,omitempty"`
 	ActiveTaskConvID     string                        `json:"activeTaskConvId,omitempty"`
+	ActiveTaskStatus     string                        `json:"activeTaskStatus,omitempty"`
+	ActiveTaskTurns      int                           `json:"activeTaskTurns,omitempty"`
+	ActiveTaskUpdated    string                        `json:"activeTaskUpdatedAt,omitempty"`
+	InProgress           bool                          `json:"inProgress,omitempty"`
+	TaskNotice           string                        `json:"taskNotice,omitempty"`
+	TaskNoticeSlug       string                        `json:"taskNoticeSlug,omitempty"`
 	StartTaskRefs        []StartTaskRef                `json:"startTaskRefs,omitempty"`
 	StartTaskPreset      *StartTaskPreset              `json:"startTaskPreset,omitempty"`
 
@@ -340,6 +348,7 @@ type View struct {
 	SignGroups        []SignGroup                    `json:"signGroups,omitempty"`
 	TimedOut          []TimedOutCard                 `json:"timedOut,omitempty"`
 	Decide            []Card                         `json:"decide,omitempty"`
+	InProgress        []Card                         `json:"inProgress,omitempty"`
 	Stale             []ItemEntry                    `json:"stale,omitempty"`
 	Briefings         []ItemEntry                    `json:"briefings,omitempty"`
 	Notices           []ItemEntry                    `json:"notices,omitempty"`
@@ -352,6 +361,7 @@ type View struct {
 	WouldRoute        []WouldRouteRow                `json:"wouldRoute,omitempty"`
 	UnmatchedChanges  []string                       `json:"unmatchedChanges,omitempty"`
 	FiledUpdates      map[string][]ItemEntry         `json:"filedUpdates,omitempty"`
+	TaskLinkedCards   map[string][]TaskLinkedCard    `json:"taskLinkedCards,omitempty"`
 	SuppressedLinks   []kernel.TaskSuppress          `json:"suppressedLinks,omitempty"`
 	FiledRules        []kernel.FiledRule             `json:"filedRules,omitempty"`
 	SweepEligible     map[string]string              `json:"-"`
@@ -710,8 +720,23 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 		view.MetaByID[card.ID] = buildWorkspaceMeta(wq.entry, wq.needIDs, card)
 	}
 
-	// Sort DECIDE per §4.3.
+	// Sort DECIDE per §4.3, then partition 1:1 spawned-task cards into uncounted InProgress /
+	// dormant Stale BEFORE computing single-source Counts (RFC-0046 §4.1–§4.2, RT-5 pure).
 	sortDecideCards(view.Decide)
+	var tasks []kernel.ActiveTask
+	if opts.Snapshot != nil && opts.Snapshot.TasksLoaded {
+		tasks = opts.Snapshot.Tasks
+	} else if _, sErr := os.Stat(filepath.Join(vaultDir, "memory", "tasks.json")); sErr == nil {
+		tasks, _ = kernel.ListTasks(vaultDir)
+	}
+	var tl kernel.TaskLinks
+	if opts.TaskLinks != nil {
+		tl = *opts.TaskLinks
+	} else if _, sErr := os.Stat(filepath.Join(vaultDir, "memory", "task_links.json")); sErr == nil {
+		tl, _ = kernel.LoadTaskLinks(vaultDir)
+	}
+	partitionCardTaskStates(&view, tasks, tl, pendingSet, intSum.ForwardedTo, opts.DeriveActions, now)
+	sortDecideCards(view.InProgress)
 	sortItemEntriesNewest(view.Stale)
 	sortItemEntriesNewest(view.Briefings)
 	sortItemEntriesNewest(view.Notices)
@@ -723,7 +748,7 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 	// Legacy compatibility slices (ProactiveV3.PreparedItems / DecisionCards).
 	view.LegacyPrepared, view.LegacyDecisions = buildLegacyCompatibilitySlices(items, ctx, now)
 
-	// Compute single-source Counts (§6.1–§6.2).
+	// Compute single-source Counts (§6.1–§6.2, RFC-0046 §4.1).
 	var counts Counts
 	for _, g := range view.SignGroups {
 		counts.S += len(g.Rows)
@@ -734,6 +759,7 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 		}
 	}
 	counts.A = len(view.Decide)
+	counts.InProgress = len(view.InProgress)
 	for _, c := range view.Decide {
 		if c.Urgent {
 			counts.U++
@@ -755,18 +781,6 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 	counts.Absorbed = view.Hidden["absorbed"]
 	view.Counts = finalizeCounts(counts, now)
 	if opts.DeriveActions {
-		var tasks []kernel.ActiveTask
-		if opts.Snapshot != nil && opts.Snapshot.TasksLoaded {
-			tasks = opts.Snapshot.Tasks
-		} else if _, sErr := os.Stat(filepath.Join(vaultDir, "memory", "tasks.json")); sErr == nil {
-			tasks, _ = kernel.ListTasks(vaultDir)
-		}
-		var tl kernel.TaskLinks
-		if opts.TaskLinks != nil {
-			tl = *opts.TaskLinks
-		} else if _, sErr := os.Stat(filepath.Join(vaultDir, "memory", "task_links.json")); sErr == nil {
-			tl, _ = kernel.LoadTaskLinks(vaultDir)
-		}
 		deriveViewRouting(vaultDir, &view, tasks, wsEntries, allGoals, pendingSet, intSum.ForwardedTo, tl, opts, now)
 	}
 	view.ActionFeed = BuildActionFeed(view.SignGroups, view.Decide)
@@ -939,6 +953,9 @@ func finalizeCounts(c Counts, now time.Time) Counts {
 		c.Tone = "ok"
 	}
 	parts := []string{fmt.Sprintf("Needs you: %d", c.N)}
+	if c.InProgress > 0 {
+		parts = append(parts, fmt.Sprintf("%d in progress", c.InProgress))
+	}
 	if c.K > 0 {
 		parts = append(parts, fmt.Sprintf("%d timed out", c.K))
 	}
@@ -1224,8 +1241,12 @@ func BuildOpenCardIndex(vaultDir string, now time.Time) ([]OpenCardIndexEntry, e
 		}, laneRank, ts)
 	}
 
-	// 1. DECIDE (rank 0)
-	for _, c := range view.Decide {
+	// 1. DECIDE + InProgress (rank 0 — RT-5: InProgress stays Lane: "DECIDE" with zero task-slug oracle so
+	// inbox-triage merges new inbound replies onto the existing card via UpdateExisting / --target-card).
+	decideAndInProg := make([]Card, 0, len(view.Decide)+len(view.InProgress))
+	decideAndInProg = append(decideAndInProg, view.Decide...)
+	decideAndInProg = append(decideAndInProg, view.InProgress...)
+	for _, c := range decideAndInProg {
 		if c.Item != nil {
 			addOutboxItem(*c.Item, "DECIDE", 0)
 			continue

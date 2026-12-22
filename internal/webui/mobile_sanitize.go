@@ -244,6 +244,8 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 		}
 		cd := *d
 		cd.Item = sanitizeOutboxItem(d.Item, redactBody)
+		cd.SourceTag = scrubPathText(d.SourceTag)
+		cd.TaskArchiveHint = scrubPathText(d.TaskArchiveHint)
 		if len(d.SignalLabels) > 0 {
 			cd.SignalLabels = append([]string(nil), d.SignalLabels...)
 		}
@@ -344,6 +346,32 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 		return out
 	}
 
+	sanitizeTaskLinkedCards := func(src map[string][]needsme.TaskLinkedCard) map[string][]needsme.TaskLinkedCard {
+		if len(src) == 0 {
+			return nil
+		}
+		out := make(map[string][]needsme.TaskLinkedCard, len(src))
+		for slug, list := range src {
+			if len(list) == 0 {
+				out[slug] = nil
+				continue
+			}
+			cpList := make([]needsme.TaskLinkedCard, len(list))
+			for i, row := range list {
+				cr := row
+				cr.SourceTag = scrubPathText(row.SourceTag)
+				if strictRedacted && riskDonorIDs[row.CardID] {
+					cr.Title = "Redacted item"
+				} else {
+					cr.Title = scrubPathText(row.Title)
+				}
+				cpList[i] = cr
+			}
+			out[slug] = cpList
+		}
+		return out
+	}
+
 	if len(in.NeedsMeView.SignGroups) > 0 {
 		groups := make([]needsme.SignGroup, len(in.NeedsMeView.SignGroups))
 		for i, grp := range in.NeedsMeView.SignGroups {
@@ -384,7 +412,23 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 		}
 		nmv.Decide = decide
 	}
+	if len(in.NeedsMeView.InProgress) > 0 {
+		inProg := make([]needsme.Card, len(in.NeedsMeView.InProgress))
+		for i, c := range in.NeedsMeView.InProgress {
+			inProg[i] = sanitizeCard(c)
+		}
+		nmv.InProgress = inProg
+	}
+	if len(in.NeedsMeView.Stale) > 0 {
+		stale := make([]needsme.ItemEntry, len(in.NeedsMeView.Stale))
+		for i := range in.NeedsMeView.Stale {
+			e := in.NeedsMeView.Stale[i]
+			stale[i] = *sanitizeItemEntry(&e, strictRedacted || riskDonorIDs[e.Item.ID])
+		}
+		nmv.Stale = stale
+	}
 	nmv.FiledUpdates = sanitizeFiledUpdates(in.NeedsMeView.FiledUpdates)
+	nmv.TaskLinkedCards = sanitizeTaskLinkedCards(in.NeedsMeView.TaskLinkedCards)
 	nmv.ActionFeed = needsme.BuildActionFeed(nmv.SignGroups, nmv.Decide)
 	st.NeedsMeView = nmv
 
@@ -421,6 +465,7 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 			nmCopy.MetaByID = metaCopy
 		}
 		nmCopy.FiledUpdates = sanitizeFiledUpdates(in.NeedsMe.FiledUpdates)
+		nmCopy.TaskLinkedCards = sanitizeTaskLinkedCards(in.NeedsMe.TaskLinkedCards)
 		st.NeedsMe = &nmCopy
 	}
 

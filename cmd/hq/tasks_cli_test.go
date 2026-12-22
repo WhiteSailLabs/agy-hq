@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/taint"
 )
 
@@ -333,5 +334,144 @@ func TestCompleteCLICallerTrustGuards(t *testing.T) {
 	}
 	if got := taskStatus("target-task-2"); got != "completed" {
 		t.Fatalf("target-task-2 status = %q, want completed", got)
+	}
+}
+
+func TestRFC0046ArchiveCLICallerTrustAndResolveCascade(t *testing.T) {
+	binPath := filepath.Join(t.TempDir(), "hq-test-bin")
+	if out, err := exec.Command("go", "build", "-o", binPath, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go build cmd/hq failed: %v (%s)", err, string(out))
+	}
+
+	wsRoot := t.TempDir()
+	vaultDir := filepath.Join(wsRoot, "local")
+	if err := os.MkdirAll(filepath.Join(vaultDir, "memory"), 0o755); err != nil {
+		t.Fatalf("mkdir memory: %v", err)
+	}
+
+	const (
+		autoConv    = "00000000-0000-4000-8000-00000000048a"
+		subConv     = "00000000-0000-4000-8000-00000000048b"
+		taintedConv = "00000000-0000-4000-8000-00000000048c"
+		taskConv    = "00000000-0000-4000-8000-00000000048d"
+	)
+	now := time.Now().UTC().Truncate(time.Second)
+	nowISO := now.Format(time.RFC3339)
+
+	for _, tk := range []kernel.ActiveTask{
+		{TaskSlug: "auto-w", Title: "[Auto] worker", Kind: "auto", ConversationID: autoConv, Status: "active", LastUpdatedAt: nowISO},
+		{TaskSlug: "sub-w", Title: "[Subagent:core] Helper", Kind: "subagent", ParentConversationID: taskConv, ConversationID: subConv, Status: "active", LastUpdatedAt: nowISO},
+		{TaskSlug: "tainted-w", Title: "[Task:prepared] Reader", Kind: "task", ConversationID: taintedConv, Status: "active", LastUpdatedAt: nowISO},
+		{TaskSlug: "interactive-w", Title: "[Task:core] Interactive", Kind: "task", ConversationID: taskConv, Status: "active", LastUpdatedAt: nowISO},
+		{TaskSlug: "arch-target", Title: "[Task:core] Archive target", Kind: "task", ConversationID: "00000000-0000-4000-8000-000000000481", SourceCardID: "ob-cli-arch", Status: "active", CreatedAt: nowISO, LastUpdatedAt: nowISO},
+		{TaskSlug: "res-target", Title: "[Task:core] Resolve target", Kind: "task", ConversationID: "00000000-0000-4000-8000-000000000482", SourceCardID: "ob-cli-res", Status: "active", CreatedAt: nowISO, LastUpdatedAt: nowISO},
+		{TaskSlug: "keep-target", Title: "[Task:core] Keep target", Kind: "task", ConversationID: "00000000-0000-4000-8000-000000000483", SourceCardID: "ob-cli-keep", Status: "active", CreatedAt: nowISO, LastUpdatedAt: nowISO},
+	} {
+		if err := kernel.RegisterTask(vaultDir, tk); err != nil {
+			t.Fatalf("RegisterTask(%s): %v", tk.TaskSlug, err)
+		}
+	}
+	_, _ = taint.Mark(context.Background(), vaultDir, taint.Record{
+		ConvID: taintedConv, Source: "watcher_read", Connector: "mail", ItemKeys: []string{"th-arch"}, TaintedAt: nowISO,
+	})
+
+	for _, pair := range []struct {
+		cardID, slug, tk string
+	}{
+		{"ob-cli-arch", "arch-target", "th-cli-arch"},
+		{"ob-cli-res", "res-target", "th-cli-res"},
+		{"ob-cli-keep", "keep-target", "th-cli-keep"},
+	} {
+		it, _, err := outbox.AddWithOptions(vaultDir, outbox.OutboxItem{
+			ID: pair.cardID, SourceSkill: "inbox-triage", Scope: "triage", Tier: outbox.TierInterrupt,
+			Title: "Handle " + pair.cardID, Summary: "Action", PrepCompleted: true, PrepSummary: "Check.",
+			Tainted: true, Connector: "mail", Account: "work", ThreadKey: pair.tk,
+			SourceEventAt: nowISO, ProcessedItemIDs: []string{"mail:work:" + pair.cardID},
+		}, outbox.AddOptions{}, now)
+		if err != nil {
+			t.Fatalf("seed %s: %v", pair.cardID, err)
+		}
+		_, _ = kernel.UpsertCardTaskLink(vaultDir, kernel.CardTaskLink{
+			CardID: it.ID, CardKind: "ask", TaskSlug: pair.slug, Relation: kernel.LinkRelationSpawned,
+			CardContentAt: outbox.InboundContentAt(it), State: kernel.LinkStateActive,
+		}, now)
+	}
+
+	runCLI := func(convID string, args ...string) (string, string, int) {
+		var env []string
+		for _, kv := range os.Environ() {
+			switch {
+			case strings.HasPrefix(kv, "HQ_VAULT_DIR="),
+				strings.HasPrefix(kv, "HQ_ROOT_DIR="),
+				strings.HasPrefix(kv, "ANTIGRAVITY_CONVERSATION_ID="),
+				strings.HasPrefix(kv, "ANTIGRAVITY_LS_ADDRESS="),
+				strings.HasPrefix(kv, "ANTIGRAVITY_CSRF_TOKEN="):
+				continue
+			default:
+				env = append(env, kv)
+			}
+		}
+		env = append(env,
+			"HQ_VAULT_DIR="+vaultDir,
+			"HQ_ROOT_DIR="+wsRoot,
+			"ANTIGRAVITY_CONVERSATION_ID="+convID,
+			"ANTIGRAVITY_LS_ADDRESS=",
+			"ANTIGRAVITY_CSRF_TOKEN=",
+		)
+		cmd := exec.Command(binPath, args...)
+		cmd.Dir = wsRoot
+		cmd.Env = env
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		code := 0
+		if err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				code = exitErr.ExitCode()
+			} else {
+				t.Fatalf("exec %v error: %v", args, err)
+			}
+		}
+		return stdout.String(), stderr.String(), code
+	}
+
+	// 1. Tainted, [Auto], and subagent callers MUST be blocked from `hq archive`.
+	for _, tc := range []struct{ name, convID string }{
+		{"tainted", taintedConv},
+		{"auto", autoConv},
+		{"subagent", subConv},
+	} {
+		if _, stderr, code := runCLI(tc.convID, "archive", "arch-target", "--no-sidebar"); code != 1 {
+			t.Fatalf("%s expected exit 1 on hq archive, got %d (stderr=%q)", tc.name, code, stderr)
+		}
+	}
+
+	// 2. Host terminal `hq archive` succeeds AND cascades closure to linked 1:1 card.
+	if stdout, stderr, code := runCLI("", "archive", "arch-target", "--no-sidebar"); code != 0 {
+		t.Fatalf("host hq archive failed: %d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if card, _ := outbox.GetByID(vaultDir, "ob-cli-arch"); card.Status != outbox.StatusActedHandled {
+		t.Fatalf("expected ob-cli-arch closed by hq archive cascade, got %q", card.Status)
+	}
+
+	// 3. `hq outbox resolve` auto-completes clean 1:1 spawned task; `--keep-task` keeps it active.
+	if stdout, stderr, code := runCLI("", "outbox", "resolve", "ob-cli-res"); code != 0 {
+		t.Fatalf("hq outbox resolve failed: %d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if stdout, stderr, code := runCLI("", "outbox", "resolve", "ob-cli-keep", "--keep-task"); code != 0 {
+		t.Fatalf("hq outbox resolve --keep-task failed: %d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	tasks, _ := kernel.ListTasks(vaultDir)
+	statusBySlug := map[string]string{}
+	for _, tk := range tasks {
+		statusBySlug[tk.TaskSlug] = tk.Status
+	}
+	if statusBySlug["res-target"] != "completed" {
+		t.Fatalf("expected res-target auto-completed, got %q", statusBySlug["res-target"])
+	}
+	if statusBySlug["keep-target"] != "active" {
+		t.Fatalf("expected keep-target kept active with --keep-task, got %q", statusBySlug["keep-target"])
 	}
 }

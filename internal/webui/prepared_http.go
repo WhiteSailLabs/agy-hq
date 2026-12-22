@@ -95,6 +95,7 @@ func finishPreparedMutation(vaultDir string, now time.Time) {
 }
 
 func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
+	registerTaskCardRoutes(mux, vaultDir, csrfToken)
 	mux.HandleFunc("/api/prepared", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
@@ -241,8 +242,9 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 
 	mux.HandleFunc("/api/prepared/resolve", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			ID   string `json:"id"`
-			Mode string `json:"mode,omitempty"`
+			ID           string `json:"id"`
+			Mode         string `json:"mode,omitempty"`
+			KeepTaskOpen bool   `json:"keepTaskOpen,omitempty"`
 		}
 		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
 			return
@@ -279,14 +281,25 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
 		}
+		// RFC-0046 3A: sequentially cascade Card -> 1:1 spawned Task after RankOutbox = 60 releases.
+		cascadeRes, _ := kernel.CascadeCardResolutionToTask(vaultDir, id, req.KeepTaskOpen, now)
 		finishPreparedMutation(vaultDir, now)
-		writeJSON(w, http.StatusOK, map[string]interface{}{
+		resp := map[string]interface{}{
 			"ok":             true,
 			"id":             id,
 			"mode":           strings.ToLower(strings.TrimSpace(req.Mode)),
 			"previousStatus": prevStatus,
 			"item":           updated,
-		})
+		}
+		if cascadeRes.CompletedTaskSlug != "" {
+			resp["completedTaskSlug"] = cascadeRes.CompletedTaskSlug
+		}
+		if cascadeRes.KeptTaskSlug != "" {
+			resp["keptTaskSlug"] = cascadeRes.KeptTaskSlug
+			resp["keptTaskReason"] = cascadeRes.KeptTaskReason
+			resp["keptTaskReasonLabel"] = formatKeptTaskReason(cascadeRes.KeptTaskReason)
+		}
+		writeJSON(w, http.StatusOK, resp)
 	})
 
 	mux.HandleFunc("/api/prepared/undo", func(w http.ResponseWriter, r *http.Request) {
@@ -294,13 +307,14 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 			ID             string `json:"id"`
 			PreviousStatus string `json:"previousStatus"`
 			RemoveRule     string `json:"removeRule,omitempty"`
+			ReopenTaskSlug string `json:"reopenTaskSlug,omitempty"`
 		}
 		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		now := time.Now()
-		updated, err := outbox.UndoResolve(vaultDir, strings.TrimSpace(req.ID), strings.TrimSpace(req.PreviousStatus), now)
+		undoRes, err := kernel.UndoCardTaskResolution(vaultDir, strings.TrimSpace(req.ID), strings.TrimSpace(req.PreviousStatus), strings.TrimSpace(req.ReopenTaskSlug), now)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
@@ -312,7 +326,21 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 			}
 		}
 		finishPreparedMutation(vaultDir, now)
-		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "item": updated, "ruleRemoved": ruleRemoved})
+		resp := map[string]interface{}{
+			"ok":          true,
+			"item":        undoRes.Card,
+			"ruleRemoved": ruleRemoved,
+		}
+		if undoRes.ReopenedTaskSlug != "" {
+			resp["reopenedTaskSlug"] = undoRes.ReopenedTaskSlug
+		}
+		if undoRes.UnlinkedArchivedSlug != "" {
+			resp["unlinkedArchivedSlug"] = undoRes.UnlinkedArchivedSlug
+		}
+		if undoRes.QueuedSidebarUnarch {
+			resp["queuedSidebarUnarchive"] = true
+		}
+		writeJSON(w, http.StatusOK, resp)
 	})
 
 	mux.HandleFunc("/api/prepared/snooze", func(w http.ResponseWriter, r *http.Request) {

@@ -292,6 +292,9 @@ func HandleStop(r io.Reader, w io.Writer, vaultDir string) error {
 						isSubagent := matchedTask.EffectiveKind() == "subagent" || strings.HasPrefix(matchedTask.TaskSlug, "subagent-") || strings.HasPrefix(matchedTask.Title, "[Subagent:")
 						isAuto := matchedTask.EffectiveKind() == "auto"
 						newStatus := matchedTask.Status
+						completedAt := matchedTask.CompletedAt
+						sidebarArchived := matchedTask.SidebarArchived
+						reactivatedFromSidebarArchive := false
 						if isSubagent && matchedTask.Status == "active" {
 							if !awaitingBackgroundTurn {
 								newStatus = "completed"
@@ -301,6 +304,17 @@ func HandleStop(r io.Reader, w io.Writer, vaultDir string) error {
 								newStatus = "completed"
 							} else {
 								newStatus = "archived"
+							}
+						} else if matchedTask.EffectiveKind() == "task" && strings.EqualFold(strings.TrimSpace(matchedTask.Status), "completed") {
+							// RFC-0046 §5.6: reactivate a completed interactive task only when a new turn started
+							// strictly AFTER CompletedAt (preventing mid-turn `hq complete` from self-reactivating).
+							if !tm.CurrentTurnStartedAt.IsZero() {
+								if compTS, okComp := store.ParseRFC3339(matchedTask.CompletedAt); okComp && tm.CurrentTurnStartedAt.After(compTS) {
+									reactivatedFromSidebarArchive = matchedTask.SidebarArchived
+									newStatus = "active"
+									completedAt = ""
+									sidebarArchived = false
+								}
 							}
 						}
 						newSummary := taskSummary
@@ -312,7 +326,6 @@ func HandleStop(r io.Reader, w io.Writer, vaultDir string) error {
 						}
 						nowTime := time.Now()
 						nowISO := nowTime.Format(time.RFC3339)
-						completedAt := matchedTask.CompletedAt
 						if (newStatus == "completed" || newStatus == "archived") && completedAt == "" {
 							completedAt = nowISO
 						}
@@ -341,7 +354,7 @@ func HandleStop(r io.Reader, w io.Writer, vaultDir string) error {
 							LastUpdatedAt:             nowISO,
 							CompletedAt:               completedAt,
 							ArchivedAt:                archivedAt,
-							SidebarArchived:           matchedTask.SidebarArchived,
+							SidebarArchived:           sidebarArchived,
 							SidebarSyncedAt:           matchedTask.SidebarSyncedAt,
 							FencedAt:                  matchedTask.FencedAt,
 							FenceReason:               matchedTask.FenceReason,
@@ -349,6 +362,15 @@ func HandleStop(r io.Reader, w io.Writer, vaultDir string) error {
 						}
 						_ = kernel.RegisterTask(vaultDir, updatedTask)
 						matchedTask = &updatedTask
+						if reactivatedFromSidebarArchive && kernel.IsCanonicalUUID(payload.ConversationID) {
+							_ = kernel.EnqueueSidebarSync(vaultDir, kernel.SidebarSyncQueueItem{
+								ConversationID:  payload.ConversationID,
+								TaskSlug:        matchedTask.TaskSlug,
+								DesiredArchived: false,
+								NextRetryAt:     nowTime.UTC().Format(time.RFC3339),
+								LastError:       "stop_turn_reactivation",
+							}, nowTime)
+						}
 						if newStatus == "archived" && matchedTask.TaskSlug != "" {
 							kernel.ReleaseTaskWorkspaceLeases(vaultDir, matchedTask.TaskSlug)
 						}

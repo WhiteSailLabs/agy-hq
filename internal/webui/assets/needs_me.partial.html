@@ -5,6 +5,7 @@
 <div class="nm-wrap" id="nm-wrap" data-nm-count="{{$c.N}}">
   <div class="nm-summary-bar" id="nm-summary-bar">
     <span class="nm-sum-item nm-sum-strong">Needs you: <strong>{{$c.N}}</strong></span>
+    {{- if gt $c.InProgress 0}}<span class="nm-dot">·</span><button type="button" class="nm-link-nav" data-hq-action="open-drawer" data-drawer-target="in-progress">{{$c.InProgress}} in progress</button>{{end -}}
     {{- if gt $c.K 0}}<span class="nm-dot">·</span><span class="nm-sum-item nm-sum-warn">{{$c.K}} timed out</span>{{end -}}
     {{- if gt $c.L 0}}<span class="nm-dot">·</span><button type="button" class="nm-link-nav" data-hq-action="open-drawer" data-drawer-target="later">{{$c.L}} later</button>{{end -}}
     {{- if gt $c.M 0}}<span class="nm-dot">·</span><button type="button" class="nm-link-nav" data-hq-action="open-tab" data-tab-target="ops">{{$c.M}} muted</button>{{end -}}
@@ -74,12 +75,26 @@
   <div class="card nm-calm" id="nm-calm-state">
     {{- if eq $c.K 0}}
     <div class="nm-calm-title">✓ Nothing needs you right now.</div>
-    <div class="muted">Active tasks and goals live in <button type="button" class="nm-link-nav" data-hq-action="open-tab" data-tab-target="work">Work</button>.</div>
+    <div class="muted">{{if gt $c.InProgress 0}}{{$c.InProgress}} item{{if ne $c.InProgress 1}}s{{end}} in progress below · {{end}}Active tasks and goals live in <button type="button" class="nm-link-nav" data-hq-action="open-tab" data-tab-target="work">Work</button>.</div>
     {{- else}}
     <div class="nm-calm-title">Nothing else waiting on you.</div>
     <div class="muted">Review the {{$c.K}} timed-out unsent draft(s) below to re-open or drop them.</div>
     {{- end}}
   </div>
+  {{- end}}
+
+  {{- if gt $c.InProgress 0}}
+  <details class="nm-drawer nm-in-progress" data-drawer-id="in-progress" id="nm-in-progress-drawer"{{if and (eq $c.N 0) (le $c.InProgress 3) (not .MobileMode)}} open{{end}}>
+    <summary>
+      <span><strong>In Progress ({{$c.InProgress}})</strong></span>
+      <span class="muted nm-drawer-hint">Handled in linked tasks · excluded from count</span>
+    </summary>
+    <div class="nm-drawer-body nm-cards" id="nm-in-progress-list">
+      {{- range $v.InProgress}}
+        {{template "nm_decide_card" (dict "Card" . "KnownHosts" $knownHosts)}}
+      {{- end}}
+    </div>
+  </details>
   {{- end}}
 
   {{- if gt $c.K 0}}
@@ -128,6 +143,7 @@
             {{- if .AgeAt}}<time class="nm-time muted" datetime="{{.AgeAt}}" data-time-mode="age">{{.AgeFallback}}</time>{{end}}
           </div>
           <strong>{{.Item.Title}}</strong>
+          {{- if .TaskArchiveHint}}<div class="muted nm-meta-line" data-task-archive-hint="1">{{.TaskArchiveHint}}</div>{{end}}
           {{- if .Item.InShort}}<div class="muted hq-md" data-hq-md="inline"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.Item.InShort}}</div>{{end}}
         </div>
         <div class="nm-subrow-actions">
@@ -137,6 +153,9 @@
             {{- else if eq .Verb "resolve_item"}}
               <button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-resolve" data-id="{{.TargetKey}}">{{.Label}}</button>
             {{- end}}
+          {{- end}}
+          {{- if .TaskArchiveHint}}
+            <button type="button" class="btn btn-ghost btn-sm" data-hq-action="start-task" data-id="{{.Item.ID}}" data-kind="ask" data-rev="{{if .Item.Revision}}{{.Item.Revision}}{{else}}1{{end}}">Start task</button>
           {{- end}}
         </div>
       </div>
@@ -554,8 +573,17 @@
       {{- end}}
       {{- if $card.LikelyHandledHint}}<span class="nm-chip nm-chip-warn" data-likely-handled="1">Likely handled</span>{{- else if $card.MootHint}}<span class="nm-chip nm-chip-dashed">possibly outdated</span>{{end}}
       {{- if $card.DraftDiscarded}}<span class="nm-chip nm-chip-muted">draft discarded</span>{{end}}
+      {{- if eq $card.TaskNotice "new_update"}}
+        <span class="nm-chip nm-chip-warn" data-task-notice="new_update">New update</span>
+      {{- else if eq $card.TaskNotice "stalled_no_reply"}}
+        <span class="nm-chip nm-chip-warn" data-task-notice="stalled_no_reply">Started 24h+ ago · No reply in task</span>
+      {{- else if eq $card.TaskNotice "archived_no_reply"}}
+        <span class="nm-chip nm-chip-warn" data-task-notice="archived_no_reply">Task archived (no reply) · Done?</span>
+      {{- else if eq $card.TaskNotice "overdue_in_task"}}
+        <span class="nm-chip nm-chip-danger" data-task-notice="overdue_in_task">Overdue · In task</span>
+      {{- end}}
       {{- if $card.ActiveTaskSlug}}
-        <button type="button" class="nm-chip nm-chip-info nm-chip-btn" data-in-task="{{$card.ActiveTaskSlug}}" data-hq-action="open-task" data-conv="{{$card.ActiveTaskConvID}}" title="Open started task {{$card.ActiveTaskSlug}}">In task: {{$card.ActiveTaskSlug}}</button>
+        <button type="button" class="nm-chip nm-chip-info nm-chip-btn" data-in-task="{{$card.ActiveTaskSlug}}" data-hq-action="open-task" data-conv="{{$card.ActiveTaskConvID}}" title="Open started task {{$card.ActiveTaskSlug}}">In task: {{$card.ActiveTaskSlug}}{{if eq $card.ActiveTaskStatus "idle"}} · idle{{end}}{{if gt $card.ActiveTaskTurns 0}} · {{$card.ActiveTaskTurns}}t{{end}}</button>
       {{- end}}
       {{- if $card.InFlight}}
         {{- if eq $card.InFlight.Status "failed"}}
@@ -644,7 +672,7 @@
           {{- else if or (eq .Verb "open_thread") (eq .Verb "resume_review")}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>
           {{- else if eq .Verb "route_to_task"}}
-            <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="route-to-task" data-id="{{.TargetKey}}" data-slug="{{.TargetSlug}}" data-mode="{{.Mode}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
+            <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="route-to-task" data-id="{{.TargetKey}}" data-slug="{{.TargetSlug}}" data-mode="{{.Mode}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}"{{if and $card.ActiveTaskSlug (eq .TargetSlug $card.ActiveTaskSlug)}} data-force-resend="1"{{end}}>{{.Label}}</button>
           {{- else if eq .Verb "route_pick"}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="route-pick" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
           {{- else if eq .Verb "start_task"}}
@@ -669,6 +697,10 @@
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="outbox-act" data-id="{{.TargetKey}}" data-opt="{{.OptionID}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}{{$card.Rev}}{{end}}">{{.Label}}</button>
           {{- else if eq .Verb "restage_proposal"}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="restage-proposal" data-id="{{.ProposalID}}">{{.Label}}</button>
+          {{- else if eq .Verb "resolve_item"}}
+            <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="prepared-resolve" data-id="{{.TargetKey}}">{{.Label}}</button>
+          {{- else if eq .Verb "mark_replied"}}
+            <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="mark-replied" data-id="{{.TargetKey}}">{{.Label}}</button>
           {{- end}}
         {{- end}}
       {{- end}}
@@ -682,7 +714,7 @@
             <button type="button" class="btn btn-ghost btn-sm" data-hq-action="derived-snooze" data-id="{{$card.ID}}">Snooze ▾</button>
           {{- else if eq .Verb "resolve_item"}}
             <span class="nm-split">
-              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{$card.ID}}">Done</button><button type="button" class="btn btn-ghost btn-sm nm-caret" data-hq-action="done-menu" data-id="{{$card.ID}}"{{if $card.Mutable}} data-mutable="1"{{end}} aria-label="More close options">▾</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="prepared-resolve" data-id="{{$card.ID}}">Done</button><button type="button" class="btn btn-ghost btn-sm nm-caret" data-hq-action="done-menu" data-id="{{$card.ID}}"{{if $card.Mutable}} data-mutable="1"{{end}}{{if $card.ActiveTaskSlug}} data-has-task="{{$card.ActiveTaskSlug}}"{{end}} aria-label="More close options">▾</button>
             </span>
           {{- else if eq .Verb "mark_replied"}}
             <button type="button" class="btn btn-ghost btn-sm" data-hq-action="mark-replied" data-id="{{$card.ID}}">Done</button>
@@ -698,17 +730,21 @@
     </div>
   </div>
   <div class="nm-overflow-items" hidden>
+    {{- if and $card.ActiveTaskSlug (eq $card.Kind "ask")}}
+      <button type="button" class="nm-menu-item" data-hq-action="prepared-resolve-keep" data-id="{{$card.ID}}">Done (keep task open)</button>
+    {{- end}}
     {{- range $card.Actions}}
       {{- if eq .Slot "overflow"}}
-        {{- if eq .Verb "outbox_act"}}<button type="button" class="nm-menu-item" data-hq-action="outbox-act" data-id="{{.TargetKey}}" data-opt="{{.OptionID}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}{{$card.Rev}}{{end}}">{{.Label}}</button>
+        {{- if eq .Verb "outbox_act"}}<button type="button" class="nm-menu-item" data-hq-action="outbox_act" data-id="{{.TargetKey}}" data-opt="{{.OptionID}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}{{$card.Rev}}{{end}}">{{.Label}}</button>
         {{- else if eq .Verb "restage_proposal"}}<button type="button" class="nm-menu-item" data-hq-action="restage-proposal" data-id="{{.ProposalID}}">{{.Label}}</button>
         {{- else if eq .Verb "open_task"}}<button type="button" class="nm-menu-item" data-hq-action="open-task" data-conv="{{.TargetKey}}">{{.Label}}</button>
-        {{- else if eq .Verb "route_to_task"}}<button type="button" class="nm-menu-item" data-hq-action="route-to-task" data-id="{{.TargetKey}}" data-slug="{{.TargetSlug}}" data-mode="{{.Mode}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
+        {{- else if eq .Verb "route_to_task"}}<button type="button" class="nm-menu-item" data-hq-action="route-to-task" data-id="{{.TargetKey}}" data-slug="{{.TargetSlug}}" data-mode="{{.Mode}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}"{{if and $card.ActiveTaskSlug (eq .TargetSlug $card.ActiveTaskSlug)}} data-force-resend="1"{{end}}>{{.Label}}</button>
         {{- else if eq .Verb "route_pick"}}<button type="button" class="nm-menu-item" data-hq-action="route-pick" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
         {{- else if or (eq .Verb "open_thread") (eq .Verb "resume_review")}}<button type="button" class="nm-menu-item" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>
         {{- else if eq .Verb "open_source"}}{{- $host := urlHost .TargetKey}}<button type="button" class="nm-menu-item" data-hq-action="open-external" data-url="{{.TargetKey}}" title="External link: {{.TargetKey}}"{{if $host}} data-hq-host="{{$host}}"{{end}}{{if needsExtConfirm .TargetKey $knownHosts}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if showExtHost .TargetKey $knownHosts}} <span class="muted">({{$host}})</span>{{end}}</button>
         {{- else if eq .Verb "open_space"}}<button type="button" class="nm-menu-item" data-hq-action="open-space" data-url="{{.TargetKey}}">↗ {{.Label}}</button>
         {{- else if eq .Verb "open_in_work"}}<button type="button" class="nm-menu-item" data-hq-action="open-in-work" data-target="{{.TargetKey}}">{{.Label}}</button>
+        {{- else if eq .Verb "unlink_card"}}<button type="button" class="nm-menu-item" data-hq-action="unlink-card" data-id="{{.TargetKey}}" data-slug="{{.TargetSlug}}">{{.Label}}</button>
         {{- else if eq .Verb "unlink_task"}}<button type="button" class="nm-menu-item" data-hq-action="unlink-task" data-anchor="{{.TargetKey}}" data-slug="{{.TargetSlug}}">{{.Label}}</button>
         {{- else if eq .Verb "mute_pulse"}}<button type="button" class="nm-menu-item" data-hq-action="mute-menu" data-id="{{$card.ID}}">{{.Label}}</button>
         {{- else if eq .Verb "start_task"}}<button type="button" class="nm-menu-item" data-hq-action="start-task" data-id="{{$card.ID}}" data-kind="{{$card.Kind}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}"{{if eq .Mode "allow_another"}} data-allow-another="1"{{end}}>{{.Label}}</button>

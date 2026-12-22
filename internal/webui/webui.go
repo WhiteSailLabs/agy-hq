@@ -539,21 +539,11 @@ func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) *http.ServeM
 	})
 
 	registerCSRFPost(mux, vaultDir, csrfToken, "/api/tasks/complete", true, func(p postActionPayload) csrfPostResult {
-		err := kernel.CompleteTask(vaultDir, p.Slug, "")
-		msg := fmt.Sprintf("Completed task %s", p.Slug)
-		if err != nil {
-			msg = fmt.Sprintf("Error completing %s: %v", p.Slug, err)
-		}
-		return csrfPostResult{OK: err == nil, Message: msg}
+		return handleCompleteTaskPost(vaultDir, p)
 	})
 
 	registerCSRFPost(mux, vaultDir, csrfToken, "/api/tasks/archive", true, func(p postActionPayload) csrfPostResult {
-		err := kernel.ArchiveTask(vaultDir, p.Slug, false)
-		msg := fmt.Sprintf("Archived task %s", p.Slug)
-		if err != nil {
-			msg = fmt.Sprintf("Error archiving %s: %v", p.Slug, err)
-		}
-		return csrfPostResult{OK: err == nil, Message: msg}
+		return handleArchiveTaskPost(vaultDir, p)
 	})
 
 	registerCSRFPost(mux, vaultDir, csrfToken, "/api/console-spaces/set", false, func(p postActionPayload) csrfPostResult {

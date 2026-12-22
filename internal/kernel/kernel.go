@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
-	"github.com/zjshen14/agy-hq/internal/channels"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/routing"
@@ -866,32 +865,11 @@ func RegisterTask(vaultDir string, task ActiveTask) error {
 	return nil
 }
 
-// CompleteTask marks an existing task in local/memory/tasks.json (matched by TaskSlug or ConversationID) as completed.
+// CompleteTask marks an existing task in local/memory/tasks.json (matched by TaskSlug or ConversationID)
+// as completed and runs RFC-0046 §5.2's guarded Task -> Card cascade.
 func CompleteTask(vaultDir, slugOrConvID, summary string) error {
-	var completedTask ActiveTask
-	err := UpdateTasks(vaultDir, func(tasks []ActiveTask) ([]ActiveTask, bool, error) {
-		nowStr := time.Now().Format(time.RFC3339)
-		for i := range tasks {
-			if tasks[i].TaskSlug == slugOrConvID || tasks[i].ConversationID == slugOrConvID {
-				tasks[i].Status = "completed"
-				tasks[i].LastUpdatedAt = nowStr
-				tasks[i].CompletedAt = nowStr
-				if strings.TrimSpace(summary) != "" {
-					tasks[i].LastSummary = strings.TrimSpace(summary)
-				}
-				completedTask = tasks[i]
-				return tasks, true, nil
-			}
-		}
-		return tasks, false, fmt.Errorf("task %q not found in local/memory/tasks.json", slugOrConvID)
-	})
-	if err != nil {
-		return err
-	}
-	if completedTask.EffectiveKind() == "task" && !IsNestedSubagentConversation(vaultDir, completedTask.ConversationID) {
-		_ = channels.EnqueueTaskDone(vaultDir, completedTask.TaskSlug, completedTask.Title, completedTask.LastSummary, completedTask.CompletedAt, time.Now())
-	}
-	return nil
+	_, err := CompleteTaskWithCascade(vaultDir, slugOrConvID, summary, time.Now())
+	return err
 }
 
 // SetTaskPinned pins or unpins a task in local/memory/tasks.json so it stays anchored at the top of the Active board.
@@ -961,67 +939,8 @@ func syncTaskSidebarFields(vaultDir string, target ActiveTask) {
 // preconditions re-checked by the provider); owned workspaces with open changes are kept, unbound, and marked
 // orphaned_open_changes (never force-deleted); attached workspaces are only unbound.
 func ArchiveTaskWithOptions(vaultDir, target string, opts ArchiveTaskOptions) (SidebarSingleSyncResult, error) {
-	tasks, err := ListTasks(vaultDir)
-	if err != nil {
-		return SidebarSingleSyncResult{}, err
-	}
-	matchedIdx := -1
-	for i := range tasks {
-		if tasks[i].TaskSlug == target || tasks[i].ConversationID == target {
-			matchedIdx = i
-			break
-		}
-	}
-	if matchedIdx < 0 {
-		return SidebarSingleSyncResult{}, fmt.Errorf("task %q not found in local/memory/tasks.json", target)
-	}
-	cand := tasks[matchedIdx]
-	if cand.Pinned && !opts.Force {
-		return SidebarSingleSyncResult{}, fmt.Errorf("refusing to archive %q: task is pinned (unpin first or pass --force)", target)
-	}
-	if err := validateTaskWorktreesForArchive(vaultDir, target, cand, opts.Force); err != nil {
-		return SidebarSingleSyncResult{}, err
-	}
-	wsSteps, err := planTaskWorkspaceArchive(vaultDir, target, cand, opts.Force, time.Now())
-	if err != nil {
-		return SidebarSingleSyncResult{}, err
-	}
-	if err := removeTaskWorktrees(vaultDir, &cand, opts.Force, true); err != nil {
-		return SidebarSingleSyncResult{}, err
-	}
-	for _, note := range executeTaskWorkspaceArchive(vaultDir, cand.TaskSlug, wsSteps) {
-		if opts.WorkspaceNote != nil {
-			opts.WorkspaceNote(note)
-		}
-	}
-
-	nowStr := time.Now().Format(time.RFC3339)
-	var archivedTask ActiveTask
-	if err := UpdateTasks(vaultDir, func(cur []ActiveTask) ([]ActiveTask, bool, error) {
-		for i := range cur {
-			if cur[i].TaskSlug == target || cur[i].ConversationID == target {
-				cur[i].WorktreeDir = cand.WorktreeDir
-				cur[i].WorktreeDirs = cand.WorktreeDirs
-				cur[i].Status = "archived"
-				cur[i].LastUpdatedAt = nowStr
-				cur[i].ArchivedAt = nowStr
-				archivedTask = cur[i]
-				return cur, true, nil
-			}
-		}
-		return cur, false, fmt.Errorf("task %q not found in local/memory/tasks.json", target)
-	}); err != nil {
-		return SidebarSingleSyncResult{}, err
-	}
-
-	if opts.NoSidebar {
-		return SidebarSingleSyncResult{SkippedReason: "no_sidebar"}, nil
-	}
-	syncRes := syncSingleTaskArchiveState(context.Background(), vaultDir, &archivedTask, true, true, opts.Force, opts.SidebarConfig)
-	if syncRes.Synced || syncRes.AlreadySynced {
-		syncTaskSidebarFields(vaultDir, archivedTask)
-	}
-	return syncRes, nil
+	syncRes, _, err := ArchiveTaskWithCascade(vaultDir, target, opts, time.Now())
+	return syncRes, err
 }
 
 func restoreWorktreeForReopen(vaultDir string, task *ActiveTask) error {
@@ -1303,6 +1222,7 @@ func CompactTasks(vaultDir string, opts CompactTasksOptions) (*CompactTasksRepor
 	// closed on a stale, errored, or never-refreshed cache.
 	wsCompaction := &workspaceCompaction{vaultDir: vaultDir, now: opts.Now}
 	autoPinnedCompleted := 0
+	dormantLinksBySlug := make(map[string]string)
 	for i := range tasks {
 		t := &tasks[i]
 		kind := t.EffectiveKind()
@@ -1317,6 +1237,11 @@ func CompactTasks(vaultDir string, opts CompactTasksOptions) (*CompactTasksRepor
 			shouldArchive = true
 		} else if kind == "task" && (st == "active" || st == "idle") && !t.Pinned && age >= opts.IdleDormantArchiveAfter && areAllTaskWorktreesMergedAndClean(vaultDir, *t) && wsCompaction.eligible(*t, true) {
 			shouldArchive = true
+			if t.TurnCount <= 1 {
+				dormantLinksBySlug[t.TaskSlug] = "compact_dormant_idle"
+			} else {
+				dormantLinksBySlug[t.TaskSlug] = "compact_dormant"
+			}
 		} else if kind == "auto" && st == "active" {
 			if ready, ackedIDs := isAutoTaskReadyToArchive(vaultDir, *t, DefaultAutoAckGracePeriod, opts.Now); ready {
 				if !opts.DryRun && len(ackedIDs) > 0 {
@@ -1468,7 +1393,11 @@ func CompactTasks(vaultDir string, opts CompactTasksOptions) (*CompactTasksRepor
 				merged = append(merged, cur)
 			}
 			rep.HotAfter = len(merged)
-			return saveTasksUnlocked(vaultDir, merged)
+			if err := saveTasksUnlocked(vaultDir, merged); err != nil {
+				return err
+			}
+			settleDormantCompactedLinksUnlocked(vaultDir, merged, tasks, dormantLinksBySlug, opts.Now)
+			return nil
 		}); err != nil {
 			return rep, err
 		}

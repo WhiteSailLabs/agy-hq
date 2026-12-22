@@ -125,7 +125,8 @@ func TestRFC0042_PR3_SlotGrammarCasesAB1B2B3CDEZeroDuplicates(t *testing.T) {
 	}
 
 	byID := map[string]Card{}
-	for _, c := range v.Decide {
+	allCards := append(append([]Card(nil), v.Decide...), v.InProgress...)
+	for _, c := range allCards {
 		byID[c.ID] = c
 		// Invariant: at most 1 primary, at most 1 secondary, and zero duplicate (verb,targetSlug,optionId) across visible+overflow.
 		primCnt, secCnt := 0, 0
@@ -147,6 +148,13 @@ func TestRFC0042_PR3_SlotGrammarCasesAB1B2B3CDEZeroDuplicates(t *testing.T) {
 		if primCnt > 1 || secCnt > 1 {
 			t.Fatalf("card %s violated 1+1 slot grammar (primary=%d secondary=%d): %+v", c.ID, primCnt, secCnt, c.Actions)
 		}
+	}
+	// RFC-0046 1A: live 1:1 spawned-task cards (ask-b1, wait:g1:w1) move out of Decide into uncounted InProgress.
+	if v.Counts.InProgress != 2 || len(v.InProgress) != 2 {
+		t.Fatalf("expected 2 InProgress cards (ask-b1, wait:g1:w1), got counts=%d len=%d", v.Counts.InProgress, len(v.InProgress))
+	}
+	if !byID["ask-b1"].InProgress || !byID["wait:g1:w1"].InProgress {
+		t.Fatalf("expected ask-b1 and wait:g1:w1 marked InProgress, got ask=%v wait=%v", byID["ask-b1"].InProgress, byID["wait:g1:w1"].InProgress)
 	}
 
 	slotVerb := func(c Card, slot string) (string, string) {

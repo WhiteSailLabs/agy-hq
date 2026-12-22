@@ -647,9 +647,10 @@ func runOutboxCLI(vaultDir string, args []string) {
 		id, flagArgs := splitFirstPositionalAndFlags(rest)
 		fs := flag.NewFlagSet("outbox resolve", flag.ExitOnError)
 		asJSON := fs.Bool("json", false, "Output JSON")
+		keepTask := fs.Bool("keep-task", false, "Keep any linked 1:1 spawned task open instead of auto-completing")
 		_ = fs.Parse(flagArgs)
 		if strings.TrimSpace(id) == "" {
-			fmt.Fprintln(os.Stderr, "usage: hq outbox resolve <item-id> [--json]")
+			fmt.Fprintln(os.Stderr, "usage: hq outbox resolve <item-id> [--keep-task] [--json]")
 			os.Exit(1)
 		}
 		it, err := outbox.GetByID(vaultDir, id)
@@ -666,12 +667,19 @@ func runOutboxCLI(vaultDir string, args []string) {
 			fmt.Fprintf(os.Stderr, "hq outbox resolve failed: %v\n", err)
 			os.Exit(1)
 		}
+		taskRes, _ := kernel.CascadeCardResolutionToTask(vaultDir, id, *keepTask, now)
 		syncConsoleIfAllowed(vaultDir)
 		if *asJSON {
 			printJSON(updated)
 			return
 		}
-		fmt.Printf("Resolved outbox item %s (status=%s)\n", updated.ID, updated.Status)
+		if taskRes.CompletedTaskSlug != "" {
+			fmt.Printf("Resolved outbox item %s (status=%s; completed linked task %s)\n", updated.ID, updated.Status, taskRes.CompletedTaskSlug)
+		} else if taskRes.KeptTaskSlug != "" {
+			fmt.Printf("Resolved outbox item %s (status=%s; kept linked task %s open: %s)\n", updated.ID, updated.Status, taskRes.KeptTaskSlug, taskRes.KeptTaskReason)
+		} else {
+			fmt.Printf("Resolved outbox item %s (status=%s)\n", updated.ID, updated.Status)
+		}
 
 	case "settle":
 		taintRec, isTainted := checkCallerTaintedEnv(vaultDir)
