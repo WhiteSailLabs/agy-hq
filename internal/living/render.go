@@ -12,6 +12,44 @@ type RenderOptions struct {
 	Surface string // "webui" | "artifact" | "standalone"
 }
 
+var uiChrome = map[string]map[string]string{
+	"allViews":              {"en": "All Views", "zh": "全部视图"},
+	"all":                   {"en": "All", "zh": "全部"},
+	"filterPlaceholder":     {"en": "Filter this space…", "zh": "筛选此空间…"},
+	"expandAll":             {"en": "Expand all", "zh": "全部展开"},
+	"collapseAll":           {"en": "Collapse all", "zh": "全部收起"},
+	"countdown":             {"en": "Countdown", "zh": "倒计时"},
+	"readiness":             {"en": "Readiness", "zh": "准备度"},
+	"open":                  {"en": "Open", "zh": "待办"},
+	"confirmed":             {"en": "Confirmed", "zh": "已确认"},
+	"skipped":               {"en": "Skipped", "zh": "已跳过"},
+	"wontResuggest":         {"en": "won't re-suggest", "zh": "不再提醒"},
+	"badgeOpen":             {"en": "open", "zh": "待办"},
+	"badgeConfirmed":        {"en": "confirmed", "zh": "已确认"},
+	"badgeSkipped":          {"en": "skipped", "zh": "已跳过"},
+	"openCount":             {"en": "open", "zh": "待办"},
+	"skippedCount":          {"en": "skipped", "zh": "已跳过"},
+	"cutoffPrefix":          {"en": "Cutoff:", "zh": "截止："},
+	"skippedPrefix":         {"en": "Skipped:", "zh": "跳过原因："},
+	"localChecklistUpdated": {"en": "Local checklist updated", "zh": "本地清单已更新"},
+	"copySyncCmd":           {"en": "Copy Sync Cmd", "zh": "复制同步命令"},
+	"reset":                 {"en": "Reset", "zh": "重置"},
+	"openLink":              {"en": "Open ↗", "zh": "打开 ↗"},
+	"copyAction":            {"en": "Copy Action", "zh": "复制操作"},
+	"copy":                  {"en": "Copy", "zh": "复制"},
+	"copyAlt":               {"en": "Copy Alt", "zh": "复制备选"},
+	"prev":                  {"en": "← Prev", "zh": "← 上一项"},
+	"next":                  {"en": "Next →", "zh": "下一项 →"},
+	"readDeeper":            {"en": "Read deeper", "zh": "深入阅读"},
+}
+
+func uiText(key string) LocalizedText {
+	if m, ok := uiChrome[key]; ok {
+		return MultiText(m)
+	}
+	return Text(key)
+}
+
 type i18nCollector struct {
 	locales []string
 	primary string
@@ -141,7 +179,7 @@ func RenderHTML(doc SpaceDoc, opts RenderOptions) ([]byte, error) {
 			if len(doc.Perspectives) > 0 {
 				body.WriteString(`<div class="ctrl-group" role="tablist">`)
 				if !doc.HideAllPerspective {
-					body.WriteString(`<button type="button" class="pill persp-btn active" data-persp="all">All Views</button>`)
+					body.WriteString(`<button type="button" class="pill persp-btn active" data-persp="all">` + col.span(uiText("allViews")) + `</button>`)
 				}
 				for idx, p := range doc.Perspectives {
 					activeCls := ""
@@ -160,7 +198,7 @@ func RenderHTML(doc SpaceDoc, opts RenderOptions) ([]byte, error) {
 				}
 				body.WriteString(`<div class="ctrl-group"` + grpPerspAttr + `>`)
 				if !doc.HideAllGroup {
-					body.WriteString(`<button type="button" class="pill grp-btn active" data-grp="all">All</button>`)
+					body.WriteString(`<button type="button" class="pill grp-btn active" data-grp="all">` + col.span(uiText("all")) + `</button>`)
 				}
 				for idx, g := range doc.Groups {
 					activeCls := ""
@@ -192,7 +230,14 @@ func RenderHTML(doc SpaceDoc, opts RenderOptions) ([]byte, error) {
 				}
 				body.WriteString(`</div>`)
 			}
-			body.WriteString(`<input type="search" id="hq-space-search" class="space-search" placeholder="Filter this space…" aria-label="Filter items">`)
+			phKey, phText := col.add(uiText("filterPlaceholder"))
+			if len(locales) > 1 {
+				body.WriteString(fmt.Sprintf(`<input type="search" id="hq-space-search" class="space-search" data-i18n-placeholder="%s" placeholder="%s" aria-label="%s">`,
+					phKey, html.EscapeString(phText), html.EscapeString(phText)))
+			} else {
+				body.WriteString(fmt.Sprintf(`<input type="search" id="hq-space-search" class="space-search" placeholder="%s" aria-label="%s">`,
+					html.EscapeString(phText), html.EscapeString(phText)))
+			}
 			body.WriteString(`</div>`)
 		}
 		body.WriteString(`</nav>`)
@@ -208,7 +253,8 @@ func RenderHTML(doc SpaceDoc, opts RenderOptions) ([]byte, error) {
 		if !blk.Title.IsEmpty() {
 			body.WriteString(`<div class="blk-hdr"><h2>` + col.span(blk.Title) + `</h2>`)
 			if blk.Type == BlockTimelineAccordion && len(blk.Entries) > 1 {
-				body.WriteString(`<button type="button" class="mini-btn tl-toggle-all" data-expanded="0">Expand all</button>`)
+				body.WriteString(`<button type="button" class="mini-btn tl-toggle-all" data-expanded="0">` +
+					html.EscapeString(uiText("expandAll").Resolve(primary, "en")) + `</button>`)
 			}
 			body.WriteString(`</div>`)
 		}
@@ -287,7 +333,7 @@ func renderKPIStrip(sb *strings.Builder, blk BlockSpec, tz string, col *i18nColl
 	if blk.CountdownAt != "" {
 		lbl := blk.CountdownLabel
 		if lbl.IsEmpty() {
-			lbl = Text("Countdown")
+			lbl = uiText("countdown")
 		}
 		sb.WriteString(fmt.Sprintf(`<div class="kpi-card tone-accent"><div class="kpi-lbl">%s</div><div class="kpi-val hq-countdown" data-target="%s" data-tz="%s">%s</div></div>`,
 			col.span(lbl), html.EscapeString(blk.CountdownAt), html.EscapeString(tz), html.EscapeString(blk.CountdownAt)))
@@ -298,8 +344,10 @@ func renderKPIStrip(sb *strings.Builder, blk BlockSpec, tz string, col *i18nColl
 		if active > 0 {
 			pct = (blk.ConfirmedCount * 100) / active
 		}
-		sb.WriteString(fmt.Sprintf(`<div class="kpi-card tone-ok" data-readiness-card="1" data-base-confirmed="%d" data-base-total="%d" data-base-skipped="%d"><div class="kpi-lbl">Readiness</div><div class="kpi-val" data-readiness-val="1">%d / %d (%d%%)</div><div class="bar"><span data-readiness-bar="1" style="width:%d%%"></span></div><div class="kpi-sub" data-readiness-sub="1">%d open · %d skipped</div></div>`,
-			blk.ConfirmedCount, active, blk.SkippedCount, blk.ConfirmedCount, active, pct, pct, blk.OpenCount, blk.SkippedCount))
+		openLbl := uiText("openCount").Resolve(col.primary, "en")
+		skipLbl := uiText("skippedCount").Resolve(col.primary, "en")
+		sb.WriteString(fmt.Sprintf(`<div class="kpi-card tone-ok" data-readiness-card="1" data-base-confirmed="%d" data-base-total="%d" data-base-skipped="%d"><div class="kpi-lbl">%s</div><div class="kpi-val" data-readiness-val="1">%d / %d (%d%%)</div><div class="bar"><span data-readiness-bar="1" style="width:%d%%"></span></div><div class="kpi-sub" data-readiness-sub="1">%d %s · %d %s</div></div>`,
+			blk.ConfirmedCount, active, blk.SkippedCount, col.span(uiText("readiness")), blk.ConfirmedCount, active, pct, pct, blk.OpenCount, html.EscapeString(openLbl), blk.SkippedCount, html.EscapeString(skipLbl)))
 	}
 	for _, m := range blk.Metrics {
 		tone := safeTone(m.Tone, "neutral")
@@ -370,14 +418,17 @@ func renderChecklistLedger(sb *strings.Builder, blk BlockSpec, col *i18nCollecto
 			openRows = append(openRows, it)
 		}
 	}
-	sb.WriteString(`<div class="chk-sync-bar hidden" data-chk-sync="1"><span>✓ Local checklist updated</span><button type="button" class="copy-btn primary-btn" data-chk-copy-cmd="1">📋 Copy Sync Cmd</button><button type="button" class="mini-btn" data-chk-reset="1">Reset</button></div>`)
-	renderGroup := func(title, badgeCls string, interactive bool, list []ChecklistRow) {
+	sb.WriteString(`<div class="chk-sync-bar hidden" data-chk-sync="1"><span>✓ ` + col.span(uiText("localChecklistUpdated")) +
+		`</span><button type="button" class="copy-btn primary-btn" data-chk-copy-cmd="1">📋 ` + col.span(uiText("copySyncCmd")) +
+		`</button><button type="button" class="mini-btn" data-chk-reset="1">` + col.span(uiText("reset")) + `</button></div>`)
+	renderGroup := func(title LocalizedText, badgeCls string, interactive bool, list []ChecklistRow) {
 		if len(list) == 0 {
 			return
 		}
-		sb.WriteString(fmt.Sprintf(`<div class="chk-group"><h3>%s (%d)</h3><ul class="chk-list">`, html.EscapeString(title), len(list)))
+		sb.WriteString(fmt.Sprintf(`<div class="chk-group"><h3>%s (%d)</h3><ul class="chk-list">`, col.span(title), len(list)))
 		for _, it := range list {
-			isDone := strings.EqualFold(strings.TrimSpace(it.Status), "confirmed")
+			statusNorm := strings.ToLower(strings.TrimSpace(it.Status))
+			isDone := statusNorm == "confirmed"
 			doneCls := ""
 			checkedAttr := ""
 			if isDone {
@@ -385,33 +436,53 @@ func renderChecklistLedger(sb *strings.Builder, blk BlockSpec, col *i18nCollecto
 				checkedAttr = " checked"
 			}
 			sb.WriteString(fmt.Sprintf(`<li class="chk-row%s" data-group="%s" data-chk-id="%s" data-orig-status="%s" data-searchable="1">`,
-				doneCls, html.EscapeString(strings.ToLower(it.Group)), html.EscapeString(it.ID), html.EscapeString(strings.ToLower(strings.TrimSpace(it.Status)))))
-			if interactive && strings.TrimSpace(it.ID) != "" {
+				doneCls, html.EscapeString(strings.ToLower(it.Group)), html.EscapeString(it.ID), html.EscapeString(statusNorm)))
+			hasToggle := interactive && strings.TrimSpace(it.ID) != ""
+			if hasToggle {
 				sb.WriteString(fmt.Sprintf(`<input type="checkbox" class="chk-box" data-chk-toggle="%s" aria-label="Toggle item"%s>`,
 					html.EscapeString(it.ID), checkedAttr))
 			}
+			var badgeHTML string
+			switch statusNorm {
+			case "confirmed":
+				if hasToggle {
+					badgeHTML = html.EscapeString(uiText("badgeConfirmed").Resolve(col.primary, "en"))
+				} else {
+					badgeHTML = col.span(uiText("badgeConfirmed"))
+				}
+			case "skipped":
+				badgeHTML = col.span(uiText("badgeSkipped"))
+			case "open", "":
+				if hasToggle {
+					badgeHTML = html.EscapeString(uiText("badgeOpen").Resolve(col.primary, "en"))
+				} else {
+					badgeHTML = col.span(uiText("badgeOpen"))
+				}
+			default:
+				badgeHTML = html.EscapeString(it.Status)
+			}
 			sb.WriteString(fmt.Sprintf(`<span class="badge %s" data-chk-badge="1">%s</span><div class="chk-main"><div class="chk-title">%s`,
-				badgeCls, html.EscapeString(it.Status), col.span(it.Title)))
+				badgeCls, badgeHTML, col.span(it.Title)))
 			if it.ExternalRef != "" {
 				sb.WriteString(` <code>` + html.EscapeString(it.ExternalRef) + `</code>`)
 			}
 			if href := safeHref(it.ActionURL); href != "" {
-				sb.WriteString(fmt.Sprintf(` <a href="%s" target="_blank" rel="noopener noreferrer">Open ↗</a>`, href))
+				sb.WriteString(fmt.Sprintf(` <a href="%s" target="_blank" rel="noopener noreferrer">%s</a>`, href, col.span(uiText("openLink"))))
 			}
 			sb.WriteString(`</div>`)
 			if !it.StatusNote.IsEmpty() {
 				sb.WriteString(`<div class="chk-meta">` + col.span(it.StatusNote) + `</div>`)
 			}
 			if !it.SkipReason.IsEmpty() {
-				sb.WriteString(`<div class="chk-meta">Skipped: ` + col.span(it.SkipReason) + `</div>`)
+				sb.WriteString(`<div class="chk-meta">` + col.span(uiText("skippedPrefix")) + ` ` + col.span(it.SkipReason) + `</div>`)
 			}
 			if it.CutoffAt != "" {
-				sb.WriteString(`<div class="chk-meta">Cutoff: ` + html.EscapeString(it.CutoffAt) + `</div>`)
+				sb.WriteString(`<div class="chk-meta">` + col.span(uiText("cutoffPrefix")) + ` ` + html.EscapeString(it.CutoffAt) + `</div>`)
 			}
 			if strings.TrimSpace(it.CopyText) != "" {
 				lbl := it.CopyLabel
 				if lbl.IsEmpty() {
-					lbl = Text("Copy Action")
+					lbl = uiText("copyAction")
 				}
 				sb.WriteString(fmt.Sprintf(`<div class="act-row"><button type="button" class="copy-btn" data-copy="%s">📋 %s</button></div>`,
 					html.EscapeString(it.CopyText), col.span(lbl)))
@@ -420,11 +491,12 @@ func renderChecklistLedger(sb *strings.Builder, blk BlockSpec, col *i18nCollecto
 		}
 		sb.WriteString(`</ul></div>`)
 	}
-	renderGroup("Open", "b-open", true, openRows)
-	renderGroup("Confirmed", "b-ok", true, confirmedRows)
+	renderGroup(uiText("open"), "b-open", true, openRows)
+	renderGroup(uiText("confirmed"), "b-ok", true, confirmedRows)
 	if len(skippedRows) > 0 {
-		sb.WriteString(`<details class="skipped-sec"><summary>Skipped (` + fmt.Sprintf("%d", len(skippedRows)) + ` — won't re-suggest)</summary>`)
-		renderGroup("Skipped", "b-skip", false, skippedRows)
+		sb.WriteString(`<details class="skipped-sec"><summary>` + col.span(uiText("skipped")) +
+			fmt.Sprintf(" (%d — ", len(skippedRows)) + col.span(uiText("wontResuggest")) + `)</summary>`)
+		renderGroup(uiText("skipped"), "b-skip", false, skippedRows)
 		sb.WriteString(`</details>`)
 	}
 }
@@ -438,14 +510,14 @@ func renderActionRow(sb *strings.Builder, col *i18nCollector, linkURL string, li
 	if href != "" {
 		lbl := linkLabel
 		if lbl.IsEmpty() {
-			lbl = Text("Open ↗")
+			lbl = uiText("openLink")
 		}
 		sb.WriteString(fmt.Sprintf(`<a class="copy-btn link-btn" href="%s" target="_blank" rel="noopener noreferrer">%s</a>`, href, col.span(lbl)))
 	}
 	if strings.TrimSpace(copyText) != "" {
 		lbl := copyLabel
 		if lbl.IsEmpty() {
-			lbl = Text("Copy")
+			lbl = uiText("copy")
 		}
 		sb.WriteString(fmt.Sprintf(`<button type="button" class="copy-btn primary-btn" data-copy="%s">📋 %s</button>`,
 			html.EscapeString(copyText), col.span(lbl)))
@@ -453,7 +525,7 @@ func renderActionRow(sb *strings.Builder, col *i18nCollector, linkURL string, li
 	if strings.TrimSpace(copyAltText) != "" {
 		lbl := copyAltLabel
 		if lbl.IsEmpty() {
-			lbl = Text("Copy Alt")
+			lbl = uiText("copyAlt")
 		}
 		sb.WriteString(fmt.Sprintf(`<button type="button" class="copy-btn" data-copy="%s">📋 %s</button>`,
 			html.EscapeString(copyAltText), col.span(lbl)))
@@ -627,7 +699,22 @@ const livingSpaceJS = `
     });
   }
 
-  // Multi-locale i18n switcher
+  // Multi-locale i18n switcher + dynamic UI chrome
+  var UI={
+    en:{openCount:'open',skippedCount:'skipped',badgeOpen:'open',badgeConfirmed:'confirmed',expandAll:'Expand all',collapseAll:'Collapse all',liveNow:'Live now',d:'d',h:'h',m:'m',copied:'✓ Copied — paste in chat'},
+    zh:{openCount:'待办',skippedCount:'已跳过',badgeOpen:'待办',badgeConfirmed:'已确认',expandAll:'全部展开',collapseAll:'全部收起',liveNow:'进行中',d:'天',h:'小时',m:'分',copied:'✓ 已复制 — 请粘贴到对话'}
+  };
+  function ui(k){
+    var l=(document.documentElement.lang||i18n.default||'en').toLowerCase();
+    var d=UI[l]||UI[l.split('-')[0]]||UI.en;
+    return (d&&d[k])||UI.en[k]||'';
+  }
+  function syncToggleAllButtons(){
+    document.querySelectorAll('.tl-toggle-all').forEach(function(btn){
+      var expanded=btn.getAttribute('data-expanded')==='1';
+      btn.textContent=ui(expanded?'collapseAll':'expandAll');
+    });
+  }
   function setLang(loc){
     if(!i18n.dicts||!i18n.dicts[loc])return;
     var dict=i18n.dicts[loc];
@@ -636,18 +723,21 @@ const livingSpaceJS = `
       var k=el.getAttribute('data-i18n');
       if(dict[k]!==undefined)el.textContent=dict[k];
     });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach(function(el){
+      var k=el.getAttribute('data-i18n-placeholder');
+      if(dict[k]!==undefined){el.setAttribute('placeholder',dict[k]);el.setAttribute('aria-label',dict[k]);}
+    });
     document.querySelectorAll('.lang-btn').forEach(function(b){
       b.classList.toggle('active',b.getAttribute('data-lang')===loc);
     });
+    syncToggleAllButtons();
+    updateChecklistUI();
+    updateCountdowns();
     try{var u=new URL(window.location.href);u.searchParams.set('lang',loc);window.history.replaceState(null,'',u.toString());}catch(e){}
   }
   document.querySelectorAll('.lang-btn').forEach(function(b){
     b.addEventListener('click',function(){setLang(b.getAttribute('data-lang'));});
   });
-  try{
-    var p=new URLSearchParams(window.location.search).get('lang');
-    if(p&&i18n.dicts&&i18n.dicts[p])setLang(p);
-  }catch(e){}
 
   // Perspective, Group & Live Search filters
   var perspStoreKey='hq_space_persp_'+slug;
@@ -703,7 +793,7 @@ const livingSpaceJS = `
       var expand=btn.getAttribute('data-expanded')!=='1';
       sec.querySelectorAll('details.tl-item').forEach(function(d){d.open=expand;});
       btn.setAttribute('data-expanded',expand?'1':'0');
-      btn.textContent=expand?'Collapse all':'Expand all';
+      btn.textContent=ui(expand?'collapseAll':'expandAll');
     });
   });
 
@@ -764,10 +854,14 @@ const livingSpaceJS = `
   // Clipboard helper
   function copyToClipboard(txt,btn){
     var done=function(){
-      var orig=btn.textContent;
+      var origNodes=Array.prototype.slice.call(btn.childNodes);
       btn.classList.add('copied');
-      btn.textContent='✓ Copied — paste in chat';
-      setTimeout(function(){btn.classList.remove('copied');btn.textContent=orig;},1800);
+      btn.textContent=ui('copied');
+      setTimeout(function(){
+        btn.classList.remove('copied');
+        btn.textContent='';
+        origNodes.forEach(function(n){btn.appendChild(n);});
+      },1800);
     };
     var fallback=function(){
       var ta=document.createElement('textarea');ta.value=txt;ta.style.position='fixed';ta.style.opacity='0';
@@ -787,7 +881,16 @@ const livingSpaceJS = `
   try{chkState=JSON.parse(localStorage.getItem(chkKey)||'{}')||{};}catch(e){chkState={};}
   function updateChecklistUI(){
     var boxes=document.querySelectorAll('input.chk-box[data-chk-toggle]');
-    if(!boxes.length)return;
+    if(!boxes.length){
+      document.querySelectorAll('[data-readiness-card]').forEach(function(card){
+        var baseConfirmed=parseInt(card.getAttribute('data-base-confirmed')||'0',10);
+        var baseTotal=parseInt(card.getAttribute('data-base-total')||'0',10);
+        var skipped=parseInt(card.getAttribute('data-base-skipped')||'0',10);
+        var sub=card.querySelector('[data-readiness-sub]');
+        if(sub)sub.textContent=Math.max(0,baseTotal-baseConfirmed)+' '+ui('openCount')+' · '+skipped+' '+ui('skippedCount');
+      });
+      return;
+    }
     var confirmed=0,total=0,changed=[];
     boxes.forEach(function(cb){
       var id=cb.getAttribute('data-chk-toggle');
@@ -800,7 +903,7 @@ const livingSpaceJS = `
       if(row){
         row.classList.toggle('is-done',isDone);
         var b=row.querySelector('[data-chk-badge]');
-        if(b){b.textContent=isDone?'confirmed':'open';b.className='badge '+(isDone?'b-ok':'b-open');}
+        if(b){b.textContent=ui(isDone?'badgeConfirmed':'badgeOpen');b.className='badge '+(isDone?'b-ok':'b-open');}
       }
       if((isDone&&orig!=='confirmed')||(!isDone&&orig==='confirmed')){
         changed.push({id:id,done:isDone});
@@ -811,7 +914,7 @@ const livingSpaceJS = `
       var pct=total>0?Math.floor((confirmed*100)/total):0;
       var v=card.querySelector('[data-readiness-val]');if(v)v.textContent=confirmed+' / '+total+' ('+pct+'%)';
       var bar=card.querySelector('[data-readiness-bar]');if(bar)bar.style.width=pct+'%';
-      var sub=card.querySelector('[data-readiness-sub]');if(sub)sub.textContent=(total-confirmed)+' open · '+skipped+' skipped';
+      var sub=card.querySelector('[data-readiness-sub]');if(sub)sub.textContent=(total-confirmed)+' '+ui('openCount')+' · '+skipped+' '+ui('skippedCount');
     });
     document.querySelectorAll('[data-chk-sync]').forEach(function(bar){
       bar.classList.toggle('hidden',changed.length===0);
@@ -842,7 +945,6 @@ const livingSpaceJS = `
       updateChecklistUI();
     });
   });
-  updateChecklistUI();
 
   // Live Countdowns
   function updateCountdowns(){
@@ -853,12 +955,15 @@ const livingSpaceJS = `
       var t=Date.parse(raw.length===10?raw+'T00:00:00Z':raw);
       if(isNaN(t))return;
       var diff=t-now;
-      if(diff<=0){el.textContent='Live now';return;}
+      if(diff<=0){el.textContent=ui('liveNow');return;}
       var d=Math.floor(diff/86400000),h=Math.floor((diff%86400000)/3600000),m=Math.floor((diff%3600000)/60000);
-      el.textContent=(d>0?d+'d ':'')+h+'h '+m+'m';
+      el.textContent=(d>0?d+ui('d')+' ':'')+h+ui('h')+' '+m+ui('m');
     });
   }
-  updateCountdowns();
+  var urlLang='';
+  try{urlLang=new URLSearchParams(window.location.search).get('lang')||'';}catch(e){}
+  if(urlLang&&i18n.dicts&&i18n.dicts[urlLang]){setLang(urlLang);}
+  else{syncToggleAllButtons();updateChecklistUI();updateCountdowns();}
   setInterval(updateCountdowns,60000);
 })();
 `

@@ -181,20 +181,9 @@ func SyncFromGoal(vaultDir, slug, goalSlug string, now time.Time) (SpaceDoc, err
 		countdownAt = target.TargetDate
 	}
 
-	rows := make([]ChecklistRow, 0, len(target.Checklist))
-	for _, ci := range target.Checklist {
-		rows = append(rows, ChecklistRow{
-			ID:          ci.ID,
-			Title:       Text(ci.Title),
-			Tag:         ci.Tag,
-			Status:      ci.Status,
-			Group:       ci.Group,
-			ExternalRef: ci.ExternalRef,
-			StatusNote:  Text(ci.StatusNote),
-			SkipReason:  Text(ci.SkipReason),
-			CutoffAt:    ci.CutoffAt,
-			ActionURL:   ci.ActionURL,
-		})
+	primaryLocale := "en"
+	if len(doc.Locales) > 0 && strings.TrimSpace(doc.Locales[0]) != "" {
+		primaryLocale = strings.TrimSpace(doc.Locales[0])
 	}
 
 	updatedKPI := false
@@ -211,7 +200,7 @@ func SyncFromGoal(vaultDir, slug, goalSlug string, now time.Time) (SpaceDoc, err
 			doc.Blocks[i].ShowReadiness = true
 			updatedKPI = true
 		case BlockChecklistLedger:
-			doc.Blocks[i].Items = rows
+			doc.Blocks[i].Items = mergeChecklistRows(doc.Blocks[i].Items, target.Checklist, primaryLocale)
 			updatedLedger = true
 		}
 	}
@@ -228,13 +217,66 @@ func SyncFromGoal(vaultDir, slug, goalSlug string, now time.Time) (SpaceDoc, err
 		}
 		doc.Blocks = append([]BlockSpec{kpi}, doc.Blocks...)
 	}
-	if !updatedLedger && len(rows) > 0 {
+	if !updatedLedger && len(target.Checklist) > 0 {
 		doc.Blocks = append(doc.Blocks, BlockSpec{
 			ID:    "checklist-goal",
 			Type:  BlockChecklistLedger,
 			Title: Text("Readiness Checklist"),
-			Items: rows,
+			Items: mergeChecklistRows(nil, target.Checklist, primaryLocale),
 		})
 	}
 	return Save(vaultDir, doc, now)
+}
+
+// mergeGoalText preserves an existing localized text map when its source locale entry
+// is present and matches the incoming goal text; otherwise it replaces it with incoming.
+func mergeGoalText(existing LocalizedText, incoming, primaryLocale string) LocalizedText {
+	in := strings.TrimSpace(incoming)
+	if in == "" {
+		return Text("")
+	}
+	if len(existing.Values) == 0 {
+		return Text(incoming)
+	}
+	if en, ok := existing.Values["en"]; ok && strings.TrimSpace(en) == in {
+		return MultiText(existing.Values)
+	}
+	if primaryLocale != "" && primaryLocale != "en" {
+		if pv, ok := existing.Values[primaryLocale]; ok && strings.TrimSpace(pv) == in {
+			return MultiText(existing.Values)
+		}
+	}
+	return Text(incoming)
+}
+
+func mergeChecklistRows(existing []ChecklistRow, incoming []kernel.ChecklistItem, primaryLocale string) []ChecklistRow {
+	existingByID := make(map[string]ChecklistRow, len(existing))
+	for _, row := range existing {
+		if id := strings.TrimSpace(row.ID); id != "" {
+			existingByID[id] = row
+		}
+	}
+	rows := make([]ChecklistRow, 0, len(incoming))
+	for _, ci := range incoming {
+		prev := existingByID[strings.TrimSpace(ci.ID)]
+		copyLabel := prev.CopyLabel
+		if len(copyLabel.Values) > 0 {
+			copyLabel = MultiText(copyLabel.Values)
+		}
+		rows = append(rows, ChecklistRow{
+			ID:          ci.ID,
+			Title:       mergeGoalText(prev.Title, ci.Title, primaryLocale),
+			Tag:         ci.Tag,
+			Status:      ci.Status,
+			Group:       ci.Group,
+			ExternalRef: ci.ExternalRef,
+			StatusNote:  mergeGoalText(prev.StatusNote, ci.StatusNote, primaryLocale),
+			SkipReason:  mergeGoalText(prev.SkipReason, ci.SkipReason, primaryLocale),
+			CutoffAt:    ci.CutoffAt,
+			ActionURL:   ci.ActionURL,
+			CopyText:    prev.CopyText,
+			CopyLabel:   copyLabel,
+		})
+	}
+	return rows
 }

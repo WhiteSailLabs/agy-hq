@@ -182,7 +182,7 @@ func renderInteractiveMap(sb *strings.Builder, blk BlockSpec, col *i18nCollector
 		}
 		sb.WriteString(`</div>`)
 		if len(m.Pins) > 1 {
-			sb.WriteString(`<div class="imap-nav"><button type="button" class="pill imap-prev">← Prev</button><button type="button" class="pill imap-next">Next →</button></div>`)
+			sb.WriteString(`<div class="imap-nav"><button type="button" class="pill imap-prev">` + col.span(uiText("prev")) + `</button><button type="button" class="pill imap-next">` + col.span(uiText("next")) + `</button></div>`)
 		}
 		sb.WriteString(`</div>`)
 
@@ -266,7 +266,7 @@ func renderStoryCards(sb *strings.Builder, blk BlockSpec, col *i18nCollector) {
 		if !c.ExpandBody.IsEmpty() {
 			expLbl := c.ExpandLabel
 			if expLbl.IsEmpty() {
-				expLbl = Text("Read deeper")
+				expLbl = uiText("readDeeper")
 			}
 			sb.WriteString(`<details class="story-deep"><summary>` + col.span(expLbl) + `</summary><p>` + col.span(c.ExpandBody) + `</p></details>`)
 		}

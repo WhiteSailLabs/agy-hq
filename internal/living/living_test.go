@@ -2,6 +2,7 @@ package living
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -294,5 +295,288 @@ func TestLivingSpaceEditorialThemesInteractiveMapStoryCardsAndSecurity(t *testin
 	}
 	if got := safeViewBox(`0 0 100 100" onload="alert(1)`); got != "0 0 800 400" {
 		t.Fatalf("safeViewBox fallback = %q, want default", got)
+	}
+}
+
+func TestSyncFromGoalPreservesLocalizedChecklistText(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+	_, err := kernel.AddGoalWithOptions(vaultDir, kernel.AddGoalOptions{
+		Slug:          "holiday-trip",
+		Title:         "Holiday Trip",
+		Scope:         "travel",
+		WindowStartAt: "2026-12-24T11:40:00-08:00",
+		Timezone:      "America/Denver",
+	}, now)
+	if err != nil {
+		t.Fatalf("AddGoalWithOptions: %v", err)
+	}
+	_, _, _ = kernel.AddChecklistItem(vaultDir, "holiday-trip", kernel.ChecklistItemOptions{
+		ID:         "c1",
+		Title:      "Book flights",
+		Status:     kernel.ChecklistConfirmed,
+		StatusNote: "Need window seat",
+	}, now)
+	_, _, _ = kernel.AddChecklistItem(vaultDir, "holiday-trip", kernel.ChecklistItemOptions{
+		ID:     "c2",
+		Title:  "Confirm hotel check-in",
+		Status: kernel.ChecklistOpen,
+	}, now)
+	_, _, _ = kernel.AddChecklistItem(vaultDir, "holiday-trip", kernel.ChecklistItemOptions{
+		ID:     "c3",
+		Title:  "Optional tour",
+		Status: kernel.ChecklistSkipped,
+	}, now)
+	_, _, _ = kernel.SkipChecklistItem(vaultDir, "holiday-trip", "c3", "Too rushed", now)
+	_, _, _ = kernel.AddChecklistItem(vaultDir, "holiday-trip", kernel.ChecklistItemOptions{
+		ID:     "c4",
+		Title:  "Missing English entry",
+		Status: kernel.ChecklistOpen,
+	}, now)
+	_, _, _ = kernel.AddChecklistItem(vaultDir, "holiday-trip", kernel.ChecklistItemOptions{
+		ID:     "c5",
+		Title:  "Pack adapter",
+		Status: kernel.ChecklistOpen,
+	}, now)
+
+	doc := SpaceDoc{
+		Slug:     "holiday-space",
+		GoalSlug: "holiday-trip",
+		Title:    MultiText(map[string]string{"en": "Holiday Trip", "zh": "假期行程"}),
+		Locales:  []string{"en", "zh"},
+		Blocks: []BlockSpec{
+			{
+				ID:    "checklist-goal",
+				Type:  BlockChecklistLedger,
+				Title: MultiText(map[string]string{"en": "Readiness Checklist", "zh": "准备清单"}),
+				Items: []ChecklistRow{
+					{
+						ID:         "c1",
+						Title:      MultiText(map[string]string{"en": "Book flights", "zh": "预订机票"}),
+						Status:     "open",
+						StatusNote: MultiText(map[string]string{"en": "Need window seat", "zh": "需要靠窗座位"}),
+						CopyText:   "flight-ref",
+						CopyLabel:  MultiText(map[string]string{"en": "Copy Ref", "zh": "复制单号"}),
+					},
+					{
+						ID:     "c2",
+						Title:  MultiText(map[string]string{"en": "Old hotel title", "zh": "旧酒店标题"}),
+						Status: "open",
+					},
+					{
+						ID:         "c3",
+						Title:      MultiText(map[string]string{"en": "Optional tour", "zh": "可选行程"}),
+						Status:     "skipped",
+						SkipReason: MultiText(map[string]string{"en": "Too rushed", "zh": "行程太紧"}),
+					},
+					{
+						ID:     "c4",
+						Title:  MultiText(map[string]string{"zh": "缺少英文"}),
+						Status: "open",
+					},
+					{
+						ID:         "c5",
+						Title:      MultiText(map[string]string{"en": "Pack adapter", "zh": "带转换插头"}),
+						Status:     "open",
+						StatusNote: MultiText(map[string]string{"en": "Old note", "zh": "旧备注"}),
+					},
+				},
+			},
+		},
+	}
+	if _, err := Save(vaultDir, doc, now); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	synced, err := SyncFromGoal(vaultDir, "holiday-space", "", now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("SyncFromGoal: %v", err)
+	}
+
+	var rows map[string]ChecklistRow
+	for _, blk := range synced.Blocks {
+		if blk.Type == BlockChecklistLedger {
+			rows = make(map[string]ChecklistRow, len(blk.Items))
+			for _, it := range blk.Items {
+				rows[it.ID] = it
+			}
+		}
+	}
+	if len(rows) != 5 {
+		t.Fatalf("expected 5 synced rows, got %d", len(rows))
+	}
+
+	// c1: unchanged source text -> zh preserved even though status changed to confirmed
+	if got := rows["c1"].Title.Resolve("zh", "en"); got != "预订机票" {
+		t.Fatalf("c1 zh title = %q, want 预订机票", got)
+	}
+	if got := rows["c1"].StatusNote.Resolve("zh", "en"); got != "需要靠窗座位" {
+		t.Fatalf("c1 zh statusNote = %q, want 需要靠窗座位", got)
+	}
+	if rows["c1"].Status != "confirmed" || rows["c1"].CopyText != "flight-ref" || rows["c1"].CopyLabel.Resolve("zh", "en") != "复制单号" {
+		t.Fatalf("c1 status/copy metadata mismatch: %+v", rows["c1"])
+	}
+
+	// c2: source text changed -> replaced with updated plain goal string
+	if got := rows["c2"].Title.Resolve("zh", "en"); got != "Confirm hotel check-in" {
+		t.Fatalf("c2 changed title = %q, want Confirm hotel check-in", got)
+	}
+
+	// c3: skipped item -> title and skipReason zh preserved
+	if got := rows["c3"].Title.Resolve("zh", "en"); got != "可选行程" {
+		t.Fatalf("c3 zh title = %q, want 可选行程", got)
+	}
+	if got := rows["c3"].SkipReason.Resolve("zh", "en"); got != "行程太紧" {
+		t.Fatalf("c3 zh skipReason = %q, want 行程太紧", got)
+	}
+
+	// c4: missing en locale entry -> replaced with incoming goal string
+	if got := rows["c4"].Title.Resolve("en", ""); got != "Missing English entry" || len(rows["c4"].Title.Values) != 0 {
+		t.Fatalf("c4 missing-en title should be replaced, got %+v", rows["c4"].Title)
+	}
+
+	// c5: title preserved, cleared StatusNote removed
+	if got := rows["c5"].Title.Resolve("zh", "en"); got != "带转换插头" {
+		t.Fatalf("c5 zh title = %q, want 带转换插头", got)
+	}
+	if !rows["c5"].StatusNote.IsEmpty() {
+		t.Fatalf("c5 cleared statusNote should be empty, got %+v", rows["c5"].StatusNote)
+	}
+}
+
+func TestRenderBilingualChromeLocalization(t *testing.T) {
+	doc := SpaceDoc{
+		Slug:         "bilingual-chrome",
+		Title:        MultiText(map[string]string{"en": "Trip Hub", "zh": "行程中心"}),
+		Locales:      []string{"en", "zh"},
+		LocaleLabels: map[string]string{"en": "EN", "zh": "中文"},
+		Perspectives: []PerspectiveSpec{{ID: "adults", Label: MultiText(map[string]string{"en": "Adults", "zh": "大人"})}},
+		Groups:       []string{"day1", "day2"},
+		Blocks: []BlockSpec{
+			{
+				ID:             "kpi",
+				Type:           BlockKPIStrip,
+				CountdownAt:    "2027-01-01T00:00:00Z",
+				ConfirmedCount: 1,
+				OpenCount:      1,
+				SkippedCount:   1,
+				ShowReadiness:  true,
+			},
+			{
+				ID:    "tl",
+				Type:  BlockTimelineAccordion,
+				Title: MultiText(map[string]string{"en": "Schedule", "zh": "日程"}),
+				Entries: []TimelineEntry{
+					{ID: "d1", DateLabel: Text("Day 1"), Title: Text("Arrive")},
+					{ID: "d2", DateLabel: Text("Day 2"), Title: Text("Explore")},
+				},
+			},
+			{
+				ID:    "chk",
+				Type:  BlockChecklistLedger,
+				Title: MultiText(map[string]string{"en": "Checklist", "zh": "清单"}),
+				Items: []ChecklistRow{
+					{ID: "i1", Title: MultiText(map[string]string{"en": "Check in", "zh": "办理值机"}), Status: "open", CutoffAt: "2026-12-23", ActionURL: "https://example.com"},
+					{ID: "i2", Title: MultiText(map[string]string{"en": "Book car", "zh": "预订租车"}), Status: "confirmed"},
+					{ID: "i3", Title: MultiText(map[string]string{"en": "Ski pass", "zh": "滑雪票"}), Status: "skipped", SkipReason: MultiText(map[string]string{"en": "Weather", "zh": "天气原因"})},
+				},
+			},
+		},
+	}
+
+	raw, err := RenderHTML(doc, RenderOptions{Surface: "standalone"})
+	if err != nil {
+		t.Fatalf("RenderHTML en+zh: %v", err)
+	}
+	htmlStr := string(raw)
+
+	// Extract and verify hq-i18n JSON dictionary for zh chrome strings
+	const startMarker = `<script id="hq-i18n" type="application/json">`
+	sIdx := strings.Index(htmlStr, startMarker)
+	if sIdx < 0 {
+		t.Fatalf("missing hq-i18n script payload")
+	}
+	rest := htmlStr[sIdx+len(startMarker):]
+	eIdx := strings.Index(rest, `</script>`)
+	if eIdx < 0 {
+		t.Fatalf("unterminated hq-i18n script payload")
+	}
+	var payload struct {
+		Dicts map[string]map[string]string `json:"dicts"`
+	}
+	if err := json.Unmarshal([]byte(rest[:eIdx]), &payload); err != nil {
+		t.Fatalf("unmarshal hq-i18n: %v", err)
+	}
+	zhVals := make(map[string]bool, len(payload.Dicts["zh"]))
+	for _, v := range payload.Dicts["zh"] {
+		zhVals[v] = true
+	}
+	for _, wantZH := range []string{
+		"准备度",
+		"全部视图",
+		"全部",
+		"筛选此空间…",
+		"待办",
+		"已确认",
+		"已跳过",
+		"不再提醒",
+		"截止：",
+		"跳过原因：",
+		"本地清单已更新",
+		"复制同步命令",
+		"重置",
+	} {
+		if !zhVals[wantZH] {
+			t.Fatalf("zh i18n dictionary missing %q", wantZH)
+		}
+	}
+
+	// Verify placeholder binding + dynamic JS zh chrome tokens
+	for _, wantToken := range []string{
+		`data-i18n-placeholder="`,
+		`openCount:'待办'`,
+		`skippedCount:'已跳过'`,
+		`badgeOpen:'待办'`,
+		`badgeConfirmed:'已确认'`,
+		`expandAll:'全部展开'`,
+		`collapseAll:'全部收起'`,
+		`liveNow:'进行中'`,
+		`d:'天'`,
+		`h:'小时'`,
+		`m:'分'`,
+	} {
+		if !strings.Contains(htmlStr, wantToken) {
+			t.Fatalf("compiled HTML missing dynamic zh token %q", wantToken)
+		}
+	}
+
+	// Verify zh-primary Space renders Chinese directly in initial server-rendered HTML
+	docZH := doc
+	docZH.Locales = []string{"zh"}
+	rawZH, err := RenderHTML(docZH, RenderOptions{Surface: "standalone"})
+	if err != nil {
+		t.Fatalf("RenderHTML zh-only: %v", err)
+	}
+	zhHTML := string(rawZH)
+	for _, want := range []string{
+		`<html lang="zh"`,
+		`placeholder="筛选此空间…"`,
+		`>全部展开</button>`,
+		`<div class="kpi-lbl">准备度</div>`,
+		`1 待办 · 1 已跳过`,
+		`<h3>待办 (1)</h3>`,
+		`<h3>已确认 (1)</h3>`,
+		`<h3>已跳过 (1)</h3>`,
+		`本地清单已更新`,
+		`复制同步命令`,
+		`>重置</button>`,
+		`>全部</button>`,
+		`截止： 2026-12-23`,
+		`跳过原因： 天气原因`,
+	} {
+		if !strings.Contains(zhHTML, want) {
+			t.Fatalf("zh-primary rendered HTML missing %q", want)
+		}
 	}
 }
