@@ -2243,6 +2243,8 @@ func ReadItemsWithOptions(ctx context.Context, vaultDir, connID, account string,
 	}
 
 	isBgReadOnly := alreadyTainted && taintRec.Grant != nil && taintRec.Grant.Profile == taint.ProfileBackgroundReadOnly
+	hasImmutableV2Grant := alreadyTainted && taintRec.Grant != nil &&
+		(taintRec.Grant.Profile == taint.ProfileBackgroundReadOnly || taintRec.Grant.Profile == taint.ProfileQuarantinedReader)
 	readNow := time.Now().UTC()
 
 	// Step 2 selective-read caps for ProfileBackgroundReadOnly (RFC-0041 §3.4 / B7.2):
@@ -2274,9 +2276,10 @@ func ReadItemsWithOptions(ctx context.Context, vaultDir, connID, account string,
 	}
 
 	// CRITICAL INVARIANT: Persist fsynced taint marker BEFORE reading any untrusted payload!
-	// For ProfileBackgroundReadOnly sessions, the immutable v2 SessionGrant is already persisted on disk
-	// and verified against ScopedTargets above; skip grantless v1 taint.Mark rewrite to preserve grant immutability.
-	if !isBgReadOnly {
+	// For v2 immutable SessionGrant sessions (ProfileBackgroundReadOnly and v2 ProfileQuarantinedReader
+	// draft grants), the grant is already persisted on disk and verified against ScopedTargets above;
+	// skip grantless v1 taint.Mark rewrite to preserve grant immutability (RFC-0045 §3.3 Gate 9).
+	if !hasImmutableV2Grant {
 		if _, mErr := taint.Mark(ctx, vaultDir, taint.Record{
 			ConvID:    convID,
 			Source:    fmt.Sprintf("watch_read:%s:%s:%s", connID, account, strings.Join(resolvedThreads, ",")),
@@ -2844,9 +2847,9 @@ func RecordPoisonedDrops(vaultDir string, dropped []events.Event, now time.Time)
 	var watcherDrops []poisonEntry
 	var draftDrops []events.Event
 	for _, ev := range dropped {
-		if events.IsOwnerInitiatedDraftEvent(ev) {
-			// RFC-0042 §3.2: owner-initiated draft failures surface inline on the DECIDE card
-			// and must never poison watcher/state.json or trigger the POISIONED banner.
+		if events.IsDraftEvent(ev) {
+			// RFC-0042 §3.2 & RFC-0045 §3.2: draft failures never poison watcher/state.json
+			// or trigger the POISONED banner.
 			draftDrops = append(draftDrops, ev)
 			continue
 		}

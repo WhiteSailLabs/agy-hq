@@ -26,6 +26,7 @@ type QuotaState struct {
 	GatekeeperSavesToday   int          `json:"gatekeeperSavesToday,omitempty"`
 	PrepSpawnsToday        int          `json:"prepSpawnsToday,omitempty"`
 	DraftSpawnsToday       int          `json:"draftSpawnsToday,omitempty"`
+	AutoDraftSpawnsToday   int          `json:"autoDraftSpawnsToday,omitempty"`
 	GateCallsToday         int          `json:"gateCallsToday,omitempty"`
 	MaxDailySpawns         int          `json:"maxDailySpawns"`
 	CircuitOpen            bool         `json:"circuitOpen"`
@@ -257,6 +258,7 @@ func LoadQuota(vaultDir string) QuotaState {
 		state.GatekeeperSavesToday = 0
 		state.PrepSpawnsToday = 0
 		state.DraftSpawnsToday = 0
+		state.AutoDraftSpawnsToday = 0
 		state.GateCallsToday = 0
 		state.CircuitOpen = false
 		state.CircuitReason = ""

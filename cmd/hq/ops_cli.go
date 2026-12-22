@@ -328,11 +328,20 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 			_, _ = channels.SyncAndFlush(context.Background(), vaultDir, time.Now(), *dryRun)
 			_ = webui.SyncMarkdownConsole(vaultDir)
 			_, _, lastFDSize, lastFDMod := obs.FrontDeskTranscriptStamp(vaultDir)
+			readEventsStamp := func() (int64, int64) {
+				if st, sErr := os.Stat(filepath.Join(vaultDir, "memory", "events.json")); sErr == nil {
+					return st.ModTime().UnixNano(), st.Size()
+				}
+				return 0, 0
+			}
+			lastEvMod, lastEvSize := readEventsStamp()
+			eventsWatchTicker := time.NewTicker(1 * time.Second)
 			fastTicker := time.NewTicker(15 * time.Second)
 			cronTicker := time.NewTicker(30 * time.Second)
 			monitorTicker := time.NewTicker(60 * time.Second)
 			pulseTicker := time.NewTicker(15 * time.Minute)
 			hbTicker := time.NewTicker(10 * time.Minute)
+			defer eventsWatchTicker.Stop()
 			defer fastTicker.Stop()
 			defer cronTicker.Stop()
 			defer monitorTicker.Stop()
@@ -340,10 +349,19 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 			defer hbTicker.Stop()
 			for {
 				select {
+				case <-eventsWatchTicker.C:
+					curMod, curSize := readEventsStamp()
+					if curMod != lastEvMod || curSize != lastEvSize {
+						lastEvMod, lastEvSize = curMod, curSize
+						if events.HasReadyPendingReadOnly(vaultDir, time.Now()) {
+							events.TriggerWake()
+						}
+					}
 				case <-wakeCh:
 					sp := metrics.Begin(vaultDir, "daemon.wake")
 					now := time.Now()
 					acts, dErr := kernel.DispatchPendingEvents(vaultDir, now, *dryRun)
+					lastEvMod, lastEvSize = readEventsStamp()
 					if dErr != nil {
 						fmt.Fprintf(os.Stderr, "hq daemon wake dispatch error: %v\n", dErr)
 					}
@@ -360,6 +378,7 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 					_ = kernel.EnqueueInboxFiles(vaultDir, now)
 					dlgRep, _ := delegates.PollDue(context.Background(), vaultDir, now, *dryRun)
 					acts, dErr := kernel.DispatchPendingEvents(vaultDir, now, *dryRun)
+					lastEvMod, lastEvSize = readEventsStamp()
 					if dErr != nil {
 						fmt.Fprintf(os.Stderr, "hq daemon fast-tick dispatch error: %v\n", dErr)
 					}

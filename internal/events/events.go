@@ -715,7 +715,7 @@ func LeaseNextBatchesWithReaped(vaultDir string, now time.Time, leaseTTL time.Du
 							Dropped:  true,
 						})
 						dropped = append(dropped, updated)
-						if !IsOwnerInitiatedDraftEvent(updated) {
+						if !IsDraftEvent(updated) {
 							poisonedMetricCount++
 						}
 						continue
@@ -1217,13 +1217,205 @@ func ListLeasedByConversation(vaultDir, convID string) ([]Event, error) {
 	return out, err
 }
 
-// IsOwnerInitiatedDraftEvent reports whether ev is an owner-triggered single-thread Draft reply event
-// (RFC-0042 §3.2) whose failures must surface directly on the card rather than poisoning connector state.
-func IsOwnerInitiatedDraftEvent(ev Event) bool {
+// IsDraftEvent reports whether ev is any isolated single-thread draft event (either manual
+// owner-initiated Draft reply or Ring-0 automatic auto-draft fan-out; RFC-0045 §3.2).
+func IsDraftEvent(ev Event) bool {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(ev.ScopeKey)), "draft:") {
 		return true
 	}
-	return ev.Metadata != nil && strings.TrimSpace(ev.Metadata["owner_initiated_draft"]) == "1"
+	if ev.Metadata == nil {
+		return false
+	}
+	return strings.TrimSpace(ev.Metadata["owner_initiated_draft"]) == "1" ||
+		strings.TrimSpace(ev.Metadata["auto_draft"]) == "1"
+}
+
+// IsOwnerInitiatedDraftEvent reports whether ev is strictly a manual owner-triggered Draft reply
+// event (RFC-0042 §3.2 / RFC-0045 §3.2). Auto-draft fan-out events MUST return false here so they
+// never inherit manual decided-head overrides or consume the owner's manual DraftSpawnsToday lane.
+func IsOwnerInitiatedDraftEvent(ev Event) bool {
+	if ev.Metadata == nil {
+		return false
+	}
+	if strings.TrimSpace(ev.Metadata["auto_draft"]) == "1" {
+		return false
+	}
+	return strings.TrimSpace(ev.Metadata["owner_initiated_draft"]) == "1"
+}
+
+// IsAutoDraftEvent reports whether ev is a Ring-0 automatic single-thread auto-draft fan-out event
+// (RFC-0045 §3.2).
+func IsAutoDraftEvent(ev Event) bool {
+	if ev.Metadata == nil {
+		return false
+	}
+	return strings.TrimSpace(ev.Metadata["auto_draft"]) == "1" &&
+		strings.TrimSpace(ev.Metadata["owner_initiated_draft"]) != "1"
+}
+
+// HasReadyPendingReadOnly performs a strictly lock-free check reporting whether memory/events.json
+// holds at least one StatusPending event with AvailableAt <= now whose ScopeKey has no currently
+// StatusLeased sibling (used to gate daemon 1s stat wakes and Stop-hook wakes without wake storms).
+func HasReadyPendingReadOnly(vaultDir string, now time.Time) bool {
+	if strings.TrimSpace(vaultDir) == "" {
+		return false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	active, err := loadActiveUnlocked(vaultDir)
+	if err != nil || len(active) == 0 {
+		return false
+	}
+	busyScopes := make(map[string]bool)
+	for _, ev := range active {
+		if ev.Status == StatusLeased {
+			busyScopes[defaultScopeKey(ev)] = true
+		}
+	}
+	for _, ev := range active {
+		if ev.Status != StatusPending {
+			continue
+		}
+		if busyScopes[defaultScopeKey(ev)] {
+			continue
+		}
+		if avail := strings.TrimSpace(ev.AvailableAt); avail != "" {
+			if ts, pErr := parseEventTime(avail); pErr == nil && ts.After(now) {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// ErrDraftAlreadyLeased is returned by EnqueueOrReplacePendingAutoDraft when a draft worker for
+// the same ScopeKey is already leased and actively running.
+var ErrDraftAlreadyLeased = fmt.Errorf("draft event already leased")
+
+// EnqueueOrReplacePendingAutoDraft atomically enqueues a manual owner-initiated draft event under
+// a single RankEvents lock, superseding any unleased StatusPending IsAutoDraftEvent on the same
+// ScopeKey (eliminating the multi-lock lease race; RFC-0045 §3.4).
+func EnqueueOrReplacePendingAutoDraft(vaultDir string, ev Event, now time.Time) (Event, bool, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	ev.Prompt = strings.TrimSpace(ev.Prompt)
+	ev.Title = strings.TrimSpace(ev.Title)
+	if ev.Prompt == "" && ev.Title == "" {
+		return Event{}, false, fmt.Errorf("event requires non-empty title or prompt")
+	}
+	ev.ScopeKey = defaultScopeKey(ev)
+	ev.DedupKey = strings.TrimSpace(ev.DedupKey)
+	if ev.MaxAttempts <= 0 {
+		ev.MaxAttempts = DefaultMaxAttempts
+	}
+
+	var stored Event
+	replaced := false
+	err := withEventsLock(vaultDir, func() error {
+		active, lErr := loadActiveUnlocked(vaultDir)
+		if lErr != nil {
+			return lErr
+		}
+		nowStr := now.UTC().Format(time.RFC3339)
+		var kept []Event
+		var archived []Event
+		for _, existing := range active {
+			if existing.ScopeKey == ev.ScopeKey && (existing.Status == StatusPending || existing.Status == StatusLeased) {
+				if existing.Status == StatusLeased || !IsAutoDraftEvent(existing) {
+					return ErrDraftAlreadyLeased
+				}
+				sup := existing
+				sup.Status = StatusDone
+				sup.UpdatedAt = nowStr
+				if sup.Metadata == nil {
+					sup.Metadata = make(map[string]string)
+				}
+				sup.Metadata["draft_outcome"] = "superseded_by_owner"
+				archived = append(archived, sup)
+				replaced = true
+				continue
+			}
+			kept = append(kept, existing)
+		}
+		if strings.TrimSpace(ev.ID) == "" {
+			ev.ID = generateEventID(now)
+		}
+		ev.CreatedAt = nowStr
+		ev.UpdatedAt = nowStr
+		if strings.TrimSpace(ev.AvailableAt) == "" {
+			ev.AvailableAt = nowStr
+		}
+		ev.Status = StatusPending
+		kept = append(kept, ev)
+		if len(archived) > 0 {
+			if aErr := appendArchiveUnlocked(vaultDir, archived); aErr != nil {
+				return aErr
+			}
+		}
+		if sErr := saveActiveUnlocked(vaultDir, kept); sErr != nil {
+			return sErr
+		}
+		stored = ev
+		return nil
+	})
+	if err == nil {
+		signalWake()
+	}
+	return stored, replaced, err
+}
+
+// CompleteIDsWithOutcome archives the specified active events as StatusDone with an optional
+// draft_outcome metadata tag under a single RankEvents lock (used for dispatch-time auto-draft
+// quota_skipped archiving so auto-drafts never spin-defer; RFC-0045 §3.3).
+func CompleteIDsWithOutcome(vaultDir string, ids []string, outcome string, now time.Time) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	idSet := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		idSet[strings.TrimSpace(id)] = true
+	}
+	count := 0
+	err := withEventsLock(vaultDir, func() error {
+		active, lErr := loadActiveUnlocked(vaultDir)
+		if lErr != nil {
+			return lErr
+		}
+		nowStr := now.UTC().Format(time.RFC3339)
+		var kept []Event
+		var done []Event
+		for _, ev := range active {
+			if idSet[ev.ID] {
+				ev.Status = StatusDone
+				ev.UpdatedAt = nowStr
+				ev.LeaseExpiresAt = ""
+				if strings.TrimSpace(outcome) != "" {
+					if ev.Metadata == nil {
+						ev.Metadata = make(map[string]string)
+					}
+					ev.Metadata["draft_outcome"] = strings.TrimSpace(outcome)
+				}
+				done = append(done, ev)
+				count++
+			} else {
+				kept = append(kept, ev)
+			}
+		}
+		if len(done) == 0 {
+			return nil
+		}
+		if aErr := appendArchiveUnlocked(vaultDir, done); aErr != nil {
+			return aErr
+		}
+		return saveActiveUnlocked(vaultDir, kept)
+	})
+	return count, err
 }
 
 const inFlightArchiveTailBytes = 64 * 1024
@@ -1313,7 +1505,7 @@ func AckDraftEvent(vaultDir, convID, eventID string, now time.Time) (bool, error
 			if !strings.EqualFold(strings.TrimSpace(active[i].LeaseConvID), convID) {
 				continue
 			}
-			if !IsOwnerInitiatedDraftEvent(active[i]) {
+			if !IsDraftEvent(active[i]) {
 				continue
 			}
 			if active[i].Metadata == nil {
@@ -1856,11 +2048,16 @@ func CompleteIDs(vaultDir string, eventIDs []string, now time.Time) ([]Event, er
 	return completed, err
 }
 
-// FinalizeByConversation atomically finalizes leased events bound to convID under a single RankEvents lock:
-// events with Metadata["requires_ack"]=="1" and Metadata["acked"]!="1" undergo unique-thread binary-split
-// poison isolation (halving multi-thread batches via split_batch_cap without burning AttemptCount until solo
-// or safety cap); all other leased events move to StatusDone.
+// FinalizeByConversation atomically finalizes leased events bound to convID under a single RankEvents lock.
 func FinalizeByConversation(vaultDir, convID string, now time.Time) (completed []Event, requeued []Event, dropped []Event, err error) {
+	return FinalizeByConversationWithError(vaultDir, convID, "", now)
+}
+
+// FinalizeByConversationWithError atomically finalizes leased events bound to convID under a single
+// RankEvents lock: events with Metadata["requires_ack"]=="1" and Metadata["acked"]!="1" undergo
+// unique-thread binary-split poison isolation, EXCEPT clean (errMsg == "") unacked IsAutoDraftEvent
+// exits which finalize as StatusDone with Metadata["draft_outcome"]="declined" (RFC-0045 §3.4).
+func FinalizeByConversationWithError(vaultDir, convID, errMsg string, now time.Time) (completed []Event, requeued []Event, dropped []Event, err error) {
 	convID = strings.TrimSpace(convID)
 	if convID == "" {
 		return nil, nil, nil, nil
@@ -1868,8 +2065,10 @@ func FinalizeByConversation(vaultDir, convID string, now time.Time) (completed [
 	if now.IsZero() {
 		now = time.Now()
 	}
+	cleanStop := strings.TrimSpace(errMsg) == ""
 	requeuedMetricCount := 0
 	poisonedMetricCount := 0
+	autoDraftDeclinedCount := 0
 	err = withEventsLock(vaultDir, func() error {
 		active, lErr := loadActiveUnlocked(vaultDir)
 		if lErr != nil || len(active) == 0 {
@@ -1907,6 +2106,18 @@ func FinalizeByConversation(vaultDir, convID string, now time.Time) (completed [
 				requiresAck := ev.Metadata != nil && ev.Metadata["requires_ack"] == "1"
 				acked := ev.Metadata != nil && ev.Metadata["acked"] == "1"
 				if requiresAck && !acked {
+					if cleanStop && IsAutoDraftEvent(ev) {
+						ev.Status = StatusDone
+						ev.UpdatedAt = nowStr
+						ev.LeaseExpiresAt = ""
+						if ev.Metadata == nil {
+							ev.Metadata = make(map[string]string)
+						}
+						ev.Metadata["draft_outcome"] = "declined"
+						completed = append(completed, ev)
+						autoDraftDeclinedCount++
+						continue
+					}
 					grp := stopGroups[splitGroupKeyForEvent(ev)]
 					uniqueT := 1
 					ackedCnt := 0
@@ -1914,10 +2125,10 @@ func FinalizeByConversation(vaultDir, convID string, now time.Time) (completed [
 						uniqueT = len(grp.uniqueUnackedThreads)
 						ackedCnt = grp.ackedCount
 					}
-					updated, isDropped, isRequeued := applyBinarySplitToUnacked(ev, uniqueT, ackedCnt, "", true, now, nowStr)
+					updated, isDropped, isRequeued := applyBinarySplitToUnacked(ev, uniqueT, ackedCnt, strings.TrimSpace(errMsg), true, now, nowStr)
 					if isDropped {
 						dropped = append(dropped, updated)
-						if !IsOwnerInitiatedDraftEvent(updated) {
+						if !IsDraftEvent(updated) {
 							poisonedMetricCount++
 						}
 					} else {
@@ -1956,6 +2167,9 @@ func FinalizeByConversation(vaultDir, convID string, now time.Time) (completed [
 		}
 		if poisonedMetricCount > 0 {
 			metrics.Count(vaultDir, "proactive.funnel.poisoned", float64(poisonedMetricCount), metrics.Attr("source", "stop"))
+		}
+		if autoDraftDeclinedCount > 0 {
+			metrics.Count(vaultDir, "proactive.funnel.auto_draft_declined", float64(autoDraftDeclinedCount), metrics.Attr("source", "stop"))
 		}
 	}
 	return completed, requeued, dropped, err

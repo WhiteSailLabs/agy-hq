@@ -247,6 +247,45 @@ func (a AccountInstance) IsEnabled() bool {
 	return true
 }
 
+// IsAccountStrictQuarantine reports whether the resolved connector account opts into
+// strict_quarantine (forcing ProfileQuarantinedReader rather than ProfileBackgroundReadOnly).
+func IsAccountStrictQuarantine(conns []ResolvedConnector, connID, acct string) bool {
+	target := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(connID), "core/"))
+	acct = strings.TrimSpace(acct)
+	if target == "" {
+		return false
+	}
+	for _, rc := range conns {
+		rcID := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(rc.ID), "core/"))
+		rcFQ := strings.ToLower(strings.TrimSpace(rc.FQID))
+		if rcID != target && rcFQ != target {
+			continue
+		}
+		if acct != "" {
+			if ac, ok := rc.Instance.Accounts[acct]; ok {
+				return ac.StrictQuarantine
+			}
+			for k, ac := range rc.Instance.Accounts {
+				if strings.EqualFold(strings.TrimSpace(k), acct) {
+					return ac.StrictQuarantine
+				}
+			}
+		}
+		if def := strings.TrimSpace(rc.Instance.DefaultAccount); def != "" {
+			if ac, ok := rc.Instance.Accounts[def]; ok {
+				return ac.StrictQuarantine
+			}
+		}
+		if len(rc.Instance.Accounts) == 1 {
+			for _, ac := range rc.Instance.Accounts {
+				return ac.StrictQuarantine
+			}
+		}
+		return false
+	}
+	return false
+}
+
 // InstanceConfig represents `<vault>/private/connectors/<id>/instance.json` (`0600`).
 type InstanceConfig struct {
 	SchemaVersion  int                        `json:"schema_version"`

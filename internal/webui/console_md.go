@@ -27,7 +27,13 @@ func SyncMarkdownConsole(vaultDir string) error {
 // (SessionStart, PreToolUse, Stop). When `hq daemon` is active, it delegates asynchronously
 // (~1ms loopback POST /api/console-sync); otherwise it runs bounded in-process (synchronous in tests).
 func SyncMarkdownConsoleForHook(vaultDir string, timeout time.Duration) {
-	if !store.InGoTest() && RequestDaemonConsoleSync(vaultDir) {
+	SyncMarkdownConsoleForHookWithOptions(vaultDir, timeout, false)
+}
+
+// SyncMarkdownConsoleForHookWithOptions behaves like SyncMarkdownConsoleForHook and, when
+// wakeEvents is true, forwards `?wake_events=1` to the unsandboxed loopback daemon (RFC-0045 §3.4).
+func SyncMarkdownConsoleForHookWithOptions(vaultDir string, timeout time.Duration, wakeEvents bool) {
+	if !store.InGoTest() && RequestDaemonConsoleSyncWithOptions(vaultDir, wakeEvents) {
 		return
 	}
 	if timeout <= 0 || store.InGoTest() {

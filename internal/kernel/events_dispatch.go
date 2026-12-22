@@ -256,6 +256,9 @@ func watcherConnAcctFromEvent(ev events.Event) (string, string) {
 }
 
 func isWatcherOrTriageEvent(ev events.Event) bool {
+	if events.IsDraftEvent(ev) {
+		return false
+	}
 	if strings.HasPrefix(ev.Source, "connector:") || strings.HasPrefix(ev.ScopeKey, "watch:") {
 		return true
 	}
@@ -287,7 +290,7 @@ func isSleepConsolidateEvent(ev events.Event) bool {
 
 func isUnifiedBatchTriage(batch events.LeasedBatch) bool {
 	scope := strings.ToLower(strings.TrimSpace(batch.ScopeKey))
-	if strings.HasPrefix(scope, "research:") || strings.HasPrefix(scope, "draft:") {
+	if strings.HasPrefix(scope, "research:") || strings.HasPrefix(scope, "draft:") || events.IsDraftEvent(batchHeadEvent(batch)) {
 		return false
 	}
 	if scope == "watch:triage" {
@@ -445,8 +448,8 @@ func runInProcessDreamPrestage(vaultDir string, batch events.LeasedBatch, now ti
 func emitDroppedEventAlerts(vaultDir string, dropped []events.Event, now time.Time) {
 	dropped = watcher.RecordPoisonedDrops(vaultDir, dropped, now)
 	for _, d := range dropped {
-		if events.IsOwnerInitiatedDraftEvent(d) {
-			// RFC-0042 §3.2: owner-initiated draft failures render directly on the DECIDE card.
+		if events.IsDraftEvent(d) {
+			// RFC-0042 §3.2 & RFC-0045 §3.2: draft failures never emit noisy LATER drop alerts.
 			continue
 		}
 		skillName := d.Skill
@@ -625,8 +628,8 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 			effectiveModel = resolveWatcherEffectiveModel(vaultDir, batch)
 		}
 
-		isOwnerDraft := strings.HasPrefix(strings.ToLower(strings.TrimSpace(batch.ScopeKey)), "draft:") &&
-			headMetaVal(head, "owner_initiated_draft") == "1"
+		isOwnerDraft := events.IsOwnerInitiatedDraftEvent(head)
+		isAutoDraft := events.IsAutoDraftEvent(head)
 
 		if !dryRun {
 			qState := LoadQuota(vaultDir)
@@ -644,6 +647,31 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 					newlyDropped, _ := events.DeferBatchOnSpawnError(vaultDir, ids, reason, true, now)
 					emitDroppedEventAlerts(vaultDir, newlyDropped, now)
 					actions = append(actions, fmt.Sprintf("%s (deferred: %s)", label, reason))
+					continue
+				}
+			} else if isAutoDraft {
+				pCfg := proactive.LoadConfig(vaultDir)
+				autoUsed := qState.EffectiveAutoSpawns()
+				passiveLimit := qState.MaxDailySpawns - proactive.AutoDraftPassiveReserve
+				if passiveLimit < 0 {
+					passiveLimit = 0
+				}
+				skipReason := ""
+				switch {
+				case qState.CircuitOpen:
+					skipReason = "quota circuit breaker is OPEN: " + qState.CircuitReason
+				case !pCfg.AutoDraftEnabled || pCfg.MaxDailyAutoDraftSpawns <= 0:
+					skipReason = "auto-draft disabled by config"
+				case qState.AutoDraftSpawnsToday >= pCfg.MaxDailyAutoDraftSpawns:
+					skipReason = fmt.Sprintf("daily auto-draft cap reached (%d/%d)", qState.AutoDraftSpawnsToday, pCfg.MaxDailyAutoDraftSpawns)
+				case qState.MaxDailySpawns > 0 && autoUsed >= passiveLimit:
+					skipReason = fmt.Sprintf("passive spawn headroom reserve reached (%d/%d, reserve %d)", autoUsed, qState.MaxDailySpawns, proactive.AutoDraftPassiveReserve)
+				}
+				if skipReason != "" {
+					// RFC-0045 §3.3: archive cleanly as StatusDone (quota_skipped) rather than 30s spin-deferring.
+					_, _ = events.CompleteIDsWithOutcome(vaultDir, ids, "quota_skipped", now)
+					metrics.Count(vaultDir, "proactive.funnel.auto_draft_quota_skipped", 1)
+					actions = append(actions, fmt.Sprintf("%s (deferred: auto-draft skipped: %s)", label, skipReason))
 					continue
 				}
 			} else {
@@ -987,6 +1015,7 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 		spawnOpts := SpawnTaskOptions{
 			RequireLS:        requireLS,
 			SkipAutoSpawnCap: isOwnerDraft,
+			IsAutoDraft:      isAutoDraft,
 		}
 		if !dryRun && head.Source != "channel_inbound" {
 			spawnOpts.OnCascadeCreated = func(cascadeID string) {
@@ -1098,7 +1127,7 @@ func CompleteConversationEventsWithError(vaultDir, convID, errMsg string, now ti
 	if now.IsZero() {
 		now = time.Now()
 	}
-	completed, requeued, dropped, err := events.FinalizeByConversation(vaultDir, convID, now)
+	completed, requeued, dropped, err := events.FinalizeByConversationWithError(vaultDir, convID, errMsg, now)
 	if err != nil {
 		return 0, err
 	}

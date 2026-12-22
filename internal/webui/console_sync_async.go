@@ -107,9 +107,15 @@ func readDaemonBearerTokenFast(vaultDir string) string {
 }
 
 // RequestDaemonConsoleSync asks a live loopback `hq daemon` to refresh live Console state,
-// reconcile approvals/Front Desk, and update cached Radar counts asynchronously (debounced single-flight). Returns true when accepted
-// (~1ms), letting hooks and fast CLI commands return without blocking on full console renders.
+// reconcile approvals/Front Desk, and update cached Radar counts asynchronously (debounced single-flight).
 func RequestDaemonConsoleSync(vaultDir string) bool {
+	return RequestDaemonConsoleSyncWithOptions(vaultDir, false)
+}
+
+// RequestDaemonConsoleSyncWithOptions behaves like RequestDaemonConsoleSync and, when wakeEvents is
+// true, appends `?wake_events=1` so the unsandboxed daemon immediately wakes its event dispatcher
+// before the 250ms console-render debounce (RFC-0045 §3.4).
+func RequestDaemonConsoleSyncWithOptions(vaultDir string, wakeEvents bool) bool {
 	if store.InGoTest() || strings.TrimSpace(vaultDir) == "" {
 		return false
 	}
@@ -124,7 +130,11 @@ func RequestDaemonConsoleSync(vaultDir string) bool {
 	if !verifyDaemonHealthz(addr) {
 		return false
 	}
-	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/api/console-sync", nil)
+	targetURL := "http://" + addr + "/api/console-sync"
+	if wakeEvents {
+		targetURL += "?wake_events=1"
+	}
+	req, err := http.NewRequest(http.MethodPost, targetURL, nil)
 	if err != nil {
 		return false
 	}
@@ -171,6 +181,9 @@ func registerConsoleSyncRoute(mux *http.ServeMux, vaultDir, csrfToken string) {
 		if !authed {
 			writeJSONError(w, http.StatusUnauthorized, "unauthorized: valid daemon bearer token or CSRF token required")
 			return
+		}
+		if r.URL.Query().Get("wake_events") == "1" {
+			events.TriggerWake()
 		}
 
 		dirty.Store(true)

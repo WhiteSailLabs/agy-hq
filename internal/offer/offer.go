@@ -307,6 +307,12 @@ func matchesWatchStageMissingEntry(rawEntry, connID, acct, stageThreadKey, reqTh
 		(normReq != "" && normMK == normReq)
 }
 
+// HasDecidedHeadForThread reports whether interventions.jsonl already contains a prior
+// "approved" or "rejected" offer decision for (connID, acct, threadKey, expectedHeadItemID).
+func HasDecidedHeadForThread(vaultDir, connID, acct, threadKey, expectedHeadItemID string) (string, bool, error) {
+	return findDecidedHeadIntervention(vaultDir, connID, acct, threadKey, threadKey, expectedHeadItemID)
+}
+
 func findDecidedHeadIntervention(vaultDir, connID, acct, threadKey, stageThreadKey, expectedHeadItemID string) (string, bool, error) {
 	expectedHeadItemID = strings.TrimSpace(expectedHeadItemID)
 	if expectedHeadItemID == "" {
@@ -403,8 +409,11 @@ func verifyTaintedOfferScope(connID, acct, threadKey string, leased []events.Eve
 		}
 		return fmt.Errorf("quarantined offer scope violation: thread %q on %s:%s is not in scoped targets", threadKey, connID, acct)
 	}
-	if rec.Grant != nil && strings.TrimSpace(rec.Grant.Profile) == taint.ProfileBackgroundReadOnly {
-		return fmt.Errorf("quarantined offer scope violation: background_read_only session has no scoped targets")
+	if rec.Grant != nil {
+		gp := strings.TrimSpace(rec.Grant.Profile)
+		if gp == taint.ProfileBackgroundReadOnly || gp == taint.ProfileQuarantinedReader {
+			return fmt.Errorf("quarantined offer scope violation: %s session has no scoped targets", gp)
+		}
 	}
 
 	if hasWatcherLease {

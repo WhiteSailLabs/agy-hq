@@ -12,43 +12,49 @@ import (
 )
 
 const (
-	DefaultMaxDailyPrepSpawns     = 12
-	DefaultMaxActivePrepared      = 10
-	DefaultMaxDailyGateCalls      = 30
-	DefaultMaxInterruptsPerBatch  = 5
-	DefaultMaxTaintedDecidePerHr  = 8
-	DefaultMaxTaintedDecidePerDay = 20
-	DefaultMaxDailyDraftSpawns    = 6
+	DefaultMaxDailyPrepSpawns      = 12
+	DefaultMaxActivePrepared       = 10
+	DefaultMaxDailyGateCalls       = 30
+	DefaultMaxInterruptsPerBatch   = 5
+	DefaultMaxTaintedDecidePerHr   = 8
+	DefaultMaxTaintedDecidePerDay  = 20
+	DefaultMaxDailyDraftSpawns     = 6
+	DefaultMaxDailyAutoDraftSpawns = 10
+	AutoDraftPassiveReserve        = 3
 )
 
 // Config holds optional settings parsed from the `proactive:` block of `<vault>/config.yaml`.
 type Config struct {
-	WorkAheadEnabled       bool
-	ConsolePrimarySurface  bool
-	MobilePushPolicy       string
-	MaxDailyPrepSpawns     int
-	MaxActivePrepared      int
-	MaxDailyGateCalls      int
-	MaxInterruptsPerBatch  int
-	MaxTaintedDecidePerHr  int
-	MaxTaintedDecidePerDay int
-	MaxDailyDraftSpawns    int
-	ReadRoots              []string
+	WorkAheadEnabled        bool
+	AutoDraftEnabled        bool
+	ConsolePrimarySurface   bool
+	MobilePushPolicy        string
+	MaxDailyPrepSpawns      int
+	MaxActivePrepared       int
+	MaxDailyGateCalls       int
+	MaxInterruptsPerBatch   int
+	MaxTaintedDecidePerHr   int
+	MaxTaintedDecidePerDay  int
+	MaxDailyDraftSpawns     int
+	MaxDailyAutoDraftSpawns int
+	ReadRoots               []string
 }
 
 // DefaultConfig returns the default proactive Chief-of-Staff pipeline configuration.
 func DefaultConfig() Config {
 	return Config{
-		WorkAheadEnabled:       true,
-		ConsolePrimarySurface:  true,
-		MobilePushPolicy:       "when_away",
-		MaxDailyPrepSpawns:     DefaultMaxDailyPrepSpawns,
-		MaxActivePrepared:      DefaultMaxActivePrepared,
-		MaxDailyGateCalls:      DefaultMaxDailyGateCalls,
-		MaxInterruptsPerBatch:  DefaultMaxInterruptsPerBatch,
-		MaxTaintedDecidePerHr:  DefaultMaxTaintedDecidePerHr,
-		MaxTaintedDecidePerDay: DefaultMaxTaintedDecidePerDay,
-		MaxDailyDraftSpawns:    DefaultMaxDailyDraftSpawns,
+		WorkAheadEnabled:        true,
+		AutoDraftEnabled:        true,
+		ConsolePrimarySurface:   true,
+		MobilePushPolicy:        "when_away",
+		MaxDailyPrepSpawns:      DefaultMaxDailyPrepSpawns,
+		MaxActivePrepared:       DefaultMaxActivePrepared,
+		MaxDailyGateCalls:       DefaultMaxDailyGateCalls,
+		MaxInterruptsPerBatch:   DefaultMaxInterruptsPerBatch,
+		MaxTaintedDecidePerHr:   DefaultMaxTaintedDecidePerHr,
+		MaxTaintedDecidePerDay:  DefaultMaxTaintedDecidePerDay,
+		MaxDailyDraftSpawns:     DefaultMaxDailyDraftSpawns,
+		MaxDailyAutoDraftSpawns: DefaultMaxDailyAutoDraftSpawns,
 	}
 }
 
@@ -86,6 +92,8 @@ func LoadConfig(vaultDir string) Config {
 		switch k {
 		case "work_ahead_enabled":
 			cfg.WorkAheadEnabled = !strings.EqualFold(v, "false")
+		case "auto_draft_enabled":
+			cfg.AutoDraftEnabled = !strings.EqualFold(v, "false")
 		case "console_primary_surface":
 			cfg.ConsolePrimarySurface = !strings.EqualFold(v, "false")
 		case "mobile_push_policy":
@@ -120,6 +128,10 @@ func LoadConfig(vaultDir string) Config {
 		case "max_daily_draft_spawns":
 			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 				cfg.MaxDailyDraftSpawns = n
+			}
+		case "max_daily_auto_draft_spawns":
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				cfg.MaxDailyAutoDraftSpawns = n
 			}
 		}
 	}

@@ -310,6 +310,9 @@ type SpawnTaskOptions struct {
 	// (and daily-cap circuit reasons) while still honoring genuine 429 CircuitOpen, and increments
 	// DraftSpawnsToday instead of AutoSpawnsToday (RFC-0042 §3.2).
 	SkipAutoSpawnCap bool
+	// IsAutoDraft marks a Ring-0 automatic single-thread auto-draft fan-out spawn (RFC-0045 §3.3),
+	// incrementing both AutoDraftSpawnsToday and AutoSpawnsToday without ever tripping CircuitOpen.
+	IsAutoDraft bool
 	// RequireLS forbids falling back to `agentapi new-conversation` so callers that depend on
 	// synchronous OnCascadeCreated before Turn 1 (e.g. tainted ReaderFor stamps) fail closed with ErrLSUnavailable.
 	RequireLS bool
@@ -481,6 +484,9 @@ func SpawnTaskWithOptions(vaultDir, trigger, skill, title, prompt, modelID strin
 		} else if opts.SkipAutoSpawnCap {
 			st.DraftSpawnsToday++
 		} else {
+			if opts.IsAutoDraft {
+				st.AutoDraftSpawnsToday++
+			}
 			st.AutoSpawnsToday++
 		}
 		st.SpawnsToday++

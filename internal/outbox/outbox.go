@@ -47,6 +47,24 @@ const (
 	StatusExpired      = "expired"
 )
 
+// Closed ActionKind enum describing the recommended next-step morphology on an OutboxItem (RFC-0045 §3.1).
+const (
+	ActionKindReply    = "reply"
+	ActionKindTask     = "task"
+	ActionKindDecision = "decision"
+)
+
+// NormalizeActionKind validates and normalizes an optional ActionKind enum value.
+func NormalizeActionKind(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", ActionKindReply, ActionKindTask, ActionKindDecision:
+		return v, nil
+	default:
+		return "", fmt.Errorf("invalid action_kind %q (expected reply, task, or decision)", raw)
+	}
+}
+
 const (
 	SemanticDedupWindow = 12 * time.Hour
 	DispatchingClaimTTL = 2 * time.Minute
@@ -179,6 +197,7 @@ type OutboxItem struct {
 	GuardrailDomainNew        bool               `json:"guardrailDomainNew,omitempty"`  // true when !ActorDomainKnown at ingest
 	PromotedToDecideAt        string             `json:"promotedToDecideAt,omitempty"`  // RFC3339 timestamp when promoted LATER->DECIDE
 	PromotedByConvID          string             `json:"promotedByConvId,omitempty"`    // promoting batch SourceConvID for per-batch cap accounting
+	ActionKind                string             `json:"actionKind,omitempty"`          // "" | "reply" | "task" | "decision" (RFC-0045 §3.1)
 	BodyMarkdown              string             `json:"-"`                             // persisted off-row at memory/outbox/briefs/<id>.{md,html}
 	UpdatedAt                 string             `json:"updatedAt"`
 }
@@ -1663,6 +1682,11 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 	item.ProcessedItemIDs = unionBoundedStrings(nil, item.ProcessedItemIDs, 256, MaxProcessedItemIDs)
 	item.RelatedThreads = unionBoundedStrings(nil, item.RelatedThreads, 256, MaxRelatedThreads)
 	item.LikelyHandledReason = SanitizeAntiCue(item.LikelyHandledReason, 140)
+	if normAK, akErr := NormalizeActionKind(item.ActionKind); akErr != nil {
+		return OutboxItem{}, false, akErr
+	} else {
+		item.ActionKind = normAK
+	}
 	if err := ValidateDecisionOptions(&item); err != nil {
 		return OutboxItem{}, false, err
 	}
@@ -1865,6 +1889,9 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 				}
 				if item.WhyNow != "" {
 					prev.WhyNow = item.WhyNow
+				}
+				if item.ActionKind != "" {
+					prev.ActionKind = item.ActionKind
 				}
 				if strings.TrimSpace(item.DeadlineAt) != "" {
 					prev.DeadlineAt = strings.TrimSpace(item.DeadlineAt)

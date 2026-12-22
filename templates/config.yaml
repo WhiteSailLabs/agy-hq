@@ -74,10 +74,12 @@ living_spaces:
 # Optional proactive Chief-of-Staff pipeline settings (RFC-0038 / RFC-0041):
 # proactive:
 #   work_ahead_enabled: true
+#   auto_draft_enabled: true         # Ring-0 isolated 1-thread auto-draft fan-out for action-kind=reply cards (RFC-0045)
 #   console_primary_surface: true # Calm Front Desk default (critical + schedule untainted only; prepared feed in HQ Console)
 #   mobile_push_policy: when_away # when_away | always | never
 #   max_daily_prep_spawns: 12     # Sub-cap of quota.max_daily_spawns
-#   max_daily_draft_spawns: 6     # Sub-cap of quota.max_daily_spawns for isolated 1-thread reply drafters
+#   max_daily_draft_spawns: 6     # Protected lane for manual owner Draft reply clicks
+#   max_daily_auto_draft_spawns: 10  # Daily budget for background auto-draft fan-out (reserves 3 passive spawns for triage)
 #   max_active_prepared: 10
 #   max_daily_gate_calls: 30      # Daily budget for nightly zero-tool RSI Outcome Grader
 #   max_interrupts_per_batch: 5   # Per-batch new/promoted tainted DECIDE cap (overflow spills to LATER)

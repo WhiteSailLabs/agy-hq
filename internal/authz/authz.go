@@ -325,10 +325,41 @@ func BuildClassifier(rec taint.Record) SessionPolicy {
 	return p
 }
 
-// BuildQuarantinedReader constructs the RFC-0017b Quarantined Reader sibling profile.
+// BuildQuarantinedReader constructs the RFC-0017b Quarantined Reader sibling profile,
+// optionally narrowed by a v2 single-thread draft SessionGrant (RFC-0045 §3.3 Gate 9).
 func BuildQuarantinedReader(rec taint.Record) SessionPolicy {
 	verbs := make([]string, len(quarantinedReaderVerbs))
 	copy(verbs, quarantinedReaderVerbs)
+	offerStageBound := true
+	if rec.Grant != nil {
+		if strings.TrimSpace(rec.Grant.Profile) != taint.ProfileQuarantinedReader {
+			return BuildFailClosed("invalid_quarantined_reader_grant_profile")
+		}
+		if len(rec.Grant.AllowedHQVerbs) == 0 {
+			return BuildFailClosed("empty_quarantined_reader_grant_verbs")
+		}
+		allowedSet := make(map[string]bool, len(quarantinedReaderVerbs))
+		for _, v := range quarantinedReaderVerbs {
+			allowedSet[strings.ToLower(strings.TrimSpace(v))] = true
+		}
+		narrowed := make([]string, 0, len(rec.Grant.AllowedHQVerbs))
+		seen := make(map[string]bool, len(rec.Grant.AllowedHQVerbs))
+		for _, raw := range rec.Grant.AllowedHQVerbs {
+			norm := strings.ToLower(strings.TrimSpace(raw))
+			if norm == "" || !allowedSet[norm] {
+				return BuildFailClosed("disallowed_quarantined_reader_grant_verb:" + raw)
+			}
+			if !seen[norm] {
+				seen[norm] = true
+				narrowed = append(narrowed, norm)
+			}
+		}
+		if len(narrowed) == 0 {
+			return BuildFailClosed("empty_quarantined_reader_grant_verbs")
+		}
+		verbs = narrowed
+		offerStageBound = seen["offer stage"]
+	}
 	p := SessionPolicy{
 		Profile:           ProfileQuarantinedReader,
 		Tainted:           true,
@@ -353,9 +384,10 @@ func BuildQuarantinedReader(rec taint.Record) SessionPolicy {
 			PreToolAutoApproveHQ: true,
 		},
 		Egress: EgressPolicy{
-			OfferStageBound: true,
+			OfferStageBound: offerStageBound,
 			OutboxTainted:   true,
 		},
+		Grant: rec.Grant,
 	}
 	if ValidateProfile(p) != nil {
 		return BuildFailClosed("invalid_quarantined_reader_profile")
@@ -592,6 +624,8 @@ func ResolveAt(vaultDir, convID string, hints ResolveHints, now time.Time) Sessi
 				return BuildScopedDelegate(rec)
 			case ProfileBackgroundReadOnly:
 				return BuildBackgroundReadOnly(rec)
+			case ProfileQuarantinedReader:
+				return BuildQuarantinedReader(rec)
 			default:
 				return BuildFailClosed("unknown_grant_profile:" + rec.Grant.Profile)
 			}
@@ -841,18 +875,17 @@ func BindSessionFromEvents(ctx context.Context, vaultDir, convID string, bound [
 				break
 			}
 		}
-		ownerInitiatedDraft := len(bound) == 1 && len(scopedTargets) == 1 &&
-			strings.HasPrefix(strings.ToLower(strings.TrimSpace(bound[0].ScopeKey)), "draft:") &&
-			bound[0].Metadata != nil && strings.TrimSpace(bound[0].Metadata["owner_initiated_draft"]) == "1"
+		isSingleDraft := len(bound) == 1 && len(scopedTargets) == 1 && events.IsDraftEvent(bound[0])
+		ownerInitiatedDraft := isSingleDraft && events.IsOwnerInitiatedDraftEvent(bound[0])
 
 		verbs := backgroundReadOnlyVerbsCopy()
-		if disallowOfferStage || ownerInitiatedDraft {
+		if disallowOfferStage || isSingleDraft {
 			filtered := make([]string, 0, len(verbs))
 			for _, v := range verbs {
 				if disallowOfferStage && v == "offer stage" {
 					continue
 				}
-				if ownerInitiatedDraft && (v == "watch ack" || v == "outbox add" || v == "outbox settle") {
+				if isSingleDraft && (v == "watch ack" || v == "outbox add" || v == "outbox settle") {
 					continue
 				}
 				filtered = append(filtered, v)
@@ -884,6 +917,53 @@ func BindSessionFromEvents(ctx context.Context, vaultDir, convID string, bound [
 			rec.Source = "fail_closed:invalid_background_read_only_policy"
 			rec.Grant = &taint.SessionGrant{
 				GrantID: bgGrantID,
+				Profile: taint.ProfileFailClosed,
+			}
+		}
+	} else if singleProfile == taint.ProfileQuarantinedReader && len(bound) == 1 && len(scopedTargets) == 1 && events.IsDraftEvent(bound[0]) {
+		// RFC-0045 §3.3 Gate 9: strict_quarantine single-thread draft sessions receive a v2
+		// ProfileQuarantinedReader grant so draft verb stripping and OwnerInitiatedDraft work cleanly.
+		gidSuffix := strings.TrimSpace(batchID)
+		if gidSuffix == "" {
+			sortedIDs := append([]string(nil), evIDs...)
+			sort.Strings(sortedIDs)
+			sum := sha256.Sum256([]byte(strings.Join(sortedIDs, "\x00")))
+			gidSuffix = hex.EncodeToString(sum[:12])
+		}
+		qrGrantID := "qr-" + gidSuffix
+		maxRuntime := 10 * time.Minute
+		if hasMaxRuntime && parsedMaxRuntime > 0 {
+			maxRuntime = parsedMaxRuntime
+		}
+		expiresAt := time.Now().UTC().Add(maxRuntime + 2*time.Minute).Format(time.RFC3339)
+
+		filtered := make([]string, 0, len(quarantinedReaderVerbs))
+		for _, v := range quarantinedReaderVerbs {
+			if v == "watch ack" || v == "outbox add" || v == "outbox settle" || v == "timers set" || v == "goals mark-replied" {
+				continue
+			}
+			filtered = append(filtered, v)
+		}
+		g := taint.SessionGrant{
+			GrantID:             qrGrantID,
+			Profile:             taint.ProfileQuarantinedReader,
+			ExpiresAt:           expiresAt,
+			ScopedTargets:       scopedTargets,
+			OpenCardIDs:         normalizeOpenCardIDs(rawOpenCardIDs),
+			AllowedHQVerbs:      filtered,
+			OwnerInitiatedDraft: events.IsOwnerInitiatedDraftEvent(bound[0]),
+		}
+		scalarConn, scalarAcct := singleConnectorAccount(scopedTargets)
+		rec.Connector = scalarConn
+		rec.Account = scalarAcct
+		if scalarConn != "" {
+			rec.ItemKeys = itemKeys
+		}
+		rec.Grant = &g
+		if BuildQuarantinedReader(rec).Profile == ProfileFailClosed {
+			rec.Source = "fail_closed:invalid_quarantined_reader_draft_policy"
+			rec.Grant = &taint.SessionGrant{
+				GrantID: qrGrantID,
 				Profile: taint.ProfileFailClosed,
 			}
 		}

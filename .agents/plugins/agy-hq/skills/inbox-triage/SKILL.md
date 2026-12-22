@@ -38,7 +38,7 @@ Process up to 25 multi-connector inbound threads in one `watch:triage` batch und
   - `brief_rollup` (`LATER`): non-urgent updates, FYI threads, routine digests.
   - `ideas_feed`: optional reading/events; `silent_ledger`: automated noise/promos.
 - **Recommendation-First `DECIDE` Cards (`hq outbox add`):**
-  - Always pass explicit `--connector`, `--account`, and `--thread` on multi-connector batches, plus `--skill=inbox-triage`, `--tier=...`, `--prep-summary="..."` (and `prepCompleted: true`, `prepSummary` in `--prep-json` so the 1-line `Recommendation` row renders on collapsed cards), plain-English `whyNow` (no raw `precheck:` debug flags), `**Suggested next step:**` in `bodyMarkdown`, and grounded `https://` `evidence` links (`https://example.com/...`). Keep `--prep-json`/`--prep-b64` `<= 6 KiB` decoded (escape `'` as `\u0027`).
+  - Always pass explicit `--connector`, `--account`, and `--thread` on multi-connector batches, plus `--skill=inbox-triage`, `--tier=...`, **`--action-kind=reply|task|decision`** on every `interrupt` card (`reply` = sending a reply/comment in this thread is the recommended next step and triggers Ring-0 isolated auto-drafting; `task` = review PR/CL, investigate, or edit code/docs; `decision` = genuine policy/priority ambiguity needing human judgment first), `--prep-summary="..."` (and `prepCompleted: true`, `prepSummary` in `--prep-json` so the 1-line `Recommendation` row renders on collapsed cards), plain-English `whyNow` (no raw `precheck:` debug flags), `**Suggested next step:**` in `bodyMarkdown`, and grounded `https://` `evidence` links (`https://example.com/...`). Keep `--prep-json`/`--prep-b64` `<= 6 KiB` decoded (escape `'` as `\u0027`).
 - **Cross-Thread Merging (`--update-existing --target-card=<id>`):**
   - Use `--update-existing --target-card=<id>` **ONLY** for open card IDs listed in the Zone B Open Card Index belonging to the same incident. Ring-0 enforces strictly append-only `Updates` (freezing immutable card fields and unioning `RelatedThreads`/`ConnectorAnchors`).
 - **Already-Handled Verification (`hq outbox settle`):**
@@ -53,7 +53,7 @@ Process up to 25 multi-connector inbound threads in one `watch:triage` batch und
 When dispatched for a single card (skip `hq watch manifest` and read directly via `hq watch read --outbox-id=<id>`):
 
 - **`research:<card-id>`:** Perform bounded read-only research and update the card in place with `hq outbox add --update-existing --target-card=<id>`; `hq offer stage` is disabled by grant.
-- **`draft:<card-id>`:** Read strictly this single thread (plus owner memory/rules, bounded `hq research <verb-id>` if the thread cites a linked issue/PR/CL/doc, and any owner-supplied direction), then stage **one** offer via `hq offer stage`. Do not call `hq watch ack`, `hq outbox add`, or `hq outbox settle`—Ring-0 links the offer to the card and acks the draft automatically; if you cannot safely draft, exit cleanly without staging so the card surfaces a retryable error.
+- **`draft:<card-id>`:** Read strictly this single thread (plus owner memory/rules and bounded `hq research <verb-id>` when allowed by grant, plus any owner-supplied direction), then stage **one** offer via `hq offer stage`. Do not call `hq watch ack`, `hq outbox add`, or `hq outbox settle`—Ring-0 links the offer to the card and acks the draft automatically; if genuine policy/priority ambiguity requires an owner decision before replying (or the thread is already handled), exit cleanly without staging.
 
 ## 4-State Per-Item Completion (`hq watch ack`)
 

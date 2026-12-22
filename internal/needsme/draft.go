@@ -234,6 +234,10 @@ func loadInFlightByCard(vaultDir string, now time.Time) map[string]InFlightInfo 
 	}
 
 	for _, ev := range recentDropped {
+		if events.IsAutoDraftEvent(ev) {
+			// RFC-0045 §3.4: auto-draft declines/drops never paint a red Failed chip on the card.
+			continue
+		}
 		kind, cardID, ok := parseScope(ev.ScopeKey)
 		if !ok {
 			continue

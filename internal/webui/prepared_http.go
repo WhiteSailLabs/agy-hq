@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/needsme"
@@ -930,7 +931,7 @@ func handlePreparedDraftReply(vaultDir, csrfToken string) http.HandlerFunc {
 				if ev.Status != events.StatusPending && ev.Status != events.StatusLeased {
 					continue
 				}
-				if ev.ScopeKey == scopeKey {
+				if ev.ScopeKey == scopeKey && (ev.Status == events.StatusLeased || !events.IsAutoDraftEvent(ev)) {
 					writeJSON(w, http.StatusConflict, map[string]interface{}{
 						"ok":       false,
 						"conflict": true,
@@ -957,12 +958,22 @@ func handlePreparedDraftReply(vaultDir, csrfToken string) http.HandlerFunc {
 		}
 
 		acct := watcher.ResolveDefaultAccount(vaultDir, conn, it.Account)
+		conns, _ := connector.ListConnectors(vaultDir)
+		strictQuarantine := connector.IsAccountStrictQuarantine(conns, conn, acct)
+		authzProfile := taint.ProfileBackgroundReadOnly
+		if strictQuarantine {
+			authzProfile = taint.ProfileQuarantinedReader
+		}
 		direction := sanitizeOwnerInputRunes(req.Direction, 500)
 		// Strictly isolated 1-thread prompt (D1=1A): never pass card PrepSummary, InShort, or Title.
 		var prompt strings.Builder
 		fmt.Fprintf(&prompt, "Draft a reply for prepared item `%s` using offer action `%s`.\n", it.ID, offerSpec.Action)
 		fmt.Fprintf(&prompt, "1. Run `hq watch read --outbox-id=%s` to inspect strictly this single thread.\n", it.ID)
-		fmt.Fprintf(&prompt, "2. Optionally check relevant owner memory/rules (`hq memory search`, `read_file`) and, if the thread cites a linked issue, PR, CL, or doc covered by an installed verb (`hq research --list`), run bounded `hq research <verb-id> -- <args>` to verify current status before drafting.\n")
+		if strictQuarantine {
+			prompt.WriteString("2. Optionally check relevant contact context via `hq memory lookup <query>`.\n")
+		} else {
+			prompt.WriteString("2. Optionally check relevant owner memory/rules (`hq memory search`, `read_file`) and, if the thread cites a linked issue, PR, CL, or doc covered by an installed verb (`hq research --list`), run bounded `hq research <verb-id> -- <args>` to verify current status before drafting.\n")
+		}
 		fmt.Fprintf(&prompt, "3. Stage exactly one offer via `hq offer stage --connector=%s --account=%s --action=%s --thread=%s --summary=\"...\" --body=\"...\"`.\n", conn, acct, offerSpec.Action, tk)
 		prompt.WriteString("4. Do NOT call `hq watch ack`, `hq outbox add`, or `hq outbox settle` — Ring-0 links and acks automatically. If you cannot safely draft, exit cleanly without staging.\n")
 		if direction != "" {
@@ -982,7 +993,7 @@ func handlePreparedDraftReply(vaultDir, csrfToken string) http.HandlerFunc {
 			TaintOnSpawn: true,
 			MaxAttempts:  1,
 			Metadata: map[string]string{
-				"authz_profile":         "background_read_only",
+				"authz_profile":         authzProfile,
 				"connector":             conn,
 				"account":               acct,
 				"thread_key":            tk,
@@ -991,12 +1002,22 @@ func handlePreparedDraftReply(vaultDir, csrfToken string) http.HandlerFunc {
 				"require_ls":            "1",
 				"requires_ack":          "1",
 				"owner_initiated_draft": "1",
+				"trigger":               "event:draft:" + it.ID,
 				"draft_target_card_id":  it.ID,
 				"draft_offer_action":    offerSpec.Action,
 			},
 		}
 
-		enqEv, _, err := events.Enqueue(vaultDir, ev, now)
+		enqEv, _, err := events.EnqueueOrReplacePendingAutoDraft(vaultDir, ev, now)
+		if errors.Is(err, events.ErrDraftAlreadyLeased) {
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"code":     "draft_in_flight",
+				"error":    "Draft reply is already in flight for " + it.ID,
+			})
+			return
+		}
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
 			return

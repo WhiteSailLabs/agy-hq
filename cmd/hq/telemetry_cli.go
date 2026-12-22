@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/hooks"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
@@ -95,7 +96,8 @@ func runHookCommandTimed(vaultDir, hookSub string) {
 			dieIfErr("hq hook session-start", err)
 		}
 		tSync := time.Now()
-		webui.SyncMarkdownConsoleForHook(vaultDir, 4*time.Second)
+		wakeEvents := events.HasReadyPendingReadOnly(vaultDir, tSync)
+		webui.SyncMarkdownConsoleForHookWithOptions(vaultDir, 4*time.Second, wakeEvents)
 		span.MarkSince("console_sync_ms", tSync)
 		span.End(nil)
 
@@ -134,7 +136,8 @@ func runHookCommandTimed(vaultDir, hookSub string) {
 			dieIfErr("hq hook stop", err)
 		}
 		tSync := time.Now()
-		webui.SyncMarkdownConsoleForHook(vaultDir, 4*time.Second)
+		wakeEvents := events.HasReadyPendingReadOnly(vaultDir, tSync)
+		webui.SyncMarkdownConsoleForHookWithOptions(vaultDir, 4*time.Second, wakeEvents)
 		span.MarkSince("console_sync_ms", tSync)
 		span.End(nil)
 

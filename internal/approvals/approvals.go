@@ -938,15 +938,25 @@ type RejectOptions struct {
 	SuppressResume bool
 }
 
-// RejectProposalWithOptions removes the proposal from pending/, logs the rejection to interventions.jsonl,
+// RejectProposalWithOptions atomically claims and removes the proposal from pending/, logs the rejection to interventions.jsonl,
 // and optionally suppresses LLM resumption (`SuppressResume: true` for `--dismiss` / `--no-resume` / UI dismiss).
 func RejectProposalWithOptions(vaultDir, id string, opts RejectOptions) error {
 	id = strings.TrimSpace(id)
 	if err := ValidateProposalID(id); err != nil {
 		return err
 	}
-	pendingPath := filepath.Join(vaultDir, "memory", "pending", id+".json")
-	data, err := os.ReadFile(pendingPath)
+	pendingDir := filepath.Join(vaultDir, "memory", "pending")
+	pendingPath := filepath.Join(pendingDir, id+".json")
+	claimPath := filepath.Join(pendingDir, ".rejecting-"+id+".json")
+	if err := os.Rename(pendingPath, claimPath); err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("read proposal %s: %w: %v", id, ErrApprovalNotFound, err)
+		}
+		return fmt.Errorf("claim proposal %s for rejection: %w", id, err)
+	}
+	defer os.Remove(claimPath)
+
+	data, err := os.ReadFile(claimPath)
 	if err != nil {
 		return fmt.Errorf("read proposal %s: %w", id, err)
 	}
@@ -956,7 +966,7 @@ func RejectProposalWithOptions(vaultDir, id string, opts RejectOptions) error {
 	}
 	now := time.Now()
 	prop.Status = "rejected"
-	_ = os.Remove(pendingPath)
+	_ = os.Remove(claimPath)
 	cleanupPendingArtifacts(vaultDir, prop)
 
 	reason := opts.Reason
@@ -980,6 +990,54 @@ func RejectProposalWithOptions(vaultDir, id string, opts RejectOptions) error {
 		}
 	}
 	return nil
+}
+
+// ReconcileExternalProposal atomically claims a pending proposal and records it as
+// `reconciled_external` (zero RSI dismissal penalty, zero LLM resume, settles donors cleanly as
+// `proposal_reconciled`). Used by Tier-0 corroborated external-handling checks (RFC-0045 §6).
+func ReconcileExternalProposal(vaultDir, id, reason string, now time.Time) (Proposal, error) {
+	id = strings.TrimSpace(id)
+	if err := ValidateProposalID(id); err != nil {
+		return Proposal{}, err
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	pendingDir := filepath.Join(vaultDir, "memory", "pending")
+	pendingPath := filepath.Join(pendingDir, id+".json")
+	claimPath := filepath.Join(pendingDir, ".reconciling-"+id+".json")
+	if err := os.Rename(pendingPath, claimPath); err != nil {
+		if os.IsNotExist(err) {
+			return Proposal{}, fmt.Errorf("reconcile proposal %s: %w: %v", id, ErrApprovalNotFound, err)
+		}
+		return Proposal{}, fmt.Errorf("claim proposal %s for external reconciliation: %w", id, err)
+	}
+	defer os.Remove(claimPath)
+
+	data, err := os.ReadFile(claimPath)
+	if err != nil {
+		return Proposal{}, fmt.Errorf("read proposal %s: %w", id, err)
+	}
+	var prop Proposal
+	if err := json.Unmarshal(data, &prop); err != nil {
+		return Proposal{}, err
+	}
+	_ = os.Remove(claimPath)
+	cleanupPendingArtifacts(vaultDir, prop)
+
+	prop.Status = "reconciled_external"
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "reconciled externally"
+	}
+	appendIntervention(vaultDir, InterventionRecord{
+		Timestamp: now.UTC().Format(time.RFC3339),
+		Decision:  "reconciled_external",
+		Dismissed: true,
+		Proposal:  prop,
+		Output:    reason,
+	})
+	return prop, nil
 }
 
 func enqueueApprovalDecisionEvent(vaultDir string, prop Proposal, decision, detail string, execErr error, now time.Time) {

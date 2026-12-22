@@ -13,6 +13,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/events"
+	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/proactive"
 	"github.com/zjshen14/agy-hq/internal/store"
@@ -1105,8 +1106,10 @@ func hasTier0CorroborationForThread(vaultDir, conn, acct, threadKey, eventCreate
 }
 
 // AutoSettleCorroboratedCards performs 0-token Tier-0 auto-settlement of open tainted cards
-// using staged threads, optional list_outbound watermarks, terminal metadata, interventions.jsonl,
-// goals.json, and workspaces.json. Must be called strictly OUTSIDE store.RankWatcher and store.RankEvents.
+// and Tier-0 external reconciliation of obsolete pending `connector_offer` drafts when the owner
+// replies externally (`owner_replied_after`), using staged threads, optional list_outbound
+// watermarks, terminal metadata, interventions.jsonl, goals.json, and workspaces.json.
+// Must be called strictly OUTSIDE store.RankWatcher and store.RankEvents.
 func AutoSettleCorroboratedCards(ctx context.Context, vaultDir string, liveItemMeta map[string]map[string]string, allowDesktop bool, now time.Time) int {
 	if strings.TrimSpace(vaultDir) == "" {
 		return 0
@@ -1117,10 +1120,8 @@ func AutoSettleCorroboratedCards(ctx context.Context, vaultDir string, liveItemM
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	items, err := outbox.LoadAll(vaultDir)
-	if err != nil || len(items) == 0 {
-		return 0
-	}
+	items, _ := outbox.LoadAll(vaultDir)
+	pendingProps, _, _ := approvals.ListReadOnly(vaultDir, now)
 
 	var openTainted []outbox.OutboxItem
 	needOutboundPairs := make(map[string][2]string)
@@ -1136,14 +1137,34 @@ func AutoSettleCorroboratedCards(ctx context.Context, vaultDir string, liveItemM
 		a := ResolveDefaultAccount(vaultDir, c, it.Account)
 		needOutboundPairs[c+":"+a] = [2]string{c, a}
 	}
-	if len(openTainted) == 0 {
+
+	var pendingOffers []approvals.Proposal
+	for _, p := range pendingProps {
+		if !strings.EqualFold(strings.TrimSpace(p.ActionType), "connector_offer") {
+			continue
+		}
+		c := strings.ToLower(strings.TrimSpace(p.TargetConnector))
+		tk := strings.TrimSpace(p.TargetThreadKey)
+		if c == "" || tk == "" {
+			continue
+		}
+		pendingOffers = append(pendingOffers, p)
+		a := ResolveDefaultAccount(vaultDir, c, p.TargetAccount)
+		needOutboundPairs[c+":"+a] = [2]string{c, a}
+	}
+	if len(openTainted) == 0 && len(pendingOffers) == 0 {
 		return 0
 	}
 
+	type outboundFact struct {
+		ItemID          string
+		ServerTimestamp string
+	}
 	// Best-effort fetch list_outbound watermarks for connectors supporting OutboundSignals.
 	liveOutbound := make(map[string]string)
+	liveOutboundFacts := make(map[string]outboundFact)
+	connMap := make(map[string]connector.ResolvedConnector)
 	if conns, cErr := connector.ListConnectors(vaultDir); cErr == nil {
-		connMap := make(map[string]connector.ResolvedConnector, len(conns))
 		for _, rc := range conns {
 			connMap[strings.ToLower(rc.ID)] = rc
 		}
@@ -1169,11 +1190,29 @@ func AutoSettleCorroboratedCards(ctx context.Context, vaultDir string, liveItemM
 				if tk == "" {
 					continue
 				}
-				ts := strings.TrimSpace(oit.Timestamp)
+				ref := events.FormatThreadRef(rc.ID, pair[1], tk)
+				rawTS := strings.TrimSpace(oit.Timestamp)
+				if rawTS != "" {
+					if nT, e2 := parseStageTime(rawTS); e2 == nil {
+						prevFact, hasPrev := liveOutboundFacts[ref]
+						shouldUpdateFact := !hasPrev
+						if hasPrev {
+							if pT, e1 := parseStageTime(prevFact.ServerTimestamp); e1 != nil || nT.After(pT) {
+								shouldUpdateFact = true
+							}
+						}
+						if shouldUpdateFact {
+							liveOutboundFacts[ref] = outboundFact{
+								ItemID:          strings.TrimSpace(oit.ItemID),
+								ServerTimestamp: rawTS,
+							}
+						}
+					}
+				}
+				ts := rawTS
 				if ts == "" {
 					ts = now.UTC().Format(time.RFC3339)
 				}
-				ref := events.FormatThreadRef(rc.ID, pair[1], tk)
 				if prev, exists := liveOutbound[ref]; exists {
 					pT, e1 := parseStageTime(prev)
 					nT, e2 := parseStageTime(ts)
@@ -1187,6 +1226,78 @@ func AutoSettleCorroboratedCards(ctx context.Context, vaultDir string, liveItemM
 	}
 	if len(liveOutbound) > 0 {
 		saveOutboundWatermarks(vaultDir, liveOutbound, now)
+	}
+
+	// RFC-0045 §6: Reconcile obsolete pending connector_offer drafts strictly BEFORE outbox.SettleCard
+	// when Tier-0 corroborates an authenticated owner outbound reply strictly newer than the draft.
+	const externalReplySkewGuard = 30 * time.Second
+	reconciledOffers := 0
+	for _, p := range pendingOffers {
+		propCreatedAt, errCreated := parseStageTime(p.CreatedAt)
+		if errCreated != nil {
+			continue
+		}
+		conn := strings.ToLower(strings.TrimSpace(p.TargetConnector))
+		acct := ResolveDefaultAccount(vaultDir, conn, p.TargetAccount)
+		normTK := taint.NormThreadKey(conn, p.TargetThreadKey)
+		ref := events.FormatThreadRef(conn, acct, normTK)
+		expectedHead := ""
+		if p.Metadata != nil {
+			expectedHead = strings.TrimSpace(p.Metadata["expectedHeadItemId"])
+		}
+		matchedReason := ""
+		if fact, okFact := liveOutboundFacts[ref]; okFact && fact.ServerTimestamp != "" && fact.ItemID != "" && fact.ItemID != expectedHead {
+			if outTS, tErr := parseStageTime(fact.ServerTimestamp); tErr == nil && outTS.After(propCreatedAt.Add(externalReplySkewGuard)) {
+				matchedReason = fmt.Sprintf("owner_replied_externally (%s at %s)", fact.ItemID, fact.ServerTimestamp)
+			}
+		}
+		if matchedReason == "" {
+			rc, okRC := connMap[conn]
+			if !okRC {
+				if resolved, rErr := connector.Resolve(vaultDir, conn); rErr == nil {
+					rc = resolved
+					okRC = true
+				}
+			}
+			if okRC {
+				realAcct, accCfg, _ := lookupAccountInstanceCI(rc, acct)
+				ownerEmail := strings.ToLower(strings.TrimSpace(accCfg.Email))
+				if ownerEmail != "" {
+					_, sqt, okStaged := LoadStagedThread(vaultDir, conn, acct, normTK, now)
+					if !okStaged && realAcct != acct {
+						_, sqt, okStaged = LoadStagedThread(vaultDir, conn, realAcct, normTK, now)
+					}
+					if okStaged && len(sqt.Messages) > 0 {
+						latest := sqt.Messages[len(sqt.Messages)-1]
+						latestTS, latestErr := parseStageTime(latest.Timestamp)
+						hasLatestTS := latestErr == nil
+						for _, m := range sqt.Messages {
+							if ts, pErr := parseStageTime(m.Timestamp); pErr == nil {
+								if !hasLatestTS || ts.After(latestTS) {
+									latest = m
+									latestTS = ts
+									hasLatestTS = true
+								}
+							}
+						}
+						latestID := strings.TrimSpace(latest.ItemID)
+						if senderMatchesOwnerEmail(latest.Sender, ownerEmail) && latestID != "" && latestID != expectedHead && hasLatestTS && latestTS.After(propCreatedAt) {
+							matchedReason = fmt.Sprintf("owner_replied_externally (staged head %s at %s)", latestID, latest.Timestamp)
+						}
+					}
+				}
+			}
+		}
+		if matchedReason == "" {
+			continue
+		}
+		if _, rErr := approvals.ReconcileExternalProposal(vaultDir, p.ID, matchedReason, now); rErr == nil {
+			reconciledOffers++
+		}
+	}
+	if reconciledOffers > 0 {
+		_, _ = outbox.ReconcileSettledProposals(vaultDir, now)
+		metrics.Count(vaultDir, "proactive.funnel.auto_draft_superseded_by_owner", float64(reconciledOffers))
 	}
 
 	snap := loadCorroborationSnapshot(vaultDir, now)

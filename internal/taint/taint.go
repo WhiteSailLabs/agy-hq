@@ -22,6 +22,7 @@ const (
 	SchemaVersion             = 2
 	ProfileFailClosed         = "fail_closed"
 	ProfileBackgroundReadOnly = "background_read_only"
+	ProfileQuarantinedReader  = "quarantined_reader"
 )
 
 // ScopedTarget binds a background_read_only session grant to a specific
@@ -367,12 +368,12 @@ func Mark(ctx context.Context, vaultDir string, rec Record) (Record, error) {
 				persisted = existing
 				shouldAppendLedger = true
 			} else if existing.Grant != nil {
-				if existing.Grant.Profile == ProfileBackgroundReadOnly &&
+				if (existing.Grant.Profile == ProfileBackgroundReadOnly || existing.Grant.Profile == ProfileQuarantinedReader) &&
 					rec.Grant != nil &&
 					strings.TrimSpace(existing.Grant.GrantID) != "" &&
 					rec.Grant.GrantID == existing.Grant.GrantID &&
-					(rec.Grant.Profile == "" || rec.Grant.Profile == ProfileBackgroundReadOnly) {
-					// Idempotent re-bind of the same immutable background_read_only grant.
+					(rec.Grant.Profile == "" || rec.Grant.Profile == existing.Grant.Profile) {
+					// Idempotent re-bind of the same immutable background_read_only / quarantined_reader draft grant.
 					persisted = existing
 					return nil
 				}

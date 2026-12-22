@@ -27,6 +27,9 @@ func FormatThreadRef(conn, acct, threadKey string) string {
 }
 
 func isWatcherEvent(ev Event) bool {
+	if IsDraftEvent(ev) {
+		return false
+	}
 	if strings.HasPrefix(ev.Source, "connector:") || strings.HasPrefix(ev.ScopeKey, "watch:") {
 		return true
 	}

@@ -65,6 +65,7 @@ func runOutboxCLI(vaultDir string, args []string) {
 		prepJSON := fs.String("prep-json", "", "Optional RFC-0038 structured prep payload JSON (<= 6 KiB)")
 		prepB64 := fs.String("prep-b64", "", "Optional RFC-0038 base64-encoded structured prep payload JSON (<= 6 KiB decoded)")
 		prepSummaryFlag := fs.String("prep-summary", "", "Optional concise recommendation/prep summary (<= 600 runes)")
+		actionKindFlag := fs.String("action-kind", "", "Optional closed recommended next-step morphology: reply | task | decision")
 		updateExisting := fs.Bool("update-existing", false, "Update an existing open outbox item in place (checked before cooldowns, trust-partitioned)")
 		targetCardFlag := fs.String("target-card", "", "Optional pinned open card ID for strict append-only cross-thread merge")
 		ackItemsFlag := fs.String("ack-items", "", "Optional comma-separated watcher item/event IDs to acknowledge sequentially after outbox add")
@@ -100,6 +101,7 @@ func runOutboxCLI(vaultDir string, args []string) {
 			ProposalIDs   []string                `json:"proposalIds,omitempty"`
 			PrepCompleted bool                    `json:"prepCompleted,omitempty"`
 			PrepSummary   string                  `json:"prepSummary,omitempty"`
+			ActionKind    string                  `json:"actionKind,omitempty"`
 			InShort       string                  `json:"inShort,omitempty"`
 			WhyNow        string                  `json:"whyNow,omitempty"`
 			DeadlineAt    string                  `json:"deadlineAt,omitempty"`
@@ -202,6 +204,15 @@ func runOutboxCLI(vaultDir string, args []string) {
 		taintRec, _ := checkCallerTaintedEnv(vaultDir)
 		callerConv, isTainted, isAuto, isSubagent := callerTrustState(vaultDir)
 		isRestricted := isTainted || isAuto || isSubagent
+		rawActionKind := strings.TrimSpace(*actionKindFlag)
+		if rawActionKind == "" {
+			rawActionKind = strings.TrimSpace(prep.ActionKind)
+		}
+		normActionKind, akErr := outbox.NormalizeActionKind(rawActionKind)
+		if akErr != nil {
+			fmt.Fprintf(os.Stderr, "hq outbox add: %v\n", akErr)
+			os.Exit(1)
+		}
 		obItem := outbox.OutboxItem{
 			SourceSkill:   *skill,
 			Scope:         *scope,
@@ -221,6 +232,7 @@ func runOutboxCLI(vaultDir string, args []string) {
 			Critical:      *critical,
 			PrepCompleted: prep.PrepCompleted,
 			PrepSummary:   prep.PrepSummary,
+			ActionKind:    normActionKind,
 			InShort:       prep.InShort,
 			WhyNow:        prep.WhyNow,
 			DeadlineAt:    strings.TrimSpace(prep.DeadlineAt),
@@ -475,6 +487,10 @@ func runOutboxCLI(vaultDir string, args []string) {
 			}
 			ackRes = &ar
 		}
+		// RFC-0045 §3.3: Ring-0 automatic isolated single-thread draft fan-out runs strictly AFTER
+		// outbox.AddWithOptions and watcher.AckWithOptions release all locks (zero nested locks,
+		// strictly S-8 silent — emits zero stdout/stderr/--json details back to tainted callers).
+		_ = maybeEnqueueAutoDraft(vaultDir, item, cooledDown, targetCardID != "", now)
 		syncConsoleIfAllowed(vaultDir)
 		if *asJSON {
 			outObj := map[string]interface{}{"item": item, "cooledDown": cooledDown}

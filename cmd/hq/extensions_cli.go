@@ -1200,7 +1200,7 @@ func linkAndAckDraftOffer(vaultDir, flagConv string, prop approvals.Proposal, no
 		return
 	}
 	for _, ev := range leased {
-		if !events.IsOwnerInitiatedDraftEvent(ev) {
+		if !events.IsDraftEvent(ev) {
 			continue
 		}
 		targetCardID := ""
