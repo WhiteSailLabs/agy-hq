@@ -1,6 +1,6 @@
 # RFC-0045: Proactive Work-Ahead Auto-Drafting, Unified `Needs Me` Action Queue & True 1-Click Execution
 
-- **Status:** Draft (Rev 3 — Hardened Across Two Rounds of Independent Adversarial Review; Zero Remaining P0/P1; Ready for Owner Lock-Down)
+- **Status:** Implemented (Rev 3 — Hardened Across Two Rounds of Independent Adversarial Review; PR 1–3 + CUJ-73 Shipped)
 - **Date:** `2026-12-21`
 - **Baseline:** `agy-hq` `main` @ `08bf4fb` · Pure Go stdlib (`0` external deps)
 - **Research Basis:** [Research Audit 37](../research/37_needs_me_work_ahead_and_unified_action_queue_audit.md)

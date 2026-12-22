@@ -201,13 +201,16 @@ type SignCard struct {
 
 // SignGroup encloses 1 (standalone) or >1 (multi-proposal donor) independent signing rows.
 type SignGroup struct {
-	ID                  string      `json:"id"`
-	IsMulti             bool        `json:"isMulti,omitempty"`
-	Donor               *ItemEntry  `json:"donor,omitempty"`
-	DonorTainted        bool        `json:"donorTainted,omitempty"`
-	GroupContextUpdated bool        `json:"groupContextUpdated,omitempty"`
-	Rows                []SignCard  `json:"rows"`
-	Related             []ItemEntry `json:"related,omitempty"`
+	ID                  string        `json:"id"`
+	IsMulti             bool          `json:"isMulti,omitempty"`
+	Donor               *ItemEntry    `json:"donor,omitempty"`
+	DonorTainted        bool          `json:"donorTainted,omitempty"`
+	DonorReplyable      bool          `json:"donorReplyable,omitempty"`
+	DonorInFlight       *InFlightInfo `json:"donorInFlight,omitempty"`
+	GroupProposalIDs    []string      `json:"groupProposalIds,omitempty"`
+	GroupContextUpdated bool          `json:"groupContextUpdated,omitempty"`
+	Rows                []SignCard    `json:"rows"`
+	Related             []ItemEntry   `json:"related,omitempty"`
 }
 
 // ActionFeedItem represents one top-level card in the unified Needs Me action queue (RFC-0045 §2.1).
@@ -326,6 +329,7 @@ type ItemMeta struct {
 	StartTaskRefs      []StartTaskRef   `json:"startTaskRefs,omitempty"`
 	ActiveTaskSlug     string           `json:"activeTaskSlug,omitempty"`
 	ActiveTaskConvID   string           `json:"activeTaskConvId,omitempty"`
+	PendingProposalIDs []string         `json:"pendingProposalIds,omitempty"`
 }
 
 // View is the complete pure-read Needs Me projection.

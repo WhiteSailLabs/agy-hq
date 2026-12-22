@@ -113,13 +113,14 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 	// POST /api/needs-me/route: RFC-0040 §3.4 taint-safe two-phase routing endpoint.
 	mux.HandleFunc("/api/needs-me/route", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			ID           string `json:"id"`
-			ItemRevision int    `json:"itemRevision"`
-			Verb         string `json:"verb"`
-			TaskSlug     string `json:"taskSlug"`
-			Note         string `json:"note,omitempty"`
-			RefIndices   []int  `json:"refIndices,omitempty"`
-			ForceResend  bool   `json:"forceResend,omitempty"`
+			ID                 string   `json:"id"`
+			ItemRevision       int      `json:"itemRevision"`
+			Verb               string   `json:"verb"`
+			TaskSlug           string   `json:"taskSlug"`
+			Note               string   `json:"note,omitempty"`
+			RefIndices         []int    `json:"refIndices,omitempty"`
+			ForceResend        bool     `json:"forceResend,omitempty"`
+			DiscardProposalIDs []string `json:"discardProposalIds,omitempty"`
 		}
 		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
 			return
@@ -149,13 +150,14 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 			rev = 1
 		}
 		pendSet, forwardedTo := loadPendingSetAndForwards(vaultDir, now)
-		if needsme.HasPendingProposalRef(item, pendSet, forwardedTo) {
-			writeJSON(w, http.StatusConflict, map[string]interface{}{
+		verifiedDiscard, dStatus, dCode, dMsg := validateDiscardProposalIDs(item, req.DiscardProposalIDs, pendSet, forwardedTo, true)
+		if dStatus != 0 {
+			writeJSON(w, dStatus, map[string]interface{}{
 				"ok":       false,
-				"conflict": true,
-				"code":     "has_pending_proposals",
-				"error":    "has_pending_proposals",
-				"message":  "This item has a live pending approval — approve or reject it first.",
+				"conflict": dStatus == http.StatusConflict,
+				"code":     dCode,
+				"error":    dCode,
+				"message":  dMsg,
 			})
 			return
 		}
@@ -170,8 +172,9 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 			})
 			return
 		}
+		effectivePendSet := shallowCopyPendingSetWithout(pendSet, verifiedDiscard)
 		tasks, wsEntries, goals, tl, hints := loadRoutingInputs(vaultDir, now)
-		plan := needsme.DeriveItemRoutePlan(vaultDir, item, "DECIDE", false, tasks, wsEntries, goals, pendSet, forwardedTo, tl, hints, now)
+		plan := needsme.DeriveItemRoutePlan(vaultDir, item, "DECIDE", false, tasks, wsEntries, goals, effectivePendSet, forwardedTo, tl, hints, now)
 		if plan.HasPending {
 			writeJSON(w, http.StatusConflict, map[string]interface{}{
 				"ok":       false,
@@ -357,6 +360,22 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 			}
 		}
 
+		// Re-verify verifiedDiscard proposals are still pending immediately before delivery
+		// so a concurrent approve/reject fails fast before sending a message to the task.
+		for _, pid := range verifiedDiscard {
+			if _, stillPending := approvals.LoadPendingByID(vaultDir, pid); !stillPending {
+				_ = kernel.FinalizeRoute(vaultDir, id, rev, taskSlug, "aborted_proposal_race", "pending draft already decided before delivery", "", "", false, time.Now().UTC())
+				writeJSON(w, http.StatusConflict, map[string]interface{}{
+					"ok":       false,
+					"conflict": true,
+					"code":     "proposal_already_decided",
+					"error":    "proposal_already_decided",
+					"message":  "Pending draft was already decided — refreshed.",
+				})
+				return
+			}
+		}
+
 		_, dErr := routeMessageDeliverer(vaultDir, targetConv, res.Target.Title, envelope, kernel.DeliverMessageOptions{
 			DeliveryStrategy:       kernel.LSDeliveryStrategyWhenIdle,
 			StrictDeliveryStrategy: true,
@@ -384,6 +403,12 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 			return
 		}
 
+		// Failure-safe order (RFC-0045 §5.2): discard drafts ONLY AFTER delivery succeeds!
+		var discardedProps, raceLostProps []string
+		if len(verifiedDiscard) > 0 {
+			discardedProps, raceLostProps = executeDiscardProposals(vaultDir, verifiedDiscard, "Discarded draft — routed to "+taskSlug, finNow)
+		}
+
 		canPin := !dec.IsReader && needsme.CanAutoPinThreadTask(item, plan.ThreadAnchor, res.Target)
 		readerConvID := ""
 		if dec.IsReader {
@@ -403,19 +428,22 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 			prevStatus = outbox.StatusPending
 		}
 		msg := "Sent to " + taskSlug
-		if !closed {
+		if len(raceLostProps) > 0 {
+			msg = "Sent to " + taskSlug + " (draft already decided — refreshed)"
+		} else if !closed {
 			msg = "Sent to " + taskSlug + " (card kept open — new update)"
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"ok":             true,
-			"routed":         true,
-			"id":             id,
-			"taskSlug":       taskSlug,
-			"cardKept":       !closed,
-			"previousStatus": prevStatus,
-			"pinned":         canPin,
-			"mode":           dec.Mode,
-			"message":        msg,
+			"ok":                 true,
+			"routed":             true,
+			"id":                 id,
+			"taskSlug":           taskSlug,
+			"cardKept":           !closed,
+			"previousStatus":     prevStatus,
+			"pinned":             canPin,
+			"mode":               dec.Mode,
+			"discardedProposals": discardedProps,
+			"message":            msg,
 		})
 	})
 

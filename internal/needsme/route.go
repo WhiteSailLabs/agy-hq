@@ -615,22 +615,38 @@ func ResolveStagedReaderMode(vaultDir string, it outbox.OutboxItem, now time.Tim
 	return true, "direct"
 }
 
-// HasPendingProposalRef reports whether `it` references any pending proposal (direct or forwarded).
-func HasPendingProposalRef(it outbox.OutboxItem, pendingSet map[string]bool, forwardedTo map[string]string) bool {
+// LiveProposalRefsForItem returns the deduplicated live pending proposal IDs currently
+// linked to it (resolving forwarded restage chains cleanly, RFC-0045 §5.2).
+func LiveProposalRefsForItem(it outbox.OutboxItem, pendingSet map[string]bool, forwardedTo map[string]string) []string {
 	if len(pendingSet) == 0 {
-		return false
+		return nil
 	}
+	seen := make(map[string]bool)
+	var live []string
 	for _, r := range outbox.RawProposalRefs(it) {
 		if pendingSet[r] {
-			return true
+			if !seen[r] {
+				seen[r] = true
+				live = append(live, r)
+			}
+			continue
 		}
 		if len(forwardedTo) > 0 {
 			if fwd, cycle := outbox.ResolveProposalRef(r, forwardedTo); !cycle && pendingSet[fwd] {
-				return true
+				if !seen[fwd] {
+					seen[fwd] = true
+					live = append(live, fwd)
+				}
 			}
 		}
 	}
-	return false
+	sort.Strings(live)
+	return live
+}
+
+// HasPendingProposalRef reports whether `it` references any pending proposal (direct or forwarded).
+func HasPendingProposalRef(it outbox.OutboxItem, pendingSet map[string]bool, forwardedTo map[string]string) bool {
+	return len(LiveProposalRefsForItem(it, pendingSet, forwardedTo)) > 0
 }
 
 // DeriveItemRoutePlan computes the authoritative routing plan for a single OutboxItem using the
@@ -1136,10 +1152,15 @@ func deriveViewRouting(
 		})
 	}
 
-	// 1. SIGN lane: strictly nav-only `open_task` with constant label SignOpenSourceTaskLabel (RT-9, F14).
+	// 1. SIGN lane: strictly nav-only `open_task` with constant label SignOpenSourceTaskLabel (RT-9, F14),
+	//    plus read-only MetaByID donor hydration for Ready-to-Send escape hatches (RFC-0045 §5.1).
+	//    NEVER add mutate verbs to SignCard.Actions (RT-9 preserved).
 	for gi := range view.SignGroups {
-		for ri := range view.SignGroups[gi].Rows {
-			row := &view.SignGroups[gi].Rows[ri]
+		grp := &view.SignGroups[gi]
+		groupPropIDs := make([]string, 0, len(grp.Rows))
+		for ri := range grp.Rows {
+			row := &grp.Rows[ri]
+			groupPropIDs = append(groupPropIDs, row.ID)
 			cid := strings.ToLower(strings.TrimSpace(row.Proposal.ConversationID))
 			if cid == "" {
 				continue
@@ -1159,6 +1180,61 @@ func deriveViewRouting(
 				TargetKey: et.convID,
 			})
 			row.Rev = appendDerivedDigest(row.Rev, row.Actions, nil, "")
+		}
+		grp.GroupProposalIDs = groupPropIDs
+		if grp.Donor != nil {
+			dItem := grp.Donor.Item
+			if strings.TrimSpace(dItem.Connector) != "" && strings.TrimSpace(dItem.ThreadKey) != "" {
+				_, grp.DonorReplyable = ResolveReplyOfferForItemFromConnectors(conns, dItem)
+			}
+			if inf, ok := inFlightByCard[dItem.ID]; ok {
+				cpInf := inf
+				grp.DonorInFlight = &cpInf
+			}
+			// Build effectivePendSet omitting this group's own live proposals so idx.planItem
+			// computes real routing Candidates & ThreadAnchor instead of early-returning HasPending=true.
+			effectivePendSet := make(map[string]bool, len(pendingSet))
+			for k, v := range pendingSet {
+				effectivePendSet[k] = v
+			}
+			for _, pid := range groupPropIDs {
+				delete(effectivePendSet, pid)
+			}
+			plan := idx.planItem(dItem, "DECIDE", false, effectivePendSet, forwardedTo, tl)
+			startRefs := ExtractStartTaskRefs(dItem, opts.MatchLinkRuleURL)
+			dRev := dItem.Revision
+			if dRev < 1 {
+				dRev = 1
+			}
+			dSummary := strings.TrimSpace(dItem.InShort)
+			if dSummary == "" {
+				dSummary = strings.TrimSpace(dItem.PrepSummary)
+			}
+			if dSummary == "" {
+				dSummary = store.TruncateRunesWithSuffix(strings.TrimSpace(dItem.Summary), 280, "...")
+			}
+			view.MetaByID[dItem.ID] = ItemMeta{
+				ID:                 dItem.ID,
+				Rev:                grp.Donor.Rev,
+				ItemRev:            dRev,
+				Kind:               "signoff_context",
+				Title:              strings.TrimSpace(dItem.Title),
+				Summary:            dSummary,
+				Status:             dItem.Status,
+				Tainted:            dItem.Tainted,
+				Connector:          strings.TrimSpace(dItem.Connector),
+				Account:            strings.TrimSpace(dItem.Account),
+				ThreadKey:          strings.TrimSpace(dItem.ThreadKey),
+				EntityKey:          strings.TrimSpace(dItem.EntityKey),
+				MatchSummary:       plan.MatchSummary,
+				MatchedSlug:        plan.MatchedSlug,
+				MatchedAnchor:      plan.MatchedAnchor,
+				ThreadAnchor:       plan.ThreadAnchor,
+				Candidates:         plan.Candidates,
+				StartTaskTrustTier: StartTaskTrustTier(dItem),
+				StartTaskRefs:      startRefs,
+				PendingProposalIDs: append([]string(nil), groupPropIDs...),
+			}
 		}
 	}
 

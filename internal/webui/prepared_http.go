@@ -826,9 +826,10 @@ func sanitizeOwnerInputRunes(raw string, maxRunes int) string {
 func handlePreparedDraftReply(vaultDir, csrfToken string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			ID           string `json:"id"`
-			ItemRevision int    `json:"itemRevision"`
-			Direction    string `json:"direction"`
+			ID                 string   `json:"id"`
+			ItemRevision       int      `json:"itemRevision"`
+			Direction          string   `json:"direction"`
+			DiscardProposalIDs []string `json:"discardProposalIds,omitempty"`
 		}
 		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
 			return
@@ -877,12 +878,14 @@ func handlePreparedDraftReply(vaultDir, csrfToken string) http.HandlerFunc {
 			})
 			return
 		}
-		if hasLive, pErr := outbox.HasLivePendingProposal(vaultDir, it, now); pErr == nil && hasLive {
-			writeJSON(w, http.StatusConflict, map[string]interface{}{
+		pendSet, fwdTo := loadPendingSetAndForwards(vaultDir, now)
+		verifiedDiscard, dStatus, dCode, dMsg := validateDiscardProposalIDs(it, req.DiscardProposalIDs, pendSet, fwdTo, false)
+		if dStatus != 0 {
+			writeJSON(w, dStatus, map[string]interface{}{
 				"ok":       false,
-				"conflict": true,
-				"code":     "has_pending_proposals",
-				"error":    "This item already has a live pending draft in SIGN — approve or reject it first.",
+				"conflict": dStatus == http.StatusConflict,
+				"code":     dCode,
+				"error":    dMsg,
 			})
 			return
 		}
@@ -1008,6 +1011,13 @@ func handlePreparedDraftReply(vaultDir, csrfToken string) http.HandlerFunc {
 			},
 		}
 
+		// Failure-safe order (RFC-0045 §5.2): discard old draft(s) ONLY AFTER all pre-checks
+		// (replyable, revision, LS reachability, circuit breaker, single-flight, draft_in_flight, quota) pass.
+		var discardedProps []string
+		if len(verifiedDiscard) > 0 {
+			discardedProps, _ = executeDiscardProposals(vaultDir, verifiedDiscard, "Discarded draft — owner requested re-draft", now)
+		}
+
 		enqEv, _, err := events.EnqueueOrReplacePendingAutoDraft(vaultDir, ev, now)
 		if errors.Is(err, events.ErrDraftAlreadyLeased) {
 			writeJSON(w, http.StatusConflict, map[string]interface{}{
@@ -1025,13 +1035,14 @@ func handlePreparedDraftReply(vaultDir, csrfToken string) http.HandlerFunc {
 		events.TriggerWake()
 		finishPreparedMutation(vaultDir, now)
 		writeJSON(w, http.StatusAccepted, map[string]interface{}{
-			"ok":          true,
-			"id":          it.ID,
-			"eventId":     enqEv.ID,
-			"scopeKey":    enqEv.ScopeKey,
-			"offerAction": offerSpec.Action,
-			"status":      "queued",
-			"message":     "Queued " + strings.ToLower(offerSpec.Label) + " for " + it.ID,
+			"ok":                 true,
+			"id":                 it.ID,
+			"eventId":            enqEv.ID,
+			"scopeKey":           enqEv.ScopeKey,
+			"offerAction":        offerSpec.Action,
+			"status":             "queued",
+			"discardedProposals": discardedProps,
+			"message":            "Queued " + strings.ToLower(offerSpec.Label) + " for " + it.ID,
 		})
 	}
 }

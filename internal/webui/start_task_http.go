@@ -228,15 +228,16 @@ func buildStartTaskEnvelope(instruction string, selectedRefs []needsme.StartTask
 func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, WorkspaceTaskSpawnRequest) (WorkspaceTaskSpawnResult, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			ID             string `json:"id"`
-			Kind           string `json:"kind"` // ask | wait | workspace (default: ask)
-			ItemRevision   int    `json:"itemRevision"`
-			Instruction    string `json:"instruction"`
-			RefIndices     []int  `json:"refIndices"`
-			PresetRefIndex *int   `json:"presetRefIndex"`
-			PresetVerb     string `json:"presetVerb"`
-			WorkspaceKey   string `json:"workspaceKey"`
-			AllowAnother   bool   `json:"allowAnother"`
+			ID                 string   `json:"id"`
+			Kind               string   `json:"kind"` // ask | wait | workspace (default: ask)
+			ItemRevision       int      `json:"itemRevision"`
+			Instruction        string   `json:"instruction"`
+			RefIndices         []int    `json:"refIndices"`
+			PresetRefIndex     *int     `json:"presetRefIndex"`
+			PresetVerb         string   `json:"presetVerb"`
+			WorkspaceKey       string   `json:"workspaceKey"`
+			AllowAnother       bool     `json:"allowAnother"`
+			DiscardProposalIDs []string `json:"discardProposalIds,omitempty"`
 		}
 		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
 			return
@@ -338,6 +339,7 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 
 		var askItem outbox.OutboxItem
 		var selectedRefs []needsme.StartTaskRef
+		var verifiedDiscard []string
 		wsKey := strings.TrimSpace(req.WorkspaceKey)
 
 		switch kind {
@@ -361,6 +363,20 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 					"conflict": true,
 					"error":    fmt.Sprintf("item revision mismatch (got %d, current %d)", req.ItemRevision, curRev),
 					"item":     it,
+				})
+				return
+			}
+			pendSet, fwdTo := loadPendingSetAndForwards(vaultDir, now)
+			var dStatus int
+			var dCode, dMsg string
+			verifiedDiscard, dStatus, dCode, dMsg = validateDiscardProposalIDs(it, req.DiscardProposalIDs, pendSet, fwdTo, true)
+			if dStatus != 0 {
+				writeJSON(w, dStatus, map[string]interface{}{
+					"ok":       false,
+					"conflict": dStatus == http.StatusConflict,
+					"code":     dCode,
+					"error":    dCode,
+					"message":  dMsg,
 				})
 				return
 			}
@@ -602,6 +618,12 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 			}
 		}
 
+		// Failure-safe order (RFC-0045 §5.2): discard linked pending drafts ONLY AFTER task spawn succeeds!
+		var discardedProps []string
+		if len(verifiedDiscard) > 0 {
+			discardedProps, _ = executeDiscardProposals(vaultDir, verifiedDiscard, "Discarded draft — started task "+finalSlug, time.Now().UTC())
+		}
+
 		// Independently upsert pins[threadAnchor] = finalSlug on ask cards when all 4 pin guards hold
 		// AND no existing live pin is held (non-fatal; never rolls back spawned task, RFC-0042 §3.1 item 5).
 		pinned := false
@@ -617,15 +639,16 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 
 		finishPreparedMutation(vaultDir, time.Now().UTC())
 		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"ok":             true,
-			"id":             cardID,
-			"kind":           kind,
-			"taskSlug":       finalSlug,
-			"conversationId": convID,
-			"title":          title,
-			"sourceCardId":   cardID,
-			"pinned":         pinned,
-			"message":        "Started task " + finalSlug,
+			"ok":                 true,
+			"id":                 cardID,
+			"kind":               kind,
+			"taskSlug":           finalSlug,
+			"conversationId":     convID,
+			"title":              title,
+			"sourceCardId":       cardID,
+			"pinned":             pinned,
+			"discardedProposals": discardedProps,
+			"message":            "Started task " + finalSlug,
 		})
 	}
 }

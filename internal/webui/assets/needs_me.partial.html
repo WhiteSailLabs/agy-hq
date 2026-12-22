@@ -37,6 +37,7 @@
 
   {{- if gt $c.N 0}}
   {{- $feed := $v.ActionFeedOrBuild -}}
+  {{- $hasEligibleTasks := gt (len $v.EligibleTasks) 0 -}}
   <section class="nm-lane" id="nm-lane-action" data-lane="action">
     <h2>
       <span>Action Required (<span id="action-count">{{$c.N}}</span>)</span>
@@ -45,7 +46,7 @@
       {{- range $idx, $item := $feed}}
         {{- if lt $idx 8}}
           {{- if eq $item.Kind "sign_group"}}
-            {{template "nm_sign_group" (dict "Group" $item.SignGroup "KnownHosts" $knownHosts)}}
+            {{template "nm_sign_group" (dict "Group" $item.SignGroup "KnownHosts" $knownHosts "HasEligibleTasks" $hasEligibleTasks)}}
           {{- else if $item.Card}}
             {{template "nm_decide_card" (dict "Card" $item.Card "KnownHosts" $knownHosts)}}
           {{- end}}
@@ -59,7 +60,7 @@
         {{- range $idx, $item := $feed}}
           {{- if ge $idx 8}}
             {{- if eq $item.Kind "sign_group"}}
-              {{template "nm_sign_group" (dict "Group" $item.SignGroup "KnownHosts" $knownHosts)}}
+              {{template "nm_sign_group" (dict "Group" $item.SignGroup "KnownHosts" $knownHosts "HasEligibleTasks" $hasEligibleTasks)}}
             {{- else if $item.Card}}
               {{template "nm_decide_card" (dict "Card" $item.Card "KnownHosts" $knownHosts)}}
             {{- end}}
@@ -335,27 +336,50 @@
 {{define "nm_sign_group"}}
 {{- $grp := .Group -}}
 {{- $knownHosts := .KnownHosts -}}
+{{- $hasEligibleTasks := .HasEligibleTasks -}}
 {{- if $grp.IsMulti}}
 <div class="card nm-card nm-sign-group nm-rail-solid nm-tone-accent" data-card-id="{{$grp.ID}}" data-card-key="{{$grp.ID}}:{{range $grp.Rows}}{{.Rev}};{{end}}">
   {{- if $grp.Donor}}
-  <div class="nm-eyebrow">
-    <span class="badge badge-info">READY TO SEND · {{len $grp.Rows}} pending drafts</span>
-    {{- if $grp.DonorTainted}}<span class="badge badge-warn">EXTERNAL CONTEXT</span>{{end}}
+  <div class="nm-card-top">
+    <div class="nm-eyebrow">
+      <span class="badge badge-info">READY TO SEND · {{len $grp.Rows}} pending drafts</span>
+      {{- if $grp.DonorTainted}}<span class="badge badge-warn">EXTERNAL CONTEXT</span>{{end}}
+    </div>
+    {{- if $grp.DonorInFlight}}
+    <div class="nm-chips">
+      {{- if eq $grp.DonorInFlight.Status "failed"}}
+        <span class="nm-chip nm-chip-danger" data-inflight="{{$grp.DonorInFlight.Kind}}" data-inflight-status="failed" title="{{$grp.DonorInFlight.Error}}">Draft failed</span>
+      {{- else if eq $grp.DonorInFlight.Status "waiting_desktop"}}
+        <span class="nm-chip nm-chip-warn" data-inflight="{{$grp.DonorInFlight.Kind}}" data-inflight-status="waiting_desktop" title="{{$grp.DonorInFlight.Error}}">Waiting for desktop</span>
+      {{- else if eq $grp.DonorInFlight.Status "circuit_open"}}
+        <span class="nm-chip nm-chip-warn" data-inflight="{{$grp.DonorInFlight.Kind}}" data-inflight-status="circuit_open" title="{{$grp.DonorInFlight.Error}}">429 circuit open</span>
+      {{- else}}
+        <span class="nm-chip nm-chip-info" data-inflight="draft_reply" data-inflight-status="{{$grp.DonorInFlight.Status}}">Drafting reply…</span>
+      {{- end}}
+    </div>
+    {{- end}}
   </div>
   {{- end}}
   {{- range $grp.Rows}}
     <div class="nm-sign-subrow">
-      {{template "nm_sign_row_body" (dict "Row" . "SkipDonor" true "KnownHosts" $knownHosts)}}
+      {{template "nm_sign_row_body" (dict "Row" . "SkipDonor" true "IsMulti" true "KnownHosts" $knownHosts "HasEligibleTasks" $hasEligibleTasks "DonorReplyable" $grp.DonorReplyable "GroupDonor" $grp.Donor)}}
     </div>
   {{- end}}
   {{- if $grp.Donor}}
     {{template "nm_donor_block" (dict "Donor" $grp.Donor "Tainted" $grp.DonorTainted "Updated" $grp.GroupContextUpdated "Related" $grp.Related "KnownHosts" $knownHosts)}}
+    <div class="nm-sign-donor-actions" data-group-escape="1">
+      <span class="muted nm-donor-escape-hint">Or handle thread instead (discards all {{len $grp.Rows}} pending drafts):</span>
+      {{- if $hasEligibleTasks}}
+      <button type="button" class="btn btn-ghost btn-sm" data-hq-action="sign-route-pick" data-id="{{$grp.Donor.Item.ID}}" data-rev="{{if $grp.Donor.Item.Revision}}{{$grp.Donor.Item.Revision}}{{else}}1{{end}}" data-discard-proposals="{{range $i, $r := $grp.Rows}}{{if $i}},{{end}}{{$r.ID}}{{end}}">Route to task… ▾</button>
+      {{- end}}
+      <button type="button" class="btn btn-ghost btn-sm" data-hq-action="sign-start-task" data-id="{{$grp.Donor.Item.ID}}" data-rev="{{if $grp.Donor.Item.Revision}}{{$grp.Donor.Item.Revision}}{{else}}1{{end}}" data-discard-proposals="{{range $i, $r := $grp.Rows}}{{if $i}},{{end}}{{$r.ID}}{{end}}">Start new task…</button>
+    </div>
   {{- end}}
 </div>
 {{- else}}
   {{- range $grp.Rows}}
   <div class="card nm-card nm-sign-card nm-rail-solid nm-tone-accent" data-card-id="{{.ID}}" data-card-key="{{.ID}}:{{.Rev}}">
-    {{template "nm_sign_row_body" (dict "Row" . "SkipDonor" false "KnownHosts" $knownHosts)}}
+    {{template "nm_sign_row_body" (dict "Row" . "SkipDonor" false "IsMulti" false "KnownHosts" $knownHosts "HasEligibleTasks" $hasEligibleTasks "DonorReplyable" $grp.DonorReplyable "GroupDonor" $grp.Donor "DonorInFlight" $grp.DonorInFlight)}}
   </div>
   {{- end}}
 {{- end}}
@@ -364,13 +388,27 @@
 {{define "nm_sign_row_body"}}
 {{- $r := .Row -}}
 {{- $skipDonor := .SkipDonor -}}
+{{- $isMulti := .IsMulti -}}
 {{- $knownHosts := .KnownHosts -}}
+{{- $hasEligibleTasks := .HasEligibleTasks -}}
+{{- $donorReplyable := .DonorReplyable -}}
+{{- $donor := $r.Donor}}{{if not $donor}}{{$donor = .GroupDonor}}{{end -}}
+{{- $donorInFlight := .DonorInFlight -}}
 <div class="nm-card-top">
   <div class="nm-eyebrow">
     <span class="nm-tag nm-tag-sign">READY TO SEND · {{$r.ActionType}}{{if gt $r.GroupSize 1}} ({{$r.IndexInGroup}} of {{$r.GroupSize}}){{end}}</span>
     <span class="nm-ring0-pill">Ring-0</span>
   </div>
   <div class="nm-chips">
+    {{- if and (not $isMulti) $donorInFlight}}
+      {{- if eq $donorInFlight.Status "waiting_desktop"}}
+        <span class="nm-chip nm-chip-warn" data-inflight="{{$donorInFlight.Kind}}" data-inflight-status="waiting_desktop">Waiting for desktop</span>
+      {{- else if eq $donorInFlight.Status "queued"}}
+        <span class="nm-chip nm-chip-info" data-inflight="draft_reply" data-inflight-status="queued">Drafting reply…</span>
+      {{- else if eq $donorInFlight.Status "running"}}
+        <span class="nm-chip nm-chip-info" data-inflight="draft_reply" data-inflight-status="running">Drafting reply…</span>
+      {{- end}}
+    {{- end}}
     {{- if $r.ExpiresAt}}
     <span class="nm-chip {{if $r.Urgent}}nm-chip-danger{{else}}nm-chip-muted{{end}}">{{if $r.Urgent}}! {{end}}expires <time class="nm-time" datetime="{{$r.ExpiresAt}}" data-time-mode="due">{{$r.ExpiresLabel}}</time></span>
     {{- end}}
@@ -418,8 +456,22 @@
         {{- end}}
       {{- end}}
     {{- end}}
-    <button type="button" class="btn btn-ghost btn-sm" data-hq-action="copy-id" data-copy="{{$r.ID}}" title="Copy proposal ID">⋯</button>
+    <button type="button" class="btn btn-ghost btn-sm" data-hq-action="card-overflow" data-id="{{$r.ID}}" aria-label="More actions" title="More actions">⋯</button>
   </div>
+</div>
+<div class="nm-overflow-items" hidden>
+  {{- if and (not $isMulti) $donor}}
+    {{- if $hasEligibleTasks}}
+    <button type="button" class="nm-menu-item" data-hq-action="sign-route-pick" data-id="{{$donor.Item.ID}}" data-rev="{{if $donor.Item.Revision}}{{$donor.Item.Revision}}{{else}}1{{end}}" data-discard-proposals="{{$r.ID}}">Route to task… ▾</button>
+    {{- end}}
+    {{- if $donorReplyable}}
+    <button type="button" class="nm-menu-item" data-hq-action="sign-redraft" data-id="{{$donor.Item.ID}}" data-rev="{{if $donor.Item.Revision}}{{$donor.Item.Revision}}{{else}}1{{end}}" data-discard-proposals="{{$r.ID}}">Re-draft with note…</button>
+    {{- end}}
+    <button type="button" class="nm-menu-item" data-hq-action="sign-start-task" data-id="{{$donor.Item.ID}}" data-rev="{{if $donor.Item.Revision}}{{$donor.Item.Revision}}{{else}}1{{end}}" data-discard-proposals="{{$r.ID}}">Start new task…</button>
+  {{- else if and $isMulti $donor $donorReplyable}}
+    <button type="button" class="nm-menu-item" data-hq-action="sign-redraft" data-id="{{$donor.Item.ID}}" data-rev="{{if $donor.Item.Revision}}{{$donor.Item.Revision}}{{else}}1{{end}}" data-discard-proposals="{{$r.ID}}">Re-draft with note…</button>
+  {{- end}}
+  <button type="button" class="nm-menu-item" data-hq-action="copy-id" data-copy="{{$r.ID}}">Copy proposal ID</button>
 </div>
 {{end}}
 

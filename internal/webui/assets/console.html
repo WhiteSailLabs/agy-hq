@@ -457,6 +457,9 @@
   .nm-latest-update { display: flex; align-items: baseline; gap: 6px; padding: 4px 8px; margin: 3px 0; border-radius: 5px; background: var(--warn-glow); border-left: 2px solid var(--hq-warn-fg); font-size: 12px; color: var(--hq-text); }
   .nm-upd-label { font-size: 10.5px; font-weight: 700; color: var(--hq-warn-fg); flex-shrink: 0; }
   .nm-preset-btn { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nm-sign-donor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--hq-border); }
+  .nm-donor-escape-hint { font-size: 11px; }
+  .nm-discard-warn { font-size: 11.5px; color: var(--hq-warn-fg); background: var(--warn-glow); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 5px; padding: 4px 8px; margin: 4px 0 6px; }
   .ph-global-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; margin-bottom: 12px; border-radius: 8px; background: var(--warn-glow); border: 1px solid rgba(245, 158, 11, 0.45); color: var(--hq-text); font-size: 12px; }
   .ph-banner { padding: 10px 12px; margin-bottom: 12px; border-radius: 8px; background: var(--warn-glow); border: 1px solid rgba(245, 158, 11, 0.45); border-left: 3px solid var(--hq-warn-fg); color: var(--hq-text); font-size: 12px; }
   .ph-banner-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
@@ -2664,7 +2667,22 @@ async function openPreparedOpenThread(anchorBtn, id) {
   }
 }
 
-async function submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, forceResend, refIndices) {
+function parseDiscardProposalIDs(btn) {
+  if (!btn || !btn.getAttribute) return [];
+  return String(btn.getAttribute('data-discard-proposals') || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
+function discardWarnBannerHTML(discardProposalIds) {
+  if (!Array.isArray(discardProposalIds) || discardProposalIds.length === 0) return '';
+  const n = discardProposalIds.length;
+  return '<div class="nm-discard-warn" data-discard-warn="1">⚠ Discards ' + (n === 1 ? 'pending draft' : ('all ' + n + ' pending drafts')) + ' upon submit (only after success).</div>';
+}
+
+async function submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, forceResend, refIndices, discardProposalIds) {
+  const discards = Array.isArray(discardProposalIds) ? discardProposalIds.filter(Boolean) : [];
   try {
     const payload = {
       id: id,
@@ -2677,16 +2695,19 @@ async function submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, 
     if (Array.isArray(refIndices) && refIndices.length > 0) {
       payload.refIndices = refIndices;
     }
+    if (discards.length > 0) {
+      payload.discardProposalIds = discards;
+    }
     const r = await postRouteJSON(payload);
     const d = r.data || {};
     if (r.status === 422 && d.code === 'note_required') {
-      openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb);
+      openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discards);
       return;
     }
     if ((r.status === 409 || r.status === 503) && d.code === 'unknown_delivery') {
       await refreshState();
       hqInlineConfirm(anchorBtn, 'Previous delivery to ' + taskSlug + ' had an unknown outcome. Check the target task before sending again.', 'Send again', () => {
-        submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, true, refIndices);
+        submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, true, refIndices, discards);
       });
       return;
     }
@@ -2700,19 +2721,21 @@ async function submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, 
       showFlash(d.message || d.error || 'Route failed', true);
       return;
     }
+    const cardEl = anchorBtn && anchorBtn.closest ? anchorBtn.closest('[data-card-id]') : null;
+    if (cardEl) unpinCard(cardEl);
     closeInlinePopover();
     if (d.alreadyRouted) {
       showFlash('Already sent to ' + taskSlug, false);
       await refreshState();
       return;
     }
-    const msg = d.cardKept ? ('Sent to ' + taskSlug + ' (card kept open — new update)') : ('Sent to ' + taskSlug);
+    const msg = d.message || (d.cardKept ? ('Sent to ' + taskSlug + ' (card kept open — new update)') : ('Sent to ' + taskSlug));
     await refreshState();
     if (!d.cardKept) {
       showUndoToast(
         msg,
         () => hqPost('/api/prepared/undo', { id: id, previousStatus: d.previousStatus || 'delivered' }, 'Reopened card'),
-        { durationMs: 8000, label: 'Reopen card (message stays sent)' }
+        { durationMs: 8000, label: discards.length > 0 ? 'Reopen card (draft stays discarded)' : 'Reopen card (message stays sent)' }
       );
     } else {
       showFlash(msg, false);
@@ -2734,13 +2757,14 @@ const HQ_START_INTENT_CHIPS = [
   { label: 'Plan fix', text: 'Investigate the selected issue in the workspace and propose an implementation plan before making edits.' }
 ];
 
-function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb) {
+function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discardProposalIds) {
+  const discards = Array.isArray(discardProposalIds) ? discardProposalIds.filter(Boolean) : [];
   const meta = getNeedsMeMeta(id);
   const summary = String(meta.summary || '').trim();
   const refs = Array.isArray(meta.startTaskRefs) ? meta.startTaskRefs : [];
   const rev = Number(itemRev) || Number(meta.itemRev) || 1;
   mountInlinePopover(anchorBtn, (pop) => {
-    const hdr = '<div><strong>Send note to <code>' + escapeHTML(taskSlug) + '</code></strong></div>';
+    const hdr = '<div><strong>Send note to <code>' + escapeHTML(taskSlug) + '</code></strong></div>' + discardWarnBannerHTML(discards);
     const refBox = summary
       ? ('<div class="nm-route-unverified"><div><strong>' + (meta.tainted ? 'Unverified external summary (not sent)' : 'Card summary (not sent)') + '</strong></div><div>' + escapeHTML(summary) + '</div></div>')
       : '';
@@ -2796,7 +2820,7 @@ function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb) {
           e.preventDefault();
           const v = ta.value.trim();
           if (!v) { showFlash('Write a short note before sending.', true); ta.focus(); return; }
-          submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, false, collectRefs());
+          submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, false, collectRefs(), discards);
         }
       });
     }
@@ -2806,12 +2830,13 @@ function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb) {
     pop.querySelector('[data-route-send]').addEventListener('click', () => {
       const v = ta ? ta.value.trim() : '';
       if (!v) { showFlash('Write a short note before sending.', true); if (ta) ta.focus(); return; }
-      submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, false, collectRefs());
+      submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, false, collectRefs(), discards);
     });
   });
 }
 
-async function openRoutePickerPopover(anchorBtn, id, itemRev) {
+async function openRoutePickerPopover(anchorBtn, id, itemRev, discardProposalIds) {
+  const discards = Array.isArray(discardProposalIds) ? discardProposalIds.filter(Boolean) : [];
   const nm = await ensureNeedsMeLoaded();
   const meta = getNeedsMeMeta(id);
   const rev = Number(itemRev) || Number(meta.itemRev) || 1;
@@ -2824,6 +2849,13 @@ async function openRoutePickerPopover(anchorBtn, id, itemRev) {
     return isTainted && threadAnchor !== '' && String(t.readerFor || '').toLowerCase() === threadAnchor.toLowerCase();
   });
   mountInlinePopover(anchorBtn, (pop) => {
+    if (discards.length > 0) {
+      const warnEl = document.createElement('div');
+      warnEl.className = 'nm-discard-warn';
+      warnEl.setAttribute('data-discard-warn', '1');
+      warnEl.textContent = '⚠ Discards ' + (discards.length === 1 ? 'pending draft' : ('all ' + discards.length + ' pending drafts')) + ' upon submit.';
+      pop.appendChild(warnEl);
+    }
     const list = document.createElement('div');
     list.className = 'nm-menu-list';
     const mkRow = (slug, label, sub, tier, mode) => {
@@ -2834,9 +2866,9 @@ async function openRoutePickerPopover(anchorBtn, id, itemRev) {
         (tier ? ('<span class="badge ' + ((tier === 'pinned' || tier === 'hard') ? 'badge-info' : 'badge-warn') + '">' + escapeHTML(tier) + '</span>') : '');
       b.addEventListener('click', () => {
         if (mode === 'direct') {
-          submitRouteRequest(anchorBtn, id, rev, slug, 'route_pick', '', false);
+          submitRouteRequest(anchorBtn, id, rev, slug, 'route_pick', '', false, [], discards);
         } else {
-          openRouteNotePopover(anchorBtn, id, rev, slug, 'route_pick');
+          openRouteNotePopover(anchorBtn, id, rev, slug, 'route_pick', discards);
         }
       });
       return b;
@@ -3452,10 +3484,11 @@ async function triggerWatchPoll(btn, connector) {
   }
 }
 
-async function submitStartTask(btn, id, kind, rev, instruction, refIndices, workspaceKey, allowAnother) {
+async function submitStartTask(btn, id, kind, rev, instruction, refIndices, workspaceKey, allowAnother, discardProposalIds) {
+  const discards = Array.isArray(discardProposalIds) ? discardProposalIds.filter(Boolean) : [];
   if (btn) btn.disabled = true;
   try {
-    const out = await hqPostJSON('/api/prepared/start-task', {
+    const payload = {
       id: id,
       kind: kind || 'ask',
       itemRevision: Number(rev) || 1,
@@ -3463,7 +3496,11 @@ async function submitStartTask(btn, id, kind, rev, instruction, refIndices, work
       refIndices: Array.isArray(refIndices) ? refIndices : [],
       workspaceKey: String(workspaceKey || ''),
       allowAnother: Boolean(allowAnother)
-    });
+    };
+    if (discards.length > 0) {
+      payload.discardProposalIds = discards;
+    }
+    const out = await hqPostJSON('/api/prepared/start-task', payload);
     const res = out.res;
     const data = out.data || {};
     if (res.status === 409 && data.code === 'already_started' && data.conversationId) {
@@ -3498,10 +3535,11 @@ async function submitStartTask(btn, id, kind, rev, instruction, refIndices, work
   }
 }
 
-async function openStartTaskPopover(anchorBtn, id, kind, rev, allowAnother) {
+async function openStartTaskPopover(anchorBtn, id, kind, rev, allowAnother, discardProposalIds) {
+  const discards = Array.isArray(discardProposalIds) ? discardProposalIds.filter(Boolean) : [];
   const nm = await ensureNeedsMeLoaded();
   const meta = getNeedsMeMeta(id);
-  const k = kind || meta.kind || 'ask';
+  const k = kind || (meta.kind === 'signoff_context' ? 'ask' : meta.kind) || 'ask';
   const trustTier = meta.startTaskTrustTier || (meta.tainted ? 'tainted' : 'untainted_auto');
   const summary = String(meta.summary || '').trim();
   const titleText = String(meta.title || '').trim();
@@ -3533,6 +3571,7 @@ async function openStartTaskPopover(anchorBtn, id, kind, rev, allowAnother) {
       workspaces.map(w => '<option value="' + escapeHTML(w.key || '') + '"' + ((w.key || '') === defaultWSKey ? ' selected' : '') + '>' + escapeHTML(w.label || w.key || 'Vault (default)') + '</option>').join('') +
       '</select></div>';
     pop.innerHTML = '<div><strong>' + (allowAnother ? 'Start another task' : 'Start task') + '</strong></div>' +
+      discardWarnBannerHTML(discards) +
       refBox + intentHtml +
       '<textarea maxlength="500" data-start-instr="1" placeholder="' + (trustTier === 'tainted' ? 'Pick a quick intent or write your own instruction (required, 1–500 chars)…' : 'Confirm or edit the instruction for the new task (1–500 chars)…') + '"></textarea>' +
       '<div class="nm-route-hint"><span>Only your instruction + checked whitelisted refs are sent. Card stays open with In task badge.</span><span data-start-count="1">0/500</span></div>' +
@@ -3571,7 +3610,7 @@ async function openStartTaskPopover(anchorBtn, id, kind, rev, allowAnother) {
     const doSubmit = () => {
       const v = ta ? ta.value.trim() : '';
       if (!v) { showFlash('Write a short instruction before starting a task.', true); if (ta) ta.focus(); return; }
-      submitStartTask(subBtn, id, k, rev, v, collectRefs(), wsSel ? wsSel.value : '', allowAnother);
+      submitStartTask(subBtn, id, k, rev, v, collectRefs(), wsSel ? wsSel.value : '', allowAnother, discards);
     };
     if (ta) {
       ta.value = initialInstr;
@@ -3587,18 +3626,23 @@ async function openStartTaskPopover(anchorBtn, id, kind, rev, allowAnother) {
   });
 }
 
-async function submitDraftReply(btn, id, rev, direction, label) {
+async function submitDraftReply(btn, id, rev, direction, label, discardProposalIds) {
+  const discards = Array.isArray(discardProposalIds) ? discardProposalIds.filter(Boolean) : [];
   const origText = btn ? btn.textContent : '';
   if (btn) {
     btn.disabled = true;
     btn.textContent = 'Queueing…';
   }
   try {
-    const out = await hqPostJSON('/api/prepared/draft-reply', {
+    const payload = {
       id: id,
       itemRevision: Number(rev) || 1,
       direction: String(direction || '')
-    });
+    };
+    if (discards.length > 0) {
+      payload.discardProposalIds = discards;
+    }
+    const out = await hqPostJSON('/api/prepared/draft-reply', payload);
     const res = out.res;
     const data = out.data || {};
     if (res.status === 409 || data.conflict) {
@@ -3628,10 +3672,12 @@ async function submitDraftReply(btn, id, rev, direction, label) {
   }
 }
 
-function openDraftReplyPopover(anchorBtn, id, rev, label) {
+function openDraftReplyPopover(anchorBtn, id, rev, label, discardProposalIds) {
+  const discards = Array.isArray(discardProposalIds) ? discardProposalIds.filter(Boolean) : [];
   const lbl = label || 'Draft reply';
   mountInlinePopover(anchorBtn, (pop) => {
     pop.innerHTML = '<div><strong>' + escapeHTML(lbl) + ' with custom note</strong></div>' +
+      discardWarnBannerHTML(discards) +
       '<div class="muted" style="font-size:11px;margin-top:4px">Generates a new SHA-256 Ready to send draft from this thread + read-only research. Add optional steering below, or click ' + escapeHTML(lbl) + ' directly for 1-click auto-drafting.</div>' +
       '<textarea maxlength="500" data-draft-dir="1" placeholder="Optional steering note (e.g. assign back to Pod 1, or ask to snooze until Jan)…"></textarea>' +
       '<div class="nm-route-hint"><span>Optional steering (max 500 chars)</span><span data-draft-count="1">0/500</span></div>' +
@@ -3653,12 +3699,12 @@ function openDraftReplyPopover(anchorBtn, id, rev, label) {
         if (e.key === 'Escape') closeInlinePopover();
         if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
           e.preventDefault();
-          submitDraftReply(subBtn, id, rev, ta.value, lbl);
+          submitDraftReply(subBtn, id, rev, ta.value, lbl, discards);
         }
       });
     }
     pop.querySelector('[data-draft-cancel]').addEventListener('click', closeInlinePopover);
-    subBtn.addEventListener('click', () => submitDraftReply(subBtn, id, rev, ta ? ta.value : '', lbl));
+    subBtn.addEventListener('click', () => submitDraftReply(subBtn, id, rev, ta ? ta.value : '', lbl, discards));
   });
 }
 
@@ -3911,6 +3957,27 @@ document.addEventListener('click', function(ev) {
     }).catch(() => { btn.disabled = false; });
     return;
   }
+  if (act === 'sign-route-pick' && id) {
+    const rev = parseInt(btn.getAttribute('data-rev') || '0', 10) || (getNeedsMeMeta(id).itemRev || 1);
+    const discards = parseDiscardProposalIDs(btn);
+    const hostAnchor = btn.closest('[data-card-id], .card') || btn;
+    openRoutePickerPopover(hostAnchor, id, rev, discards);
+    return;
+  }
+  if (act === 'sign-redraft' && id) {
+    const rev = parseInt(btn.getAttribute('data-rev') || '0', 10) || (getNeedsMeMeta(id).itemRev || 1);
+    const discards = parseDiscardProposalIDs(btn);
+    const hostAnchor = btn.closest('[data-card-id], .card') || btn;
+    openDraftReplyPopover(hostAnchor, id, rev, 'Re-draft reply', discards);
+    return;
+  }
+  if (act === 'sign-start-task' && id) {
+    const rev = parseInt(btn.getAttribute('data-rev') || '0', 10) || (getNeedsMeMeta(id).itemRev || 1);
+    const discards = parseDiscardProposalIDs(btn);
+    const hostAnchor = btn.closest('[data-card-id], .card') || btn;
+    openStartTaskPopover(hostAnchor, id, 'ask', rev, false, discards);
+    return;
+  }
   if (act === 'start-task-preset' && id) {
     const rev = parseInt(btn.getAttribute('data-rev') || '0', 10) || (getNeedsMeMeta(id).itemRev || 1);
     const refIdx = parseInt(btn.getAttribute('data-preset-ref') || '-1', 10);
@@ -4142,8 +4209,8 @@ document.addEventListener('click', function(ev) {
   } else if (act === 'derived-snooze' && id) {
     openDerivedSnoozePopover(btn, id);
   } else if (act === 'card-overflow' && id) {
-    const card = btn.closest('[data-card-id]');
-    const tpl = card ? card.querySelector('.nm-overflow-items') : null;
+    const scope = btn.closest('.nm-sign-subrow, .nm-sign-donor-actions, [data-card-id]');
+    const tpl = scope ? scope.querySelector(':scope > .nm-overflow-items') : null;
     mountInlinePopover(btn, (pop) => {
       const list = document.createElement('div');
       list.className = 'nm-menu-list';
