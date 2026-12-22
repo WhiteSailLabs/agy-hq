@@ -91,6 +91,9 @@ func renderNeedsMeState(st *DashboardState) {
 	if st == nil {
 		return
 	}
+	if len(st.NeedsMeView.ActionFeed) == 0 && (len(st.NeedsMeView.SignGroups) > 0 || len(st.NeedsMeView.Decide) > 0) {
+		st.NeedsMeView.ActionFeed = needsme.BuildActionFeed(st.NeedsMeView.SignGroups, st.NeedsMeView.Decide)
+	}
 	if strings.TrimSpace(st.VaultDir) != "" {
 		st.ConfiguredLinkHosts = ConfiguredLinkHostsForVault(st.VaultDir, st.LinkRules)
 	} else if len(st.ConfiguredLinkHosts) == 0 {

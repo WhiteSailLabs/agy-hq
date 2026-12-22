@@ -306,11 +306,11 @@ func TestWave1B_NoReplyFilterAndEvidenceStartTaskRefs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("add ask-c-noreply: %v", err)
 	}
-	matchURL := func(rawAnchor string) (string, string, bool) {
+	matchURL := func(rawAnchor string) (string, string, string, bool) {
 		if rawAnchor == "url:issues.example.com/browse/PROJ-555" {
-			return "https://issues.example.com/browse/PROJ-555", "Issue · PROJ-555", true
+			return "https://issues.example.com/browse/PROJ-555", "Issue · PROJ-555", "investigate", true
 		}
-		return "", "", false
+		return "", "", "", false
 	}
 	v, err := LoadView(vaultDir, now, ViewOptions{DeriveActions: true, MatchLinkRuleURL: matchURL})
 	if err != nil {

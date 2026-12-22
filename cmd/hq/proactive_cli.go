@@ -548,18 +548,17 @@ func runOutboxCLI(vaultDir string, args []string) {
 				return
 			}
 			fmt.Printf("%s — %s\n", view.Counts.SummaryBar, view.Counts.Subtitle)
-			if view.Counts.S > 0 {
-				fmt.Printf("\nSIGN (%d):\n", view.Counts.S)
-				for _, g := range view.SignGroups {
-					for _, r := range g.Rows {
-						fmt.Printf("  - [%s] (%s · sha %s) %s\n", r.ID, r.ActionType, r.SHA12, r.Summary)
+			if view.Counts.N > 0 {
+				fmt.Printf("\nNEEDS ME (%d):\n", view.Counts.N)
+				for _, item := range view.ActionFeed {
+					if item.Kind == "sign_group" && item.SignGroup != nil {
+						for _, r := range item.SignGroup.Rows {
+							fmt.Printf("  - [READY TO SEND] [%s] (%s · sha %s) %s\n", r.ID, r.ActionType, r.SHA12, r.Summary)
+						}
+					} else if item.Card != nil {
+						c := item.Card
+						fmt.Printf("  - [OPEN] [%s] (%s · %s) %s\n", c.ID, c.Kind, c.SourceTag, c.Title)
 					}
-				}
-			}
-			if view.Counts.A > 0 {
-				fmt.Printf("\nDECIDE (%d):\n", view.Counts.A)
-				for _, c := range view.Decide {
-					fmt.Printf("  - [%s] (%s · %s) %s\n", c.ID, c.Kind, c.SourceTag, c.Title)
 				}
 			}
 			if view.Counts.K > 0 {

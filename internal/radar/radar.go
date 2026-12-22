@@ -822,7 +822,11 @@ func FormatZone2Section(vaultDir string, now time.Time, maxBytes int) string {
 		b.WriteString(line)
 	}
 	if counts.N > 0 {
-		qLine := fmt.Sprintf("\n- Needs Me: %d (%d sign · %d decide) — open HQ Console", counts.N, counts.S, counts.A)
+		sub := strings.TrimSpace(counts.Subtitle)
+		if sub == "" {
+			sub = fmt.Sprintf("%d ready · %d open", counts.S, counts.A)
+		}
+		qLine := fmt.Sprintf("\n- Needs Me: %d (%s) — open HQ Console", counts.N, sub)
 		if b.Len()+len(qLine)+reserved <= maxBytes {
 			b.WriteString(qLine)
 		}

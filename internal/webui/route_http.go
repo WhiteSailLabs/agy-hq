@@ -225,7 +225,7 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 		var selectedRefs []needsme.StartTaskRef
 		if len(req.RefIndices) > 0 {
 			rules := LoadConsoleLinkRules(vaultDir)
-			allowed := needsme.ExtractStartTaskRefs(item, func(rawAnchor string) (string, string, bool) {
+			allowed := needsme.ExtractStartTaskRefs(item, func(rawAnchor string) (string, string, string, bool) {
 				return MatchAndRenderLinkRuleURL(rawAnchor, rules)
 			})
 			seenIdx := make(map[int]bool, len(req.RefIndices))

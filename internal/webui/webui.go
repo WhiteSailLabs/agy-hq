@@ -829,7 +829,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		EnrichProposal: func(p *approvals.Proposal) {
 			enrichPendingDraftPayload(vaultDir, p)
 		},
-		MatchLinkRuleURL: func(rawAnchor string) (string, string, bool) {
+		MatchLinkRuleURL: func(rawAnchor string) (string, string, string, bool) {
 			return MatchAndRenderLinkRuleURL(rawAnchor, linkRules)
 		},
 	})

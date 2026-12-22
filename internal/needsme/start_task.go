@@ -8,19 +8,151 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/outbox"
+	"github.com/zjshen14/agy-hq/internal/store"
 )
 
 // StartTaskRef is a server-validated structured reference chip eligible for inclusion in a
-// Start task launch envelope (RFC-0042 §3.1). Clients submit only integer Indices (refIndices),
-// never raw URLs or strings.
+// Start task launch envelope (RFC-0042 §3.1, RFC-0045 §4.2). Clients submit only integer Indices
+// (refIndices or presetRefIndex), never raw URLs or strings.
 type StartTaskRef struct {
-	Index int    `json:"index"`
-	Kind  string `json:"kind"`  // "change" | "url"
-	Label string `json:"label"` // server-generated display label (never untrusted EvidenceRef.Label)
-	Value string `json:"value"` // canonical change ID or reverse-template-rebuilt HTTPS URL
+	Index        int    `json:"index"`
+	Kind         string `json:"kind"`                   // "change" | "url"
+	Label        string `json:"label"`                  // server-generated display label (never untrusted EvidenceRef.Label)
+	Value        string `json:"value"`                  // canonical change ID or reverse-template-rebuilt HTTPS URL
+	TaskVerb     string `json:"taskVerb,omitempty"`     // "" | "review" | "investigate" | "inspect"
+	ExplicitVerb bool   `json:"explicitVerb,omitempty"` // true for change refs or link rules declaring task_verb
+	FromAnchor   bool   `json:"-"`                      // true when extracted from ConnectorAnchors (preferred over Evidence[])
 }
 
-const maxStartTaskRefs = 6
+// StartTaskPreset describes a single unambiguous server-certified 1-click static-template Start task
+// action (RFC-0045 §4.2). Always spawns in Vault (default); ambiguous multi-ref ties emit nil.
+type StartTaskPreset struct {
+	RefIndex int    `json:"refIndex"`
+	Verb     string `json:"verb"` // "review" | "investigate" | "inspect"
+	Label    string `json:"label"`
+	Tooltip  string `json:"tooltip,omitempty"`
+}
+
+const (
+	maxStartTaskRefs          = 6
+	startTaskPresetVaultHint  = "Starts in Vault — use ▾ to choose workspace"
+	maxStartTaskPresetRunes   = 28
+	maxStartTaskPresetRefShow = 20
+)
+
+func taskVerbForChangeProvider(provider string) string {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	switch p {
+	case "github", "gitlab", "gerrit", "critique", "phabricator", "bitbucket", "pr", "cl", "review", "code-review":
+		return "review"
+	}
+	if strings.Contains(p, "review") || strings.Contains(p, "git") || strings.HasSuffix(p, "-pr") || strings.HasSuffix(p, "-cl") {
+		return "review"
+	}
+	return "inspect"
+}
+
+func normalizeStartTaskVerb(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "review", "investigate", "inspect":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+func startTaskVerbPriority(verb string) int {
+	switch verb {
+	case "review":
+		return 3
+	case "investigate":
+		return 2
+	case "inspect":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func capitalizeStartTaskVerb(verb string) string {
+	switch verb {
+	case "review":
+		return "Review"
+	case "investigate":
+		return "Investigate"
+	case "inspect":
+		return "Inspect"
+	default:
+		return "Inspect"
+	}
+}
+
+// DeriveStartTaskPreset computes an unambiguous 1-click static-template Start task preset (RFC-0045 §4.2).
+// Eligible refs are strictly `Kind == "change"` OR `ExplicitVerb == true` (generic link rules without
+// `task_verb` never hijack 1-click). Returns nil whenever zero eligible refs exist OR multiple
+// same-priority refs compete (preserving standard `Start task` popover).
+func DeriveStartTaskPreset(refs []StartTaskRef) *StartTaskPreset {
+	var eligible []StartTaskRef
+	maxPrio := 0
+	for _, r := range refs {
+		if r.Kind != "change" && !r.ExplicitVerb {
+			continue
+		}
+		verb := normalizeStartTaskVerb(r.TaskVerb)
+		if verb == "" {
+			if r.Kind == "change" {
+				verb = "inspect"
+			} else {
+				continue
+			}
+		}
+		cp := r
+		cp.TaskVerb = verb
+		prio := startTaskVerbPriority(verb)
+		if prio > maxPrio {
+			maxPrio = prio
+		}
+		eligible = append(eligible, cp)
+	}
+	if len(eligible) == 0 || maxPrio == 0 {
+		return nil
+	}
+	var top []StartTaskRef
+	for _, r := range eligible {
+		if startTaskVerbPriority(r.TaskVerb) == maxPrio {
+			top = append(top, r)
+		}
+	}
+	if len(top) > 1 {
+		var anchorOnly []StartTaskRef
+		for _, r := range top {
+			if r.FromAnchor {
+				anchorOnly = append(anchorOnly, r)
+			}
+		}
+		if len(anchorOnly) == 1 {
+			top = anchorOnly
+		} else {
+			return nil
+		}
+	}
+	if len(top) != 1 {
+		return nil
+	}
+	win := top[0]
+	verbTitle := capitalizeStartTaskVerb(win.TaskVerb)
+	refDisplay := store.TruncateRunes(strings.TrimSpace(win.Label), maxStartTaskPresetRefShow)
+	if refDisplay == "" {
+		refDisplay = store.TruncateRunes(strings.TrimSpace(win.Value), maxStartTaskPresetRefShow)
+	}
+	label := store.TruncateRunes("Start: "+verbTitle+" "+refDisplay, maxStartTaskPresetRunes)
+	return &StartTaskPreset{
+		RefIndex: win.Index,
+		Verb:     win.TaskVerb,
+		Label:    label,
+		Tooltip:  startTaskPresetVaultHint,
+	}
+}
 
 // ExtractStartTaskRefs derives the exact ordered list of whitelisted structured reference chips
 // for an ask card from `item.ConnectorAnchors` and strictly reverse-template-validated
@@ -32,31 +164,45 @@ const maxStartTaskRefs = 6
 //	    restricted to [A-Za-z0-9._-]{1,64}).
 //
 // Zero unvalidated URLs, zero `EvidenceRef.Label` strings, and zero prose matches are admitted.
-func ExtractStartTaskRefs(it outbox.OutboxItem, matchURL func(rawAnchor string) (canonicalURL, label string, ok bool)) []StartTaskRef {
+func ExtractStartTaskRefs(it outbox.OutboxItem, matchURL func(rawAnchor string) (canonicalURL, label, taskVerb string, ok bool)) []StartTaskRef {
 	if len(it.ConnectorAnchors) == 0 && (len(it.Evidence) == 0 || matchURL == nil) {
 		return nil
 	}
 	type cand struct {
-		kind  string
-		label string
-		value string
+		kind         string
+		label        string
+		value        string
+		taskVerb     string
+		explicitVerb bool
+		fromAnchor   bool
 	}
-	seen := make(map[string]bool)
+	seen := make(map[string]int) // key -> index in list
 	var list []cand
-	addURLAnchor := func(rawAnchor string) {
+	addURLAnchor := func(rawAnchor string, fromAnchor bool) {
 		if matchURL == nil {
 			return
 		}
-		if canon, lbl, ok := matchURL(rawAnchor); ok && canon != "" {
+		if canon, lbl, tv, ok := matchURL(rawAnchor); ok && canon != "" {
 			key := "url:" + canon
-			if seen[key] {
+			if idx, exists := seen[key]; exists {
+				if fromAnchor {
+					list[idx].fromAnchor = true
+				}
 				return
 			}
-			seen[key] = true
 			if strings.TrimSpace(lbl) == "" {
 				lbl = canon
 			}
-			list = append(list, cand{kind: "url", label: lbl, value: canon})
+			normTV := normalizeStartTaskVerb(tv)
+			seen[key] = len(list)
+			list = append(list, cand{
+				kind:         "url",
+				label:        lbl,
+				value:        canon,
+				taskVerb:     normTV,
+				explicitVerb: normTV != "",
+				fromAnchor:   fromAnchor,
+			})
 		}
 	}
 	for _, raw := range it.ConnectorAnchors {
@@ -69,20 +215,28 @@ func ExtractStartTaskRefs(it outbox.OutboxItem, matchURL func(rawAnchor string) 
 			if len(parts) != 3 {
 				continue
 			}
+			provider := strings.TrimSpace(parts[1])
 			id := strings.TrimSpace(parts[2])
 			if id == "" || reBareDigits.MatchString(id) {
 				continue
 			}
 			key := "change:" + strings.ToLower(id)
-			if seen[key] {
+			if _, exists := seen[key]; exists {
 				continue
 			}
-			seen[key] = true
-			list = append(list, cand{kind: "change", label: id, value: id})
+			seen[key] = len(list)
+			list = append(list, cand{
+				kind:         "change",
+				label:        id,
+				value:        id,
+				taskVerb:     taskVerbForChangeProvider(provider),
+				explicitVerb: true,
+				fromAnchor:   true,
+			})
 			continue
 		}
 		if strings.HasPrefix(a, "url:") {
-			addURLAnchor(a)
+			addURLAnchor(a, true)
 		}
 	}
 	if matchURL != nil {
@@ -95,7 +249,7 @@ func ExtractStartTaskRefs(it outbox.OutboxItem, matchURL func(rawAnchor string) 
 			if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.Path == "" {
 				continue
 			}
-			addURLAnchor("url:" + strings.ToLower(u.Host) + u.Path)
+			addURLAnchor("url:"+strings.ToLower(u.Host)+u.Path, false)
 		}
 	}
 	if len(list) == 0 {
@@ -113,10 +267,13 @@ func ExtractStartTaskRefs(it outbox.OutboxItem, matchURL func(rawAnchor string) 
 	out := make([]StartTaskRef, len(list))
 	for i, c := range list {
 		out[i] = StartTaskRef{
-			Index: i,
-			Kind:  c.kind,
-			Label: c.label,
-			Value: c.value,
+			Index:        i,
+			Kind:         c.kind,
+			Label:        c.label,
+			Value:        c.value,
+			TaskVerb:     c.taskVerb,
+			ExplicitVerb: c.explicitVerb,
+			FromAnchor:   c.fromAnchor,
 		}
 	}
 	return out

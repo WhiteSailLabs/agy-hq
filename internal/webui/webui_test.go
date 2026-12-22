@@ -597,8 +597,7 @@ func TestConsoleHTMLHeadingsWrapMixedFlexContent(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`<span>SIGN (<span id="sign-count">{{$c.S}}</span>)</span>`,
-		`<span>DECIDE (<span id="decide-count">{{$c.A}}</span>)</span>`,
+		`<span>Action Required (<span id="action-count">{{$c.N}}</span>)</span>`,
 	} {
 		if !strings.Contains(needsMePartialHTML, want) {
 			t.Errorf("expected wrapped heading %q in needsMePartialHTML", want)

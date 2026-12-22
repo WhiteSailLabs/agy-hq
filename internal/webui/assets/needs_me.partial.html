@@ -35,133 +35,113 @@
   </div>
   {{- end}}
 
-  {{- if or (gt $c.S 0) (gt $c.K 0)}}
-  <section class="nm-lane" id="nm-lane-sign" data-lane="sign">
+  {{- if gt $c.N 0}}
+  {{- $feed := $v.ActionFeedOrBuild -}}
+  <section class="nm-lane" id="nm-lane-action" data-lane="action">
     <h2>
-      <span>SIGN (<span id="sign-count">{{$c.S}}</span>)</span>
-      <span class="muted h2-sub">SHA-256 Outbound Authorization</span>
+      <span>Action Required (<span id="action-count">{{$c.N}}</span>)</span>
     </h2>
-    <div class="nm-cards" id="nm-sign-list">
-      {{- range $idx, $grp := $v.SignGroups}}
-        {{- if lt $idx 5}}
-          {{template "nm_sign_group" (dict "Group" $grp)}}
+    <div class="nm-cards" id="nm-action-list">
+      {{- range $idx, $item := $feed}}
+        {{- if lt $idx 8}}
+          {{- if eq $item.Kind "sign_group"}}
+            {{template "nm_sign_group" (dict "Group" $item.SignGroup "KnownHosts" $knownHosts)}}
+          {{- else if $item.Card}}
+            {{template "nm_decide_card" (dict "Card" $item.Card "KnownHosts" $knownHosts)}}
+          {{- end}}
         {{- end}}
       {{- end}}
     </div>
-    {{- if gt (len $v.SignGroups) 5}}
-    <details class="nm-more" data-lane-more="sign">
-      <summary>Show {{sub (len $v.SignGroups) 5}} more</summary>
+    {{- if gt (len $feed) 8}}
+    <details class="nm-more" data-lane-more="action">
+      <summary>Show {{sub (len $feed) 8}} more</summary>
       <div class="nm-cards nm-more-cards">
-        {{- range $idx, $grp := $v.SignGroups}}
-          {{- if ge $idx 5}}
-            {{template "nm_sign_group" (dict "Group" $grp)}}
+        {{- range $idx, $item := $feed}}
+          {{- if ge $idx 8}}
+            {{- if eq $item.Kind "sign_group"}}
+              {{template "nm_sign_group" (dict "Group" $item.SignGroup "KnownHosts" $knownHosts)}}
+            {{- else if $item.Card}}
+              {{template "nm_decide_card" (dict "Card" $item.Card "KnownHosts" $knownHosts)}}
+            {{- end}}
           {{- end}}
         {{- end}}
       </div>
     </details>
     {{- end}}
-    {{- if gt $c.K 0}}
-    <details class="nm-drawer nm-drawer-warn" data-drawer-id="timed-out">
-      <summary>
-        <span>{{$c.K}} timed out unsent</span>
-        <span class="muted nm-drawer-hint">Re-open 24h / Drop</span>
-      </summary>
-      <div class="nm-drawer-body">
-        {{- range $v.TimedOut}}
-        <div class="nm-subrow" data-card-id="exp:{{.ID}}" data-card-key="exp:{{.ID}}:{{.ExpiredAt}}">
-          <div class="nm-subrow-main">
-            <div class="meta-row">
-              <strong>{{if .Untrusted}}Staged offer ({{.ActionType}}){{else}}{{.Summary}}{{end}}</strong>
-              <span class="badge badge-warn">expired</span>
-            </div>
-            <div class="muted nm-meta-line">
-              <code>{{.ID}}</code> · expired <time class="nm-time" datetime="{{.ExpiredAt}}" data-time-mode="age">{{.ExpiredText}}</time>
-              {{- if .Donor}} · {{.Donor.Item.Title}}{{end}}
-            </div>
-          </div>
-          <div class="nm-subrow-actions">
-            {{- range .Actions}}
-              <button type="button" class="btn {{if eq .Slot "primary"}}btn-approve{{else}}btn-reject{{end}} btn-sm" data-hq-action="{{if eq .Verb "restage_proposal"}}restage-proposal{{else}}dismiss-expired{{end}}" data-id="{{.ProposalID}}">{{.Label}}</button>
-            {{- end}}
-          </div>
-        </div>
-        {{- end}}
-      </div>
-    </details>
-    {{- end}}
   </section>
-  {{- end}}
-
-  {{- if eq $c.N 0}}
+  {{- else}}
   <div class="card nm-calm" id="nm-calm-state">
     {{- if eq $c.K 0}}
     <div class="nm-calm-title">✓ Nothing needs you right now.</div>
     <div class="muted">Active tasks and goals live in <button type="button" class="nm-link-nav" data-hq-action="open-tab" data-tab-target="work">Work</button>.</div>
     {{- else}}
     <div class="nm-calm-title">Nothing else waiting on you.</div>
-    <div class="muted">Review the {{$c.K}} timed-out unsent draft(s) above to re-open or drop them.</div>
+    <div class="muted">Review the {{$c.K}} timed-out unsent draft(s) below to re-open or drop them.</div>
     {{- end}}
   </div>
   {{- end}}
 
-  {{- if or (gt $c.A 0) (gt $c.Stale 0)}}
-  <section class="nm-lane" id="nm-lane-decide" data-lane="decide">
-    <h2>
-      <span>DECIDE (<span id="decide-count">{{$c.A}}</span>)</span>
-      <span class="muted h2-sub">Live Obligations &amp; Reviews</span>
-    </h2>
-    <div class="nm-cards" id="nm-decide-list">
-      {{- range $idx, $card := $v.Decide}}
-        {{- if lt $idx 5}}
-          {{template "nm_decide_card" (dict "Card" $card "KnownHosts" $knownHosts)}}
-        {{- end}}
-      {{- end}}
-    </div>
-    {{- if gt (len $v.Decide) 5}}
-    <details class="nm-more" data-lane-more="decide">
-      <summary>Show {{sub (len $v.Decide) 5}} more</summary>
-      <div class="nm-cards nm-more-cards">
-        {{- range $idx, $card := $v.Decide}}
-          {{- if ge $idx 5}}
-            {{template "nm_decide_card" (dict "Card" $card "KnownHosts" $knownHosts)}}
-          {{- end}}
-        {{- end}}
-      </div>
-    </details>
-    {{- end}}
-    {{- if gt $c.Stale 0}}
-    <details class="nm-drawer" data-drawer-id="stale">
-      <summary>
-        <span>{{$c.Stale}} probably outdated (excluded from count)</span>
-        <button type="button" class="btn btn-secondary btn-sm nm-summary-btn" data-hq-action="clear-stale">Clear all</button>
-      </summary>
-      <div class="nm-drawer-body">
-        {{- range $v.Stale}}
-        <div class="nm-subrow {{if .Item.Tainted}}nm-rail-dashed{{else}}nm-rail-solid{{end}}" data-card-id="stale:{{.Item.ID}}" data-card-key="stale:{{.Item.ID}}:{{.Rev}}">
-          <div class="nm-subrow-main">
-            <div class="nm-eyebrow">
-              <span class="nm-tag">{{.SourceTag}}</span>
-              <span class="badge {{if .Item.Tainted}}badge-warn{{else}}badge-info{{end}}">{{if .Item.Tainted}}EXTERNAL{{else}}LOCAL{{end}}</span>
-              {{- if .AgeAt}}<time class="nm-time muted" datetime="{{.AgeAt}}" data-time-mode="age">{{.AgeFallback}}</time>{{end}}
-            </div>
-            <strong>{{.Item.Title}}</strong>
-            {{- if .Item.InShort}}<div class="muted hq-md" data-hq-md="inline"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.Item.InShort}}</div>{{end}}
+  {{- if gt $c.K 0}}
+  <details class="nm-drawer nm-drawer-warn" data-drawer-id="timed-out">
+    <summary>
+      <span>{{$c.K}} timed out unsent</span>
+      <span class="muted nm-drawer-hint">Re-open 24h / Drop</span>
+    </summary>
+    <div class="nm-drawer-body">
+      {{- range $v.TimedOut}}
+      <div class="nm-subrow" data-card-id="exp:{{.ID}}" data-card-key="exp:{{.ID}}:{{.ExpiredAt}}">
+        <div class="nm-subrow-main">
+          <div class="meta-row">
+            <strong>{{if .Untrusted}}Staged offer ({{.ActionType}}){{else}}{{.Summary}}{{end}}</strong>
+            <span class="badge badge-warn">expired</span>
           </div>
-          <div class="nm-subrow-actions">
-            {{- range .Actions}}
-              {{- if eq .Verb "open_thread"}}
-                <button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>
-              {{- else if eq .Verb "resolve_item"}}
-                <button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-resolve" data-id="{{.TargetKey}}">{{.Label}}</button>
-              {{- end}}
-            {{- end}}
+          <div class="muted nm-meta-line">
+            <code>{{.ID}}</code> · expired <time class="nm-time" datetime="{{.ExpiredAt}}" data-time-mode="age">{{.ExpiredText}}</time>
+            {{- if .Donor}} · {{.Donor.Item.Title}}{{end}}
           </div>
         </div>
-        {{- end}}
+        <div class="nm-subrow-actions">
+          {{- range .Actions}}
+            <button type="button" class="btn {{if eq .Slot "primary"}}btn-approve{{else}}btn-reject{{end}} btn-sm" data-hq-action="{{if eq .Verb "restage_proposal"}}restage-proposal{{else}}dismiss-expired{{end}}" data-id="{{.ProposalID}}">{{.Label}}</button>
+          {{- end}}
+        </div>
       </div>
-    </details>
-    {{- end}}
-  </section>
+      {{- end}}
+    </div>
+  </details>
+  {{- end}}
+
+  {{- if gt $c.Stale 0}}
+  <details class="nm-drawer" data-drawer-id="stale">
+    <summary>
+      <span>{{$c.Stale}} probably outdated (excluded from count)</span>
+      <button type="button" class="btn btn-secondary btn-sm nm-summary-btn" data-hq-action="clear-stale">Clear all</button>
+    </summary>
+    <div class="nm-drawer-body">
+      {{- range $v.Stale}}
+      <div class="nm-subrow {{if .Item.Tainted}}nm-rail-dashed{{else}}nm-rail-solid{{end}}" data-card-id="stale:{{.Item.ID}}" data-card-key="stale:{{.Item.ID}}:{{.Rev}}">
+        <div class="nm-subrow-main">
+          <div class="nm-eyebrow">
+            <span class="nm-tag">{{.SourceTag}}</span>
+            <span class="badge {{if .Item.Tainted}}badge-warn{{else}}badge-info{{end}}">{{if .Item.Tainted}}EXTERNAL{{else}}LOCAL{{end}}</span>
+            {{- if .AgeAt}}<time class="nm-time muted" datetime="{{.AgeAt}}" data-time-mode="age">{{.AgeFallback}}</time>{{end}}
+          </div>
+          <strong>{{.Item.Title}}</strong>
+          {{- if .Item.InShort}}<div class="muted hq-md" data-hq-md="inline"{{if .Item.Tainted}} data-hq-tainted="1"{{end}}>{{.Item.InShort}}</div>{{end}}
+        </div>
+        <div class="nm-subrow-actions">
+          {{- range .Actions}}
+            {{- if eq .Verb "open_thread"}}
+              <button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-open-thread" data-id="{{.TargetKey}}">{{.Label}}</button>
+            {{- else if eq .Verb "resolve_item"}}
+              <button type="button" class="btn btn-secondary btn-sm" data-hq-action="prepared-resolve" data-id="{{.TargetKey}}">{{.Label}}</button>
+            {{- end}}
+          {{- end}}
+        </div>
+      </div>
+      {{- end}}
+    </div>
+  </details>
   {{- end}}
 
   {{- if or (gt $c.L 0) (gt $c.Snoozed 0)}}
@@ -354,27 +334,28 @@
 
 {{define "nm_sign_group"}}
 {{- $grp := .Group -}}
+{{- $knownHosts := .KnownHosts -}}
 {{- if $grp.IsMulti}}
 <div class="card nm-card nm-sign-group nm-rail-solid nm-tone-accent" data-card-id="{{$grp.ID}}" data-card-key="{{$grp.ID}}:{{range $grp.Rows}}{{.Rev}};{{end}}">
   {{- if $grp.Donor}}
   <div class="nm-eyebrow">
-    <span class="badge badge-info">SIGN GROUP · {{len $grp.Rows}} pending drafts</span>
+    <span class="badge badge-info">READY TO SEND · {{len $grp.Rows}} pending drafts</span>
     {{- if $grp.DonorTainted}}<span class="badge badge-warn">EXTERNAL CONTEXT</span>{{end}}
   </div>
   {{- end}}
   {{- range $grp.Rows}}
     <div class="nm-sign-subrow">
-      {{template "nm_sign_row_body" (dict "Row" . "SkipDonor" true)}}
+      {{template "nm_sign_row_body" (dict "Row" . "SkipDonor" true "KnownHosts" $knownHosts)}}
     </div>
   {{- end}}
   {{- if $grp.Donor}}
-    {{template "nm_donor_block" (dict "Donor" $grp.Donor "Tainted" $grp.DonorTainted "Updated" false "Related" $grp.Related)}}
+    {{template "nm_donor_block" (dict "Donor" $grp.Donor "Tainted" $grp.DonorTainted "Updated" $grp.GroupContextUpdated "Related" $grp.Related "KnownHosts" $knownHosts)}}
   {{- end}}
 </div>
 {{- else}}
   {{- range $grp.Rows}}
   <div class="card nm-card nm-sign-card nm-rail-solid nm-tone-accent" data-card-id="{{.ID}}" data-card-key="{{.ID}}:{{.Rev}}">
-    {{template "nm_sign_row_body" (dict "Row" . "SkipDonor" false)}}
+    {{template "nm_sign_row_body" (dict "Row" . "SkipDonor" false "KnownHosts" $knownHosts)}}
   </div>
   {{- end}}
 {{- end}}
@@ -383,9 +364,10 @@
 {{define "nm_sign_row_body"}}
 {{- $r := .Row -}}
 {{- $skipDonor := .SkipDonor -}}
+{{- $knownHosts := .KnownHosts -}}
 <div class="nm-card-top">
   <div class="nm-eyebrow">
-    <span class="nm-tag nm-tag-sign">SIGN · {{$r.ActionType}}{{if gt $r.GroupSize 1}} ({{$r.IndexInGroup}} of {{$r.GroupSize}}){{end}}</span>
+    <span class="nm-tag nm-tag-sign">READY TO SEND · {{$r.ActionType}}{{if gt $r.GroupSize 1}} ({{$r.IndexInGroup}} of {{$r.GroupSize}}){{end}}</span>
     <span class="nm-ring0-pill">Ring-0</span>
   </div>
   <div class="nm-chips">
@@ -395,7 +377,10 @@
     <code class="nm-sha" title="{{$r.SHA256}}">sha {{$r.SHA12}}</code>
   </div>
 </div>
-<div class="nm-title-row"><strong>{{$r.Summary}}</strong>{{if $r.Target}} <span class="muted">· {{$r.Target}}</span>{{end}}</div>
+<div class="nm-title-row"><strong>{{$r.Summary}}</strong></div>
+{{- if $r.Target}}
+<div class="nm-sign-target" data-sign-target="1"><span class="nm-sign-target-label">To:</span> <span>{{$r.Target}}</span></div>
+{{- end}}
 {{- if $r.RiskFlags}}
 <div class="nm-risk-row"><span class="badge badge-danger">⚠ Contextual PII Warning: {{joinComma $r.RiskFlags}}</span></div>
 {{- end}}
@@ -409,14 +394,14 @@
 <pre class="code-block nm-cmd-block">{{$r.DisplayCommand}}</pre>
 {{- end}}
 {{- if and (not $skipDonor) $r.Donor}}
-  {{template "nm_donor_block" (dict "Donor" $r.Donor "Tainted" $r.DonorTainted "Updated" $r.ContextUpdated "Related" $r.Related)}}
+  {{template "nm_donor_block" (dict "Donor" $r.Donor "Tainted" $r.DonorTainted "Updated" $r.ContextUpdated "Related" $r.Related "KnownHosts" $knownHosts)}}
 {{- end}}
 <div class="nm-actions">
   <div class="nm-actions-left">
     {{- range $r.Actions}}
       {{- if or (eq .Class "sign") (eq .Class "nav")}}
         {{- if eq .Slot "primary"}}
-          <button type="button" class="btn btn-approve btn-sm" data-hq-action="approve" data-id="{{$r.ID}}" data-sha="{{$r.SHA256}}" data-action-type="{{$r.ActionType}}" data-target="{{$r.Target}}"{{if $r.RiskFlags}} data-risk-flags="{{joinComma $r.RiskFlags}}"{{end}}>✓ {{.Label}}</button>
+          <button type="button" class="btn btn-approve btn-sm" data-hq-action="approve" data-id="{{$r.ID}}" data-sha="{{$r.SHA256}}" data-action-type="{{$r.ActionType}}" data-target="{{$r.Target}}"{{if $r.DirectApproveEligible}} data-direct-approve="1"{{end}}{{if $r.RiskFlags}} data-risk-flags="{{joinComma $r.RiskFlags}}"{{end}} title="{{.Label}} (sha {{$r.SHA12}})" aria-label="{{.Label}} (sha {{$r.SHA12}})">✓ {{.Label}}</button>
         {{- else if eq .Slot "secondary"}}
           <button type="button" class="btn btn-reject btn-sm" data-hq-action="reject" data-id="{{$r.ID}}"{{if $r.Donor}} data-has-donor="1"{{end}}{{if $r.RSIID}} data-rsi="1"{{end}}>✕ {{.Label}}{{if $r.Donor}} ▾{{end}}</button>
         {{- end}}
@@ -443,6 +428,7 @@
 {{- $tainted := .Tainted -}}
 {{- $updated := .Updated -}}
 {{- $related := .Related -}}
+{{- $knownHosts := .KnownHosts -}}
 <div class="nm-divider {{if $tainted}}nm-divider-warn{{end}}">
   <span>{{if $tainted}}Context from external source (unverified){{else}}Context{{end}}</span>
 </div>
@@ -458,7 +444,21 @@
   </div>
   {{- $body := $d.Item.InShort}}{{if not $body}}{{$body = $d.Item.PrepSummary}}{{end}}
   {{- if $body}}<div class="muted hq-md" data-hq-md="inline"{{if $tainted}} data-hq-tainted="1"{{end}}>{{$body}}</div>{{end}}
+  {{- if $d.LatestUpdate}}
+  <div class="nm-latest-update" data-latest-update="1">
+    <span class="nm-upd-label">Latest update{{- if $d.LatestUpdate.At}} (<time class="nm-time" datetime="{{$d.LatestUpdate.At}}" data-time-mode="age">{{$d.LatestUpdate.At}}</time>){{end}}:</span>
+    <span class="hq-md" data-hq-md="inline"{{if $tainted}} data-hq-tainted="1"{{end}}>{{$d.LatestUpdate.Summary}}</span>
+  </div>
+  {{- end}}
   {{- if $d.CleanWhyNow}}<div class="muted nm-why">Why now: <span class="hq-md" data-hq-md="inline"{{if $tainted}} data-hq-tainted="1"{{end}}>{{$d.CleanWhyNow}}</span></div>{{end}}
+  {{- if $d.InlineEvidence}}
+  <div class="nm-ev-upd-row">
+    {{- range $d.InlineEvidence}}
+    {{- $host := urlHost .URL}}
+    <button type="button" class="evidence-link" data-hq-action="open-external" data-url="{{.URL}}" title="External link: {{.URL}}"{{if $host}} data-hq-host="{{$host}}"{{end}}{{if needsExtConfirm .URL $knownHosts}} data-hq-confirm-external="1"{{end}}>↗ {{.Label}}{{if showExtHost .URL $knownHosts}} <span class="muted">({{$host}})</span>{{end}}</button>
+    {{- end}}
+  </div>
+  {{- end}}
   <div class="nm-brief-host" data-brief-host="{{$d.Item.ID}}"></div>
   {{- if $related}}
   <details class="nm-inline-details"><summary>+{{len $related}} related notice(s)</summary>
@@ -526,6 +526,12 @@
     <span class="hq-md" data-hq-md="inline"{{if $card.Tainted}} data-hq-tainted="1"{{end}}>{{$card.Recommendation}}</span>
   </div>
   {{- end}}
+  {{- if $card.LatestUpdate}}
+  <div class="nm-latest-update" data-latest-update="1">
+    <span class="nm-upd-label">Latest update{{- if $card.LatestUpdate.At}} (<time class="nm-time" datetime="{{$card.LatestUpdate.At}}" data-time-mode="age">{{$card.LatestUpdate.At}}</time>){{end}}:</span>
+    <span class="hq-md" data-hq-md="inline"{{if $card.Tainted}} data-hq-tainted="1"{{end}}>{{$card.LatestUpdate.Summary}}</span>
+  </div>
+  {{- end}}
 
   {{- if eq $card.Kind "workspace"}}
     {{- if $card.Workspace}}
@@ -580,11 +586,21 @@
           {{- else if eq .Verb "route_pick"}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="route-pick" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
           {{- else if eq .Verb "start_task"}}
-            <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="start-task" data-id="{{$card.ID}}" data-kind="{{$card.Kind}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}"{{if eq .Mode "allow_another"}} data-allow-another="1"{{end}}>{{.Label}}</button>
+            {{- if and (eq .Mode "preset") $card.StartTaskPreset}}
+              <span class="nm-split">
+                <button type="button" class="btn {{$cls}} btn-sm nm-preset-btn" data-hq-action="start-task-preset" data-id="{{$card.ID}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}" data-preset-ref="{{$card.StartTaskPreset.RefIndex}}" data-preset-verb="{{$card.StartTaskPreset.Verb}}" title="{{$card.StartTaskPreset.Tooltip}}">{{.Label}}</button><button type="button" class="btn {{$cls}} btn-sm nm-caret" data-hq-action="start-task" data-id="{{$card.ID}}" data-kind="{{$card.Kind}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}" title="Customize instruction, refs, or workspace" aria-label="Customize task options">▾</button>
+              </span>
+            {{- else}}
+              <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="start-task" data-id="{{$card.ID}}" data-kind="{{$card.Kind}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}"{{if eq .Mode "allow_another"}} data-allow-another="1"{{end}}>{{.Label}}</button>
+            {{- end}}
           {{- else if eq .Verb "draft_reply"}}
-            <span class="nm-split">
-              <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="draft-reply-instant" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}" data-label="{{.Label}}">{{.Label}}</button><button type="button" class="btn {{$cls}} btn-sm nm-caret" data-hq-action="draft-reply" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}" data-label="{{.Label}}" title="{{.Label}} with custom note" aria-label="{{.Label}} with custom note">▾</button>
-            </span>
+            {{- if eq .Mode "popover"}}
+              <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="draft-reply" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}" data-label="{{.Label}}">{{.Label}}</button>
+            {{- else}}
+              <span class="nm-split">
+                <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="draft-reply-instant" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}" data-label="{{.Label}}">{{.Label}}</button><button type="button" class="btn {{$cls}} btn-sm nm-caret" data-hq-action="draft-reply" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}" data-label="{{.Label}}" title="{{.Label}} with custom note" aria-label="{{.Label}} with custom note">▾</button>
+              </span>
+            {{- end}}
           {{- else if eq .Verb "deep_research"}}
             <button type="button" class="btn {{$cls}} btn-sm" data-hq-action="prepared-research" data-id="{{.TargetKey}}" data-rev="{{if $card.ItemRev}}{{$card.ItemRev}}{{else}}1{{end}}">{{.Label}}</button>
           {{- else if eq .Verb "outbox_act"}}

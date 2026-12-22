@@ -111,8 +111,11 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 		st.Pending = ps
 	}
 
-	// Copy and sanitize NeedsMeView SIGN rows (strict_redacted hides RiskFlags body previews).
+	// Copy and sanitize NeedsMeView SIGN rows (strict_redacted hides RiskFlags body previews,
+	// forces DirectApproveEligible=false on mobile as defense-in-depth for MC-5, and rebuilds
+	// ActionFeed strictly from sanitized copies so zero desktop pointers or unredacted previews leak — MC-7).
 	nmv := in.NeedsMeView
+	riskDonorIDs := make(map[string]bool)
 	if len(in.NeedsMeView.SignGroups) > 0 {
 		groups := make([]needsme.SignGroup, len(in.NeedsMeView.SignGroups))
 		for i, grp := range in.NeedsMeView.SignGroups {
@@ -121,9 +124,16 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 				rows := make([]needsme.SignCard, len(grp.Rows))
 				for j, r := range grp.Rows {
 					cr := r
+					cr.DirectApproveEligible = false
 					cr.DisplayCommand = scrubPathText(r.DisplayCommand)
 					if strictRedacted && len(r.RiskFlags) > 0 {
 						cr.BodyPreview = ""
+						if r.Donor != nil {
+							riskDonorIDs[r.Donor.Item.ID] = true
+						}
+						if grp.Donor != nil {
+							riskDonorIDs[grp.Donor.Item.ID] = true
+						}
 					}
 					rows[j] = cr
 				}
@@ -133,9 +143,13 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 		}
 		nmv.SignGroups = groups
 	}
+	if len(in.NeedsMeView.Decide) > 0 {
+		nmv.Decide = append([]needsme.Card(nil), in.NeedsMeView.Decide...)
+	}
+	nmv.ActionFeed = needsme.BuildActionFeed(nmv.SignGroups, nmv.Decide)
 	st.NeedsMeView = nmv
 
-	// Scrub absolute host paths from NeedsMe.AvailableWorkspaces keys using opaque wsref: tokens (MC-7 + RFC-0042).
+	// Scrub absolute host paths from NeedsMe.AvailableWorkspaces and MetaByID (MC-7 + RFC-0042 + RFC-0045).
 	if in.NeedsMe != nil {
 		nmCopy := *in.NeedsMe
 		if len(in.NeedsMe.AvailableWorkspaces) > 0 {
@@ -149,6 +163,23 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 				opts[i] = cp
 			}
 			nmCopy.AvailableWorkspaces = opts
+		}
+		if len(in.NeedsMe.MetaByID) > 0 {
+			metaCopy := make(map[string]needsme.ItemMeta, len(in.NeedsMe.MetaByID))
+			for k, m := range in.NeedsMe.MetaByID {
+				cm := m
+				if strings.TrimSpace(cm.WSKey) != "" {
+					cm.WSKey = opaqueWorkspaceOptionKey(cm.WSKey)
+				}
+				cm.Title = scrubPathText(cm.Title)
+				if strictRedacted && riskDonorIDs[k] {
+					cm.Summary = ""
+				} else {
+					cm.Summary = scrubPathText(cm.Summary)
+				}
+				metaCopy[k] = cm
+			}
+			nmCopy.MetaByID = metaCopy
 		}
 		st.NeedsMe = &nmCopy
 	}

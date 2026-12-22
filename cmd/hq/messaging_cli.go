@@ -21,10 +21,14 @@ import (
 )
 
 func truncateBytePreview(s string, maxBytes int) string {
-	if len(s) > maxBytes {
-		return s[:maxBytes] + "..."
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
 	}
-	return s
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
 }
 
 func buildGChatDraftProposalData(hqBin string, spec gchat.DraftSpec) (summary, cmdStr string, cmdArgv []string, meta map[string]string) {

@@ -36,7 +36,7 @@ func TestWave1B_AltHostsTrustedHostsAndEvidenceRefs(t *testing.T) {
 		t.Fatalf("expected alt_hosts parsed on link_rule, got %+v", rules)
 	}
 	// Reverse-template matches alt_host and canonicalizes to primary template URL.
-	canon, lbl, ok := MatchAndRenderLinkRuleURL("url:tracker.example.com/issues/98765", rules)
+	canon, lbl, _, ok := MatchAndRenderLinkRuleURL("url:tracker.example.com/issues/98765", rules)
 	if !ok || canon != "https://t.example.com/issues/98765" || lbl != "Ticket · 98765" {
 		t.Fatalf("expected alt_host match -> primary canonical URL, got ok=%v url=%q lbl=%q", ok, canon, lbl)
 	}

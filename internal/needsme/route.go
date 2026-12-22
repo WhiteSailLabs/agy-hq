@@ -1567,11 +1567,70 @@ func deriveViewRouting(
 				addOvfUnique(deepResearchAction(it.ID, "overflow"))
 
 			default:
-				// Case C: Default unpinned DECIDE ask (Ring-0 deterministic 1+1 slot grammar).
-				// On genuinely replyable non-noreply external cards, promote 1-click split Draft reply
-				// to Primary so agreeing with RECOMMENDED is 1 click -> SIGN, keeping Start task in
-				// Secondary (or overflow if a unique hard-matched task takes Secondary).
-				if replyable {
+				// Case C: Action-Kind-Aware Unpinned Open Ask (RFC-0045 §4.2).
+				// Split presets live strictly in the Primary slot (never duplicate start_task in Overflow).
+				ak := strings.ToLower(strings.TrimSpace(it.ActionKind))
+				mkStartPrimary := func() CardAction {
+					if card.StartTaskPreset != nil {
+						return CardAction{
+							Verb:      "start_task",
+							Label:     card.StartTaskPreset.Label,
+							Slot:      "primary",
+							Class:     "mutate",
+							Origin:    "builtin",
+							Mode:      "preset",
+							TargetKey: fmt.Sprintf("%d:%s", card.StartTaskPreset.RefIndex, card.StartTaskPreset.Verb),
+						}
+					}
+					return startTaskAction(it.ID, "ask", "primary", "Start task")
+				}
+				switch {
+				case ak == outbox.ActionKindTask || !replyable:
+					primaryAct = mkStartPrimary()
+					switch {
+					case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_to_task":
+						// ① unique hard -> Send to <slug>
+						sec := *plan.Secondary
+						sec.Slot = "secondary"
+						secondaryAct = &sec
+					case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_pick":
+						// ② multi-hard tie -> Route to… ▾
+						sec := *plan.Secondary
+						sec.Slot = "secondary"
+						secondaryAct = &sec
+					case replyable:
+						// ③ replyable -> plain Draft reply
+						sec := mkDraft("secondary")
+						secondaryAct = &sec
+					case plan.ReuseReader != nil && hasSafeReader(it):
+						// ④ live same-thread reader -> Resume reader
+						secondaryAct = mkReader("secondary")
+					default:
+						// ⑤ else -> Deep Research
+						sec := deepResearchAction(it.ID, "secondary")
+						secondaryAct = &sec
+					}
+				case ak == outbox.ActionKindDecision && replyable:
+					// Genuine policy/priority decision: open steering popover directly so owner chooses A vs. B.
+					primaryAct = mkDraft("primary")
+					primaryAct.Mode = "popover"
+					primaryAct.Label += "…"
+					switch {
+					case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_to_task":
+						sec := *plan.Secondary
+						sec.Slot = "secondary"
+						secondaryAct = &sec
+					case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_pick":
+						sec := *plan.Secondary
+						sec.Slot = "secondary"
+						secondaryAct = &sec
+					default:
+						sec := startTaskAction(it.ID, "ask", "secondary", "Start task")
+						secondaryAct = &sec
+					}
+					addOvfUnique(startTaskAction(it.ID, "ask", "overflow", "Start task"))
+				default:
+					// ActionKind == "reply" (or legacy "") AND replyable: 1-click split Draft reply.
 					primaryAct = mkDraft("primary")
 					switch {
 					case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_to_task":
@@ -1587,27 +1646,6 @@ func deriveViewRouting(
 						secondaryAct = &sec
 					}
 					addOvfUnique(startTaskAction(it.ID, "ask", "overflow", "Start task"))
-				} else {
-					primaryAct = startTaskAction(it.ID, "ask", "primary", "Start task")
-					switch {
-					case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_to_task":
-						// ① unique hard -> Send to <slug>
-						sec := *plan.Secondary
-						sec.Slot = "secondary"
-						secondaryAct = &sec
-					case plan.Secondary != nil && plan.MatchTier == "hard" && plan.Secondary.Verb == "route_pick":
-						// ② multi-hard tie -> Route to… ▾
-						sec := *plan.Secondary
-						sec.Slot = "secondary"
-						secondaryAct = &sec
-					case plan.ReuseReader != nil && hasSafeReader(it):
-						// ③ live same-thread reader -> Resume reader
-						secondaryAct = mkReader("secondary")
-					default:
-						// ④ else -> Deep Research
-						sec := deepResearchAction(it.ID, "secondary")
-						secondaryAct = &sec
-					}
 				}
 				if plan.Secondary != nil && plan.MatchTier == "reader" {
 					addOvfUnique(*plan.Secondary)

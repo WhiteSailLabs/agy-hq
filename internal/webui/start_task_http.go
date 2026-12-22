@@ -228,13 +228,15 @@ func buildStartTaskEnvelope(instruction string, selectedRefs []needsme.StartTask
 func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, WorkspaceTaskSpawnRequest) (WorkspaceTaskSpawnResult, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			ID           string `json:"id"`
-			Kind         string `json:"kind"` // ask | wait | workspace (default: ask)
-			ItemRevision int    `json:"itemRevision"`
-			Instruction  string `json:"instruction"`
-			RefIndices   []int  `json:"refIndices"`
-			WorkspaceKey string `json:"workspaceKey"`
-			AllowAnother bool   `json:"allowAnother"`
+			ID             string `json:"id"`
+			Kind           string `json:"kind"` // ask | wait | workspace (default: ask)
+			ItemRevision   int    `json:"itemRevision"`
+			Instruction    string `json:"instruction"`
+			RefIndices     []int  `json:"refIndices"`
+			PresetRefIndex *int   `json:"presetRefIndex"`
+			PresetVerb     string `json:"presetVerb"`
+			WorkspaceKey   string `json:"workspaceKey"`
+			AllowAnother   bool   `json:"allowAnother"`
 		}
 		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
 			return
@@ -261,8 +263,30 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 			return
 		}
 
+		presetMode := req.PresetRefIndex != nil
+		presetVerb := strings.ToLower(strings.TrimSpace(req.PresetVerb))
 		instruction := sanitizeOwnerInputRunes(req.Instruction, 500)
-		if instruction == "" {
+		if presetMode {
+			// RFC-0045 §4.2: strict mutual exclusion for 1-click static-template Start task presets.
+			if kind != "ask" || strings.TrimSpace(req.Instruction) != "" || len(req.RefIndices) > 0 || strings.TrimSpace(req.WorkspaceKey) != "" {
+				writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+					"ok":    false,
+					"code":  "invalid_preset_request",
+					"error": "presetRefIndex requires kind=ask, empty instruction/refIndices/workspaceKey",
+				})
+				return
+			}
+			switch presetVerb {
+			case "review", "investigate", "inspect":
+			default:
+				writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+					"ok":    false,
+					"code":  "invalid_preset_request",
+					"error": "presetVerb must be review, investigate, or inspect",
+				})
+				return
+			}
+		} else if instruction == "" {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
 				"ok":    false,
 				"code":  "instruction_required",
@@ -341,10 +365,42 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 				return
 			}
 			askItem = it
-			// Recompute server-side whitelisted chips at POST; client submits refIndices only (RT-4).
-			if len(req.RefIndices) > 0 {
+			// Recompute server-side whitelisted chips at POST; client submits refIndices / presetRefIndex only (RT-4).
+			if presetMode {
 				rules := LoadConsoleLinkRules(vaultDir)
-				allowed := needsme.ExtractStartTaskRefs(it, func(rawAnchor string) (string, string, bool) {
+				allowed := needsme.ExtractStartTaskRefs(it, func(rawAnchor string) (string, string, string, bool) {
+					return MatchAndRenderLinkRuleURL(rawAnchor, rules)
+				})
+				idx := *req.PresetRefIndex
+				if idx < 0 || idx >= len(allowed) {
+					writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+						"ok":    false,
+						"code":  "invalid_preset_request",
+						"error": fmt.Sprintf("invalid preset reference index %d", idx),
+					})
+					return
+				}
+				ref := allowed[idx]
+				if (ref.Kind != "change" && !ref.ExplicitVerb) || !strings.EqualFold(strings.TrimSpace(ref.TaskVerb), presetVerb) {
+					writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+						"ok":    false,
+						"code":  "invalid_preset_request",
+						"error": "selected reference is not eligible for the requested preset verb",
+					})
+					return
+				}
+				verbTitle := "Inspect"
+				switch presetVerb {
+				case "review":
+					verbTitle = "Review"
+				case "investigate":
+					verbTitle = "Investigate"
+				}
+				instruction = fmt.Sprintf("%s %s", verbTitle, ref.Value)
+				selectedRefs = []needsme.StartTaskRef{ref}
+			} else if len(req.RefIndices) > 0 {
+				rules := LoadConsoleLinkRules(vaultDir)
+				allowed := needsme.ExtractStartTaskRefs(it, func(rawAnchor string) (string, string, string, bool) {
 					return MatchAndRenderLinkRuleURL(rawAnchor, rules)
 				})
 				seenIdx := make(map[int]bool, len(req.RefIndices))

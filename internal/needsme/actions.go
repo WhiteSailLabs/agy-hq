@@ -296,19 +296,37 @@ func buildSignGroups(
 		})
 		cpDonor := donor
 		rows := make([]SignCard, 0, len(groupProps))
+		groupCtxUpdated := false
+		var earliestCreated time.Time
+		hasEarliestCreated := false
 		for idx, p := range groupProps {
 			groupedProp[p.ID] = true
+			if ts, ok := store.ParseRFC3339(p.CreatedAt); ok {
+				if !hasEarliestCreated || ts.Before(earliestCreated) {
+					earliestCreated = ts
+					hasEarliestCreated = true
+				}
+			}
 			sc := buildSignCard(vaultDir, p, &cpDonor, nil, now)
+			if sc.ContextUpdated {
+				groupCtxUpdated = true
+			}
 			sc.IndexInGroup = idx + 1
 			sc.GroupSize = len(groupProps)
 			rows = append(rows, sc)
 		}
+		if hasEarliestCreated {
+			if _, latest := donorContextUpdatedAfter(&cpDonor, earliestCreated.Format(time.RFC3339)); latest != nil {
+				cpDonor.LatestUpdate = latest
+			}
+		}
 		groups = append(groups, SignGroup{
-			ID:           "sg-" + donor.Item.ID,
-			IsMulti:      true,
-			Donor:        &cpDonor,
-			DonorTainted: donor.Item.Tainted,
-			Rows:         rows,
+			ID:                  "sg-" + donor.Item.ID,
+			IsMulti:             true,
+			Donor:               &cpDonor,
+			DonorTainted:        donor.Item.Tainted,
+			GroupContextUpdated: groupCtxUpdated,
+			Rows:                rows,
 		})
 	}
 
@@ -385,6 +403,97 @@ func donorBetter(a, b ItemEntry) bool {
 	return a.Item.ID < b.Item.ID
 }
 
+func donorContextUpdatedAfter(donor *ItemEntry, propCreatedAt string) (bool, *outbox.ItemUpdate) {
+	if donor == nil {
+		return false, nil
+	}
+	propTS, okProp := store.ParseRFC3339(propCreatedAt)
+	if !okProp {
+		return false, nil
+	}
+	updated := false
+	var latest *outbox.ItemUpdate
+	var latestTS time.Time
+	for i := range donor.Item.Updates {
+		u := donor.Item.Updates[i]
+		if uTS, ok := store.ParseRFC3339(u.At); ok && uTS.After(propTS) {
+			updated = true
+			if latest == nil || uTS.After(latestTS) {
+				cp := u
+				latest = &cp
+				latestTS = uTS
+			}
+		}
+	}
+	if seTS, ok := store.ParseRFC3339(donor.Item.SourceEventAt); ok && seTS.After(propTS) {
+		updated = true
+	}
+	return updated, latest
+}
+
+func isDirectApproveEligible(p approvals.Proposal, untrusted bool, bodyPreview, target, rsiID string) bool {
+	if strings.TrimSpace(bodyPreview) == "" || len(p.RiskFlags) > 0 || strings.TrimSpace(rsiID) != "" || strings.TrimSpace(target) == "" {
+		return false
+	}
+	actionType := strings.ToLower(strings.TrimSpace(p.ActionType))
+	switch actionType {
+	case "connector_offer":
+		if p.HashVersion < 2 || strings.TrimSpace(p.PayloadSHA256) == "" {
+			return false
+		}
+		if strings.TrimSpace(p.TargetThreadKey) == "" {
+			return false
+		}
+		offerAct := ""
+		if p.Metadata != nil {
+			offerAct = strings.ToLower(strings.TrimSpace(p.Metadata["action"]))
+		}
+		switch offerAct {
+		case "reply", "send_reply", "comment":
+			return true
+		default:
+			return false
+		}
+	case "gchat_send":
+		if untrusted || p.Metadata == nil {
+			return false
+		}
+		if strings.TrimSpace(p.Metadata["draftId"]) == "" || strings.TrimSpace(p.Metadata["contentHash"]) == "" {
+			return false
+		}
+		if strings.TrimSpace(p.Metadata["threadId"]) == "" || strings.TrimSpace(p.Metadata["draftPayload"]) == "" {
+			return false
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func signPrimaryApproveLabel(p approvals.Proposal, directEligible bool) string {
+	actionType := strings.ToLower(strings.TrimSpace(p.ActionType))
+	if actionType == "connector_offer" && p.Metadata != nil {
+		offerAct := strings.ToLower(strings.TrimSpace(p.Metadata["action"]))
+		draftOnly := strings.EqualFold(strings.TrimSpace(p.Metadata["deliveryMode"]), "draft_only")
+		switch offerAct {
+		case "comment":
+			if draftOnly {
+				return "Save comment draft"
+			}
+			return "Send comment"
+		case "reply", "send_reply":
+			if draftOnly {
+				return "Save reply draft"
+			}
+			return "Send reply"
+		}
+	}
+	if actionType == "gchat_send" && directEligible {
+		return "Send message"
+	}
+	return "Approve"
+}
+
 func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, related []ItemEntry, now time.Time) SignCard {
 	sha64 := strings.TrimSpace(p.SHA256)
 	sha12 := sha64
@@ -395,9 +504,10 @@ func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, rela
 	rsiID := ""
 	target := ""
 	if p.Metadata != nil {
+		draftPayload := strings.TrimSpace(p.Metadata["draftPayload"])
 		bodyPreview = strings.TrimSpace(p.Metadata["bodyPreview"])
-		if bodyPreview == "" {
-			bodyPreview = strings.TrimSpace(p.Metadata["draftPayload"])
+		if draftPayload != "" && (bodyPreview == "" || strings.EqualFold(strings.TrimSpace(p.ActionType), "gchat_send") || len(draftPayload) > len(bodyPreview)) {
+			bodyPreview = draftPayload
 		}
 		if bodyPreview == "" {
 			if diffPrev := strings.TrimSpace(p.Metadata["canonicalDiffPreview"]); diffPrev != "" {
@@ -410,7 +520,7 @@ func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, rela
 			}
 		}
 		rsiID = strings.TrimSpace(p.Metadata["rsiId"])
-		for _, k := range []string{"spaceName", "recipient", "to", "target", "spaceId", "targetFiles"} {
+		for _, k := range []string{"recipients", "spaceName", "recipient", "to", "target", "spaceId", "targetFiles"} {
 			if v := strings.TrimSpace(p.Metadata[k]); v != "" {
 				target = v
 				break
@@ -435,13 +545,21 @@ func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, rela
 	}
 	rev := sha12
 	ctxUpdated := false
+	var cardDonor *ItemEntry
 	if donor != nil {
-		rev += ":d" + donor.Rev
-		if donor.Item.Revision > 1 {
-			ctxUpdated = true
+		cpDonor := *donor
+		upd, latest := donorContextUpdatedAfter(&cpDonor, p.CreatedAt)
+		ctxUpdated = upd
+		if latest != nil {
+			cpDonor.LatestUpdate = latest
+		}
+		cardDonor = &cpDonor
+		rev += ":d" + cpDonor.Rev
+		if ctxUpdated {
 			rev += ":u"
 		}
 	}
+	directEligible := isDirectApproveEligible(p, untrusted, bodyPreview, target, rsiID)
 	// Strictly sign|nav actions on SIGN (RFC-0039 + RT-9).
 	rejectLabel := "Reject"
 	rejectCLI := "hq reject " + p.ID + " --dismiss"
@@ -452,7 +570,7 @@ func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, rela
 	actions := []CardAction{
 		{
 			Verb:       "approve_proposal",
-			Label:      fmt.Sprintf("Approve (%s)", sha12),
+			Label:      signPrimaryApproveLabel(p, directEligible),
 			Slot:       "primary",
 			Class:      "sign",
 			Origin:     "builtin",
@@ -493,29 +611,30 @@ func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, rela
 		TargetKey: p.ID,
 	})
 	return SignCard{
-		ID:             p.ID,
-		Rev:            rev,
-		Proposal:       p,
-		ActionType:     strings.TrimSpace(p.ActionType),
-		Summary:        strings.TrimSpace(p.Summary),
-		Target:         target,
-		RiskTier:       strings.TrimSpace(p.RiskTier),
-		RiskFlags:      append([]string(nil), p.RiskFlags...),
-		BodyPreview:    bodyPreview,
-		DisplayCommand: strings.TrimSpace(approvals.DisplayCommand(p.Command, p.CommandArgv)),
-		SHA256:         sha64,
-		SHA12:          sha12,
-		ExpiresAt:      expAt,
-		ExpiresLabel:   expLabel,
-		Urgent:         urgent,
-		Untrusted:      untrusted,
-		RSIID:          rsiID,
-		Donor:          donor,
-		DonorTainted:   donor != nil && donor.Item.Tainted,
-		ContextUpdated: ctxUpdated,
-		Related:        related,
-		Actions:        actions,
-		Evidence:       evidence,
+		ID:                    p.ID,
+		Rev:                   rev,
+		Proposal:              p,
+		ActionType:            strings.TrimSpace(p.ActionType),
+		Summary:               strings.TrimSpace(p.Summary),
+		Target:                target,
+		RiskTier:              strings.TrimSpace(p.RiskTier),
+		RiskFlags:             append([]string(nil), p.RiskFlags...),
+		BodyPreview:           bodyPreview,
+		DisplayCommand:        strings.TrimSpace(approvals.DisplayCommand(p.Command, p.CommandArgv)),
+		SHA256:                sha64,
+		SHA12:                 sha12,
+		ExpiresAt:             expAt,
+		ExpiresLabel:          expLabel,
+		Urgent:                urgent,
+		Untrusted:             untrusted,
+		DirectApproveEligible: directEligible,
+		RSIID:                 rsiID,
+		Donor:                 cardDonor,
+		DonorTainted:          cardDonor != nil && cardDonor.Item.Tainted,
+		ContextUpdated:        ctxUpdated,
+		Related:               related,
+		Actions:               actions,
+		Evidence:              evidence,
 	}
 }
 
@@ -571,7 +690,7 @@ func buildTimedOutCards(vaultDir string, recs []approvals.InterventionRecord, do
 	return out
 }
 
-func buildAskCard(entry ItemEntry, matchLinkRuleURL func(string) (string, string, bool), now time.Time) Card {
+func buildAskCard(entry ItemEntry, matchLinkRuleURL func(string) (string, string, string, bool), now time.Time) Card {
 	it := entry.Item
 	inShort := strings.TrimSpace(it.InShort)
 	prepSummary := strings.TrimSpace(it.PrepSummary)
@@ -631,6 +750,22 @@ func buildAskCard(entry ItemEntry, matchLinkRuleURL func(string) (string, string
 	}
 	actions := buildAskActions(it, entry.Result.LiveDecisions, entry.ExtraEvidence, mutable, muteKey)
 	startRefs := ExtractStartTaskRefs(it, matchLinkRuleURL)
+	startPreset := DeriveStartTaskPreset(startRefs)
+	var latestUpdate *outbox.ItemUpdate
+	if len(it.Updates) > 0 && !it.LikelyHandledHint {
+		u := it.Updates[len(it.Updates)-1]
+		uSum := strings.TrimSpace(u.Summary)
+		if uSum != "" {
+			norm := func(s string) string {
+				return strings.ToLower(strings.Join(strings.Fields(s), " "))
+			}
+			uNorm := norm(uSum)
+			if strings.TrimSpace(u.ThreadRef) != "" || (uNorm != norm(recommendation) && uNorm != norm(body)) {
+				cp := u
+				latestUpdate = &cp
+			}
+		}
+	}
 	freshTS, _ := outbox.FreshClock(it)
 	cpItem := it
 	return Card{
@@ -664,12 +799,14 @@ func buildAskCard(entry ItemEntry, matchLinkRuleURL func(string) (string, string
 		InlineEvidence:       entry.InlineEvidence,
 		ExtraEvidence:        entry.ExtraEvidence,
 		Updates:              it.Updates,
+		LatestUpdate:         latestUpdate,
 		Status:               it.Status,
 		Mutable:              mutable,
 		MuteKey:              muteKey,
 		Item:                 &cpItem,
 		Actions:              actions,
 		StartTaskRefs:        startRefs,
+		StartTaskPreset:      startPreset,
 		sortOverdue:          overdue,
 		sortDueSoon:          dueSoon,
 		sortDeadline:         dlTS,

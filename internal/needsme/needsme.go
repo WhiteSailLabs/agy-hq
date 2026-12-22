@@ -110,7 +110,7 @@ type ViewOptions struct {
 	TaskLinks          *kernel.TaskLinks
 	IsConnectorHealthy outbox.ConnectorHealthFunc
 	EnrichProposal     func(*approvals.Proposal)
-	MatchLinkRuleURL   func(rawAnchor string) (canonicalURL, label string, ok bool)
+	MatchLinkRuleURL   func(rawAnchor string) (canonicalURL, label, taskVerb string, ok bool)
 }
 
 // Counts holds the single-source-of-truth KPI formulas computed once in Go (RFC-0039 §6.1).
@@ -166,45 +166,57 @@ type ItemEntry struct {
 	RouteAction       *CardAction           `json:"routeAction,omitempty"`
 	MatchedSlug       string                `json:"matchedSlug,omitempty"`
 	FileAnchor        string                `json:"fileAnchor,omitempty"`
+	LatestUpdate      *outbox.ItemUpdate    `json:"latestUpdate,omitempty"`
 }
 
 // SignCard represents one pending outbound proposal signing row in SIGN.
 type SignCard struct {
-	ID             string               `json:"id"`
-	Rev            string               `json:"rev"` // opaque string for keyed patching
-	Proposal       approvals.Proposal   `json:"proposal"`
-	IndexInGroup   int                  `json:"indexInGroup,omitempty"` // 1-based when GroupSize > 1
-	GroupSize      int                  `json:"groupSize,omitempty"`
-	ActionType     string               `json:"actionType"`
-	Summary        string               `json:"summary"`
-	Target         string               `json:"target,omitempty"`
-	RiskTier       string               `json:"riskTier,omitempty"`
-	RiskFlags      []string             `json:"riskFlags,omitempty"`
-	BodyPreview    string               `json:"bodyPreview,omitempty"`
-	DisplayCommand string               `json:"displayCommand,omitempty"`
-	SHA256         string               `json:"sha256"`
-	SHA12          string               `json:"sha12"`
-	ExpiresAt      string               `json:"expiresAt,omitempty"`
-	ExpiresLabel   string               `json:"expiresLabel,omitempty"`
-	Urgent         bool                 `json:"urgent,omitempty"`
-	Untrusted      bool                 `json:"untrusted,omitempty"`
-	RSIID          string               `json:"rsiId,omitempty"`
-	Donor          *ItemEntry           `json:"donor,omitempty"`
-	DonorTainted   bool                 `json:"donorTainted,omitempty"`
-	ContextUpdated bool                 `json:"contextUpdated,omitempty"`
-	Related        []ItemEntry          `json:"related,omitempty"`
-	Actions        []CardAction         `json:"actions,omitempty"`
-	Evidence       []outbox.EvidenceRef `json:"evidence,omitempty"`
+	ID                    string               `json:"id"`
+	Rev                   string               `json:"rev"` // opaque string for keyed patching
+	Proposal              approvals.Proposal   `json:"proposal"`
+	IndexInGroup          int                  `json:"indexInGroup,omitempty"` // 1-based when GroupSize > 1
+	GroupSize             int                  `json:"groupSize,omitempty"`
+	ActionType            string               `json:"actionType"`
+	Summary               string               `json:"summary"`
+	Target                string               `json:"target,omitempty"`
+	RiskTier              string               `json:"riskTier,omitempty"`
+	RiskFlags             []string             `json:"riskFlags,omitempty"`
+	BodyPreview           string               `json:"bodyPreview,omitempty"`
+	DisplayCommand        string               `json:"displayCommand,omitempty"`
+	SHA256                string               `json:"sha256"`
+	SHA12                 string               `json:"sha12"`
+	ExpiresAt             string               `json:"expiresAt,omitempty"`
+	ExpiresLabel          string               `json:"expiresLabel,omitempty"`
+	Urgent                bool                 `json:"urgent,omitempty"`
+	Untrusted             bool                 `json:"untrusted,omitempty"`
+	DirectApproveEligible bool                 `json:"directApproveEligible,omitempty"`
+	RSIID                 string               `json:"rsiId,omitempty"`
+	Donor                 *ItemEntry           `json:"donor,omitempty"`
+	DonorTainted          bool                 `json:"donorTainted,omitempty"`
+	ContextUpdated        bool                 `json:"contextUpdated,omitempty"`
+	Related               []ItemEntry          `json:"related,omitempty"`
+	Actions               []CardAction         `json:"actions,omitempty"`
+	Evidence              []outbox.EvidenceRef `json:"evidence,omitempty"`
 }
 
 // SignGroup encloses 1 (standalone) or >1 (multi-proposal donor) independent signing rows.
 type SignGroup struct {
-	ID           string      `json:"id"`
-	IsMulti      bool        `json:"isMulti,omitempty"`
-	Donor        *ItemEntry  `json:"donor,omitempty"`
-	DonorTainted bool        `json:"donorTainted,omitempty"`
-	Rows         []SignCard  `json:"rows"`
-	Related      []ItemEntry `json:"related,omitempty"`
+	ID                  string      `json:"id"`
+	IsMulti             bool        `json:"isMulti,omitempty"`
+	Donor               *ItemEntry  `json:"donor,omitempty"`
+	DonorTainted        bool        `json:"donorTainted,omitempty"`
+	GroupContextUpdated bool        `json:"groupContextUpdated,omitempty"`
+	Rows                []SignCard  `json:"rows"`
+	Related             []ItemEntry `json:"related,omitempty"`
+}
+
+// ActionFeedItem represents one top-level card in the unified Needs Me action queue (RFC-0045 §2.1).
+type ActionFeedItem struct {
+	Kind      string     `json:"kind"` // "sign_group" | "card"
+	ID        string     `json:"id"`   // exact DOM data-card-id: grp.Rows[0].ID (single), grp.ID (multi), or card.ID
+	Urgent    bool       `json:"urgent,omitempty"`
+	SignGroup *SignGroup `json:"signGroup,omitempty"`
+	Card      *Card      `json:"card,omitempty"`
 }
 
 // TimedOutCard represents one unrestaged expired proposal (<= 7d).
@@ -252,6 +264,7 @@ type Card struct {
 	InlineEvidence       []outbox.EvidenceRef          `json:"inlineEvidence,omitempty"`
 	ExtraEvidence        []outbox.EvidenceRef          `json:"extraEvidence,omitempty"`
 	Updates              []outbox.ItemUpdate           `json:"updates,omitempty"`
+	LatestUpdate         *outbox.ItemUpdate            `json:"latestUpdate,omitempty"`
 	Status               string                        `json:"status,omitempty"`
 	Mutable              bool                          `json:"mutable,omitempty"`
 	MuteKey              string                        `json:"muteKey,omitempty"`
@@ -270,6 +283,7 @@ type Card struct {
 	ActiveTaskSlug       string                        `json:"activeTaskSlug,omitempty"`
 	ActiveTaskConvID     string                        `json:"activeTaskConvId,omitempty"`
 	StartTaskRefs        []StartTaskRef                `json:"startTaskRefs,omitempty"`
+	StartTaskPreset      *StartTaskPreset              `json:"startTaskPreset,omitempty"`
 
 	// Sort keys (unexported).
 	sortOverdue   bool
@@ -318,6 +332,7 @@ type ItemMeta struct {
 type View struct {
 	Counts            Counts                         `json:"counts"`
 	ClearedToday      ClearedToday                   `json:"clearedToday"`
+	ActionFeed        []ActionFeedItem               `json:"actionFeed,omitempty"`
 	SignGroups        []SignGroup                    `json:"signGroups,omitempty"`
 	TimedOut          []TimedOutCard                 `json:"timedOut,omitempty"`
 	Decide            []Card                         `json:"decide,omitempty"`
@@ -746,7 +761,87 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 		}
 		deriveViewRouting(vaultDir, &view, tasks, wsEntries, allGoals, pendingSet, intSum.ForwardedTo, tl, opts, now)
 	}
+	view.ActionFeed = BuildActionFeed(view.SignGroups, view.Decide)
 	return view, nil
+}
+
+// ActionFeedOrBuild returns v.ActionFeed when pre-populated, or lazily synthesizes it from
+// SignGroups and Decide so direct template execution on hand-built View fixtures stays compatible.
+func (v View) ActionFeedOrBuild() []ActionFeedItem {
+	if len(v.ActionFeed) > 0 {
+		return v.ActionFeed
+	}
+	return BuildActionFeed(v.SignGroups, v.Decide)
+}
+
+// BuildActionFeed merges SignGroups and Decide cards into RFC-0045 §2.2's strict 4-tier priority
+// queue: (1) urgent SignGroups -> (2) urgent Decide cards -> (3) remaining SignGroups -> (4) remaining Decide.
+func BuildActionFeed(signGroups []SignGroup, decide []Card) []ActionFeedItem {
+	if len(signGroups) == 0 && len(decide) == 0 {
+		return nil
+	}
+	feed := make([]ActionFeedItem, 0, len(signGroups)+len(decide))
+	groupUrgent := func(g SignGroup) bool {
+		for _, r := range g.Rows {
+			if r.Urgent {
+				return true
+			}
+		}
+		return false
+	}
+	groupFeedID := func(g SignGroup) string {
+		if !g.IsMulti && len(g.Rows) > 0 && strings.TrimSpace(g.Rows[0].ID) != "" {
+			return g.Rows[0].ID
+		}
+		return g.ID
+	}
+	// Tier 1: Urgent Ready-to-Send proposals.
+	for i := range signGroups {
+		if groupUrgent(signGroups[i]) {
+			cp := signGroups[i]
+			feed = append(feed, ActionFeedItem{
+				Kind:      "sign_group",
+				ID:        groupFeedID(cp),
+				Urgent:    true,
+				SignGroup: &cp,
+			})
+		}
+	}
+	// Tier 2: Urgent Tasks & Decisions.
+	for i := range decide {
+		if decide[i].Urgent {
+			cp := decide[i]
+			feed = append(feed, ActionFeedItem{
+				Kind:   "card",
+				ID:     cp.ID,
+				Urgent: true,
+				Card:   &cp,
+			})
+		}
+	}
+	// Tier 3: Remaining Ready-to-Send proposals.
+	for i := range signGroups {
+		if !groupUrgent(signGroups[i]) {
+			cp := signGroups[i]
+			feed = append(feed, ActionFeedItem{
+				Kind:      "sign_group",
+				ID:        groupFeedID(cp),
+				SignGroup: &cp,
+			})
+		}
+	}
+	// Tier 4: Remaining Tasks & Decisions.
+	for i := range decide {
+		if !decide[i].Urgent {
+			cp := decide[i]
+			feed = append(feed, ActionFeedItem{
+				Kind: "card",
+				ID:   cp.ID,
+				Card: &cp,
+			})
+		}
+	}
+	return feed
 }
 
 func isSweepEligible(it outbox.OutboxItem, res outbox.ClassifyResult, now time.Time) bool {
@@ -786,12 +881,28 @@ func finalizeCounts(c Counts, now time.Time) Counts {
 		c.GeneratedAt = now.UTC().Format(time.RFC3339)
 	}
 	switch {
-	case c.N > 0 && c.U > 0:
-		c.Subtitle = fmt.Sprintf("%d sign · %d decide · %d urgent", c.S, c.A, c.U)
+	case c.S > 0 && c.A > 0 && c.U > 0:
+		c.Subtitle = fmt.Sprintf("%d ready · %d open · %d urgent", c.S, c.A, c.U)
 		c.Tone = "danger"
-	case c.N > 0:
-		c.Subtitle = fmt.Sprintf("%d sign · %d decide", c.S, c.A)
+	case c.S > 0 && c.A > 0:
+		c.Subtitle = fmt.Sprintf("%d ready to send · %d open", c.S, c.A)
 		c.Tone = "warn"
+	case c.S > 0:
+		if c.U > 0 {
+			c.Subtitle = fmt.Sprintf("%d ready to send · %d urgent", c.S, c.U)
+			c.Tone = "danger"
+		} else {
+			c.Subtitle = fmt.Sprintf("%d ready to send", c.S)
+			c.Tone = "warn"
+		}
+	case c.A > 0:
+		if c.U > 0 {
+			c.Subtitle = fmt.Sprintf("%d open · %d urgent", c.A, c.U)
+			c.Tone = "danger"
+		} else {
+			c.Subtitle = fmt.Sprintf("%d open", c.A)
+			c.Tone = "warn"
+		}
 	case c.K > 0:
 		c.Subtitle = fmt.Sprintf("Nothing waiting · %d timed out", c.K)
 		c.Tone = "warn"

@@ -452,6 +452,11 @@
   .nm-highlight { outline: 2px solid var(--hq-accent); outline-offset: 2px; }
   .nm-recommendation { display: flex; align-items: baseline; gap: 6px; padding: 5px 8px; margin: 4px 0; border-radius: 6px; background: var(--accent-glow); border-left: 3px solid var(--hq-accent); font-size: 12.5px; color: var(--hq-text); }
   .nm-rec-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--hq-info-fg); flex-shrink: 0; }
+  .nm-sign-target { display: flex; align-items: baseline; gap: 6px; font-size: 12px; color: var(--hq-text); padding: 3px 8px; margin: 2px 0 4px; border-radius: 5px; background: var(--hq-card-alt); border: 1px solid var(--hq-border); word-break: break-word; }
+  .nm-sign-target-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--hq-muted); flex-shrink: 0; }
+  .nm-latest-update { display: flex; align-items: baseline; gap: 6px; padding: 4px 8px; margin: 3px 0; border-radius: 5px; background: var(--warn-glow); border-left: 2px solid var(--hq-warn-fg); font-size: 12px; color: var(--hq-text); }
+  .nm-upd-label { font-size: 10.5px; font-weight: 700; color: var(--hq-warn-fg); flex-shrink: 0; }
+  .nm-preset-btn { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ph-global-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; margin-bottom: 12px; border-radius: 8px; background: var(--warn-glow); border: 1px solid rgba(245, 158, 11, 0.45); color: var(--hq-text); font-size: 12px; }
   .ph-banner { padding: 10px 12px; margin-bottom: 12px; border-radius: 8px; background: var(--warn-glow); border: 1px solid rgba(245, 158, 11, 0.45); border-left: 3px solid var(--hq-warn-fg); color: var(--hq-text); font-size: 12px; }
   .ph-banner-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
@@ -1626,6 +1631,7 @@ let memSearchQuery = '';
 let memScopeFilter = 'all';
 const preparedBriefCache = new Map();
 const pendingCardUpdates = new Map();
+const approveInFlight = new Set();
 let lastNeedsMeHash = ((document.getElementById('needs-me-root') || {}).dataset || {}).hash || '';
 let activeInlinePopover = null;
 let activePopoverCard = null;
@@ -1640,6 +1646,17 @@ function isCardPinned(card) {
     if (sel && !sel.isCollapsed && sel.toString().trim() !== '' && sel.anchorNode && card.contains(sel.anchorNode)) return true;
   } catch (e) {}
   return false;
+}
+
+function unpinCard(cardEl) {
+  if (!cardEl) return;
+  const cid = cardEl.dataset && cardEl.dataset.cardId;
+  if (cid) pendingCardUpdates.delete(cid);
+  cardEl.querySelectorAll('.brief-panel, .brief-frame, .hq-popover').forEach(el => el.remove());
+  const active = document.activeElement;
+  if (active && cardEl.contains(active) && typeof active.blur === 'function') {
+    active.blur();
+  }
 }
 
 function flushPendingCard(cardId) {
@@ -1657,6 +1674,9 @@ function flushPendingCard(cardId) {
   cur.replaceWith(clone);
   hydrateRichText(clone);
   hydrateRelativeTimes(clone);
+  if (MOBILE_MODE && typeof applyMobileRuntimeState === 'function' && latestState) {
+    applyMobileRuntimeState(latestState);
+  }
 }
 
 function closeInlinePopover() {
@@ -3211,33 +3231,64 @@ function patchNeedsMe(state) {
   } else if (curPH && !nextPH) {
     curPH.remove();
   }
-  setText('sign-count', String((state.needsMe && state.needsMe.counts && state.needsMe.counts.s) || 0));
-  setText('decide-count', String((state.needsMe && state.needsMe.counts && state.needsMe.counts.a) || 0));
-  if (!patchCardContainer(curWrap, nextWrap, '#nm-sign-list')) {
-    const ns = nextWrap.querySelector('#nm-lane-sign');
-    const cs = curWrap.querySelector('#nm-lane-sign');
-    if (ns && !cs) {
-      const clone = ns.cloneNode(true);
-      const bar = curWrap.querySelector('#nm-summary-bar');
-      if (bar && bar.nextSibling) curWrap.insertBefore(clone, bar.nextSibling); else curWrap.prepend(clone);
+  setText('action-count', String((state.needsMe && state.needsMe.counts && state.needsMe.counts.n) || 0));
+  const insertAfterHeader = (node) => {
+    const ph = curWrap.querySelector('#nm-pipeline-health-banner');
+    const bar = curWrap.querySelector('#nm-summary-bar');
+    const anchor = ph || bar;
+    if (anchor && anchor.nextSibling) curWrap.insertBefore(node, anchor.nextSibling);
+    else if (anchor) curWrap.appendChild(node);
+    else curWrap.prepend(node);
+  };
+  const nextActionLane = nextWrap.querySelector('#nm-lane-action');
+  const curActionLane = curWrap.querySelector('#nm-lane-action');
+  if (!patchCardContainer(curWrap, nextWrap, '#nm-action-list')) {
+    if (nextActionLane && !curActionLane) {
+      const clone = nextActionLane.cloneNode(true);
+      if (openMore.has('action')) {
+        const md = clone.querySelector('details[data-lane-more="action"]');
+        if (md) md.open = true;
+      }
+      insertAfterHeader(clone);
       hydrateRichText(clone);
       hydrateRelativeTimes(clone);
-    } else if (!ns && cs && !Array.from(cs.querySelectorAll('[data-card-id]')).some(isCardPinned)) {
-      cs.remove();
+    } else if (!nextActionLane && curActionLane && !Array.from(curActionLane.querySelectorAll('[data-card-id]')).some(isCardPinned)) {
+      curActionLane.remove();
+    }
+  } else if (curActionLane && nextActionLane) {
+    // Reconcile the collapsed "Show N more" drawer inside #nm-lane-action when unpinned.
+    const curMore = curActionLane.querySelector('details[data-lane-more="action"]');
+    const nextMore = nextActionLane.querySelector('details[data-lane-more="action"]');
+    const morePinned = curMore && Array.from(curMore.querySelectorAll('[data-card-id]')).some(isCardPinned);
+    if (!morePinned) {
+      if (curMore && nextMore) {
+        const clone = nextMore.cloneNode(true);
+        if (openMore.has('action')) clone.open = true;
+        curMore.replaceWith(clone);
+        hydrateRichText(clone);
+        hydrateRelativeTimes(clone);
+      } else if (!curMore && nextMore) {
+        const clone = nextMore.cloneNode(true);
+        if (openMore.has('action')) clone.open = true;
+        curActionLane.appendChild(clone);
+        hydrateRichText(clone);
+        hydrateRelativeTimes(clone);
+      } else if (curMore && !nextMore) {
+        curMore.remove();
+      }
     }
   }
-  if (!patchCardContainer(curWrap, nextWrap, '#nm-decide-list')) {
-    const ndl = nextWrap.querySelector('#nm-lane-decide');
-    const cdl = curWrap.querySelector('#nm-lane-decide');
-    if (ndl && !cdl) {
-      const clone = ndl.cloneNode(true);
-      const lat = curWrap.querySelector('#nm-later-drawer');
-      if (lat) curWrap.insertBefore(clone, lat); else curWrap.appendChild(clone);
-      hydrateRichText(clone);
-      hydrateRelativeTimes(clone);
-    } else if (!ndl && cdl && !Array.from(cdl.querySelectorAll('[data-card-id]')).some(isCardPinned)) {
-      cdl.remove();
-    }
+  // Reconcile #nm-calm-state when N crosses 0 <-> >0.
+  const curCalm = curWrap.querySelector('#nm-calm-state');
+  const nextCalm = nextWrap.querySelector('#nm-calm-state');
+  if (nextCalm && !curCalm && !curWrap.querySelector('#nm-lane-action')) {
+    const clone = nextCalm.cloneNode(true);
+    insertAfterHeader(clone);
+    hydrateRichText(clone);
+  } else if (!nextCalm && curCalm) {
+    curCalm.remove();
+  } else if (nextCalm && curCalm) {
+    curCalm.replaceWith(nextCalm.cloneNode(true));
   }
   // Patch drawers whose contents have no pinned card.
   ['timed-out', 'stale', 'later'].forEach(did => {
@@ -3254,7 +3305,9 @@ function patchNeedsMe(state) {
       hydrateRelativeTimes(clone);
     } else if (!cd && nd) {
       const clone = nd.cloneNode(true);
-      curWrap.appendChild(clone);
+      const footer = curWrap.querySelector('#nm-footer');
+      if (footer) curWrap.insertBefore(clone, footer);
+      else curWrap.appendChild(clone);
       hydrateRichText(clone);
       hydrateRelativeTimes(clone);
     } else if (cd && !nd) {
@@ -3430,6 +3483,8 @@ async function submitStartTask(btn, id, kind, rev, instruction, refIndices, work
       showFlash((data && (data.error || data.message)) || 'Start task failed', true);
       return;
     }
+    const cardEl = btn && btn.closest ? btn.closest('[data-card-id]') : null;
+    if (cardEl) unpinCard(cardEl);
     closeInlinePopover();
     showFlash(data.message || ('Started task ' + (data.taskSlug || '')), false);
     await refreshState();
@@ -3552,11 +3607,15 @@ async function submitDraftReply(btn, id, rev, direction, label) {
       await refreshState();
       return;
     }
-    const fallbackOk = 'Queued ' + (label || 'draft reply') + ' — finished draft will appear in SIGN';
+    const fallbackOk = 'Queued ' + (label || 'draft reply') + ' — finished draft will appear as Ready to send';
     const msg = (data && data.ok)
-      ? ((data.message ? (data.message + ' — draft will appear in SIGN') : fallbackOk))
+      ? ((data.message ? (data.message + ' — draft will appear as Ready to send') : fallbackOk))
       : ((data && (data.error || data.message)) || 'Draft reply failed');
-    if (data.ok) closeInlinePopover();
+    if (data.ok) {
+      const cardEl = btn && btn.closest ? btn.closest('[data-card-id]') : null;
+      if (cardEl) unpinCard(cardEl);
+      closeInlinePopover();
+    }
     showFlash(msg, !data.ok);
     await refreshState();
   } catch (err) {
@@ -3573,7 +3632,7 @@ function openDraftReplyPopover(anchorBtn, id, rev, label) {
   const lbl = label || 'Draft reply';
   mountInlinePopover(anchorBtn, (pop) => {
     pop.innerHTML = '<div><strong>' + escapeHTML(lbl) + ' with custom note</strong></div>' +
-      '<div class="muted" style="font-size:11px;margin-top:4px">Generates a new SHA-256 draft in SIGN from this thread + read-only research. Add optional steering below, or click ' + escapeHTML(lbl) + ' directly for 1-click auto-drafting.</div>' +
+      '<div class="muted" style="font-size:11px;margin-top:4px">Generates a new SHA-256 Ready to send draft from this thread + read-only research. Add optional steering below, or click ' + escapeHTML(lbl) + ' directly for 1-click auto-drafting.</div>' +
       '<textarea maxlength="500" data-draft-dir="1" placeholder="Optional steering note (e.g. assign back to Pod 1, or ask to snooze until Jan)…"></textarea>' +
       '<div class="nm-route-hint"><span>Optional steering (max 500 chars)</span><span data-draft-count="1">0/500</span></div>' +
       '<div class="pop-actions">' +
@@ -3852,6 +3911,50 @@ document.addEventListener('click', function(ev) {
     }).catch(() => { btn.disabled = false; });
     return;
   }
+  if (act === 'start-task-preset' && id) {
+    const rev = parseInt(btn.getAttribute('data-rev') || '0', 10) || (getNeedsMeMeta(id).itemRev || 1);
+    const refIdx = parseInt(btn.getAttribute('data-preset-ref') || '-1', 10);
+    const verb = (btn.getAttribute('data-preset-verb') || '').trim();
+    if (refIdx < 0 || !verb) return;
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Starting…';
+    closeInlinePopover();
+    hqPostJSON('/api/prepared/start-task', {
+      id: id,
+      kind: 'ask',
+      itemRevision: Number(rev) || 1,
+      presetRefIndex: refIdx,
+      presetVerb: verb
+    }).then(async (out) => {
+      const res = out.res;
+      const data = out.data || {};
+      const cardEl = btn.closest('[data-card-id]');
+      if (cardEl) unpinCard(cardEl);
+      if (res.status === 409 && data.code === 'already_started' && data.conversationId) {
+        showFlash(data.error || ('Task already started: ' + (data.taskSlug || '')), false);
+        await refreshState();
+        openConversationOrFallback(data.conversationId, 'Existing task — open in host sidebar: ');
+        return;
+      }
+      if (!data.ok) {
+        showFlash((data && (data.error || data.message)) || 'Start task failed', true);
+        if (res.status === 409 || data.conflict) await refreshState();
+        return;
+      }
+      showFlash(data.message || ('Started task ' + (data.taskSlug || '')), false);
+      await refreshState();
+      if (data.conversationId) {
+        openConversationOrFallback(data.conversationId, 'Task started — open in host sidebar: ');
+      }
+    }).catch((err) => {
+      showFlash('Error: ' + (err && err.message ? err.message : 'Start task failed'), true);
+    }).finally(() => {
+      btn.disabled = false;
+      btn.textContent = origText;
+    });
+    return;
+  }
   if (act === 'start-task' && id) {
     const kind = btn.getAttribute('data-kind') || 'ask';
     const rev = parseInt(btn.getAttribute('data-rev') || '0', 10) || (getNeedsMeMeta(id).itemRev || 1);
@@ -3883,6 +3986,7 @@ document.addEventListener('click', function(ev) {
     const at = btn.getAttribute('data-action-type') || 'action';
     const tgt = btn.getAttribute('data-target') || '';
     const riskFlags = (btn.getAttribute('data-risk-flags') || '').trim();
+    const directEligible = btn.getAttribute('data-direct-approve') === '1';
     if (MOBILE_MODE) {
       if (MOBILE_DESKTOP_ONLY.has(at.toLowerCase())) {
         showFlash('Category "' + at + '" is desktop-only by policy — approve on Desktop.', true);
@@ -3895,8 +3999,28 @@ document.addEventListener('click', function(ev) {
       openMobilePasskeyApproveSheet(btn, id, sha, at, tgt, riskFlags);
       return;
     }
+    if (directEligible) {
+      if (approveInFlight.has(id)) return;
+      approveInFlight.add(id);
+      closeInlinePopover();
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = /save/i.test(origText) ? 'Saving…' : 'Sending…';
+      const cardEl = btn.closest('[data-card-id]');
+      if (cardEl) unpinCard(cardEl);
+      hqPost('/api/approve', { id: id, sha256: sha }, (/save/i.test(origText) ? 'Saved ' : 'Sent ') + id).finally(() => {
+        approveInFlight.delete(id);
+        if (btn.isConnected) {
+          btn.disabled = false;
+          btn.textContent = origText;
+        }
+      });
+      return;
+    }
     const desc = at + (tgt ? (' → ' + tgt) : '') + ' (' + id + ', sha256: ' + sha.slice(0, 12) + ')';
     hqInlineConfirm(btn, 'Approve and execute ' + desc + '? This cannot be undone.', 'Approve & Execute', () => {
+      const cardEl = btn.closest('[data-card-id]');
+      if (cardEl) unpinCard(cardEl);
       hqPost('/api/approve', { id: id, sha256: sha }, 'Approved ' + id);
     });
   } else if (act === 'reject') {
@@ -3915,6 +4039,8 @@ document.addEventListener('click', function(ev) {
         pop.querySelectorAll('[data-rej-close]').forEach(b => b.addEventListener('click', () => {
           const reason = ((pop.querySelector('[data-pop-input]') || {}).value || '').trim() || 'Rejected via HQ Console';
           const closeDonor = b.getAttribute('data-rej-close') === '1';
+          const cardEl = btn.closest('[data-card-id]');
+          if (cardEl) unpinCard(cardEl);
           closeInlinePopover();
           hqPost('/api/reject', { id: id, reason: reason, closeDonor: closeDonor }, 'Rejected ' + id);
         }));

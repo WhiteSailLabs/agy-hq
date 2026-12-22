@@ -209,7 +209,7 @@ func TestPhase2BRadarRefreshTrustBoundariesAndDecay(t *testing.T) {
 	if sec == "" || len(sec) > DefaultZone2MaxBytes {
 		t.Fatalf("unexpected Zone-2 section len=%d: %q", len(sec), sec)
 	}
-	if !strings.Contains(sec, "## Live Top-of-Mind Radar (Last 24h)") || !strings.Contains(sec, "Needs Me: 1 (0 sign · 1 decide)") {
+	if !strings.Contains(sec, "## Live Top-of-Mind Radar (Last 24h)") || !strings.Contains(sec, "Needs Me: 1 (1 open)") {
 		t.Errorf("unexpected Zone-2 section: %s", sec)
 	}
 	if strings.Contains(sec, "Older stale topic") {

@@ -36,7 +36,7 @@ func TestRFC0042_PR3_StartTaskAirGapReverseTemplatesIdempotencyAndOpenThreadReje
 
 	// Unit-test reverse-template matcher directly against adversarial anchors.
 	rules := LoadConsoleLinkRules(vaultDir)
-	if u, lbl, ok := MatchAndRenderLinkRuleURL("url:issues.example.com/browse/PROJ-987", rules); !ok || u != "https://issues.example.com/browse/PROJ-987" || !strings.Contains(lbl, "987") {
+	if u, lbl, _, ok := MatchAndRenderLinkRuleURL("url:issues.example.com/browse/PROJ-987", rules); !ok || u != "https://issues.example.com/browse/PROJ-987" || !strings.Contains(lbl, "987") {
 		t.Fatalf("expected valid reverse-template match, got u=%q lbl=%q ok=%v", u, lbl, ok)
 	}
 	for _, hostile := range []string{
@@ -47,7 +47,7 @@ func TestRFC0042_PR3_StartTaskAirGapReverseTemplatesIdempotencyAndOpenThreadReje
 		"url:evil.example.org/browse/PROJ-987",
 		"url:cred" + "@issues.example.com/browse/PROJ-987",
 	} {
-		if u, _, ok := MatchAndRenderLinkRuleURL(hostile, rules); ok {
+		if u, _, _, ok := MatchAndRenderLinkRuleURL(hostile, rules); ok {
 			t.Fatalf("hostile anchor %q MUST be rejected by MatchAndRenderLinkRuleURL, got %q", hostile, u)
 		}
 	}

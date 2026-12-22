@@ -29,6 +29,7 @@ type ConsoleLinkRule struct {
 	AltHosts []string `json:"altHosts,omitempty"`
 	Title    string   `json:"title,omitempty"`
 	Pill     bool     `json:"pill,omitempty"`
+	TaskVerb string   `json:"taskVerb,omitempty"` // "" | "review" | "investigate" | "inspect" (RFC-0045 §4.2)
 }
 
 var reValidTrustedHost = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$`)
@@ -238,24 +239,24 @@ var reSafeLinkRuleCapture = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 // MatchAndRenderLinkRuleURL validates a `url:<host>/<path>` ConnectorAnchor against owner-configured
 // `console.link_rules` URL templates by compiling each HTTPS non-redirector `rule.URL` into an anchored
 // reverse-template regex (`$1..$4` -> `([A-Za-z0-9._-]{1,64})`) and re-rendering the canonical URL
-// strictly from template literals and matched captures (RFC-0042 §3.1).
+// strictly from template literals and matched captures (RFC-0042 §3.1, RFC-0045 §4.2).
 // Never runs `rule.Pattern` against tainted prose and never forwards raw unvalidated path bytes.
-func MatchAndRenderLinkRuleURL(rawAnchor string, rules []ConsoleLinkRule) (canonicalURL, label string, ok bool) {
+func MatchAndRenderLinkRuleURL(rawAnchor string, rules []ConsoleLinkRule) (canonicalURL, label, taskVerb string, ok bool) {
 	if len(rules) == 0 {
-		return "", "", false
+		return "", "", "", false
 	}
 	rawAnchor = strings.TrimSpace(rawAnchor)
 	if !strings.HasPrefix(rawAnchor, "url:") {
-		return "", "", false
+		return "", "", "", false
 	}
 	payload := strings.TrimPrefix(rawAnchor, "url:")
 	if payload == "" || strings.ContainsAny(payload, "%?#@ \t\r\n") || strings.Contains(payload, "..") || strings.Contains(payload, "//") {
-		return "", "", false
+		return "", "", "", false
 	}
 	candidate := "https://" + payload
 	cu, err := url.Parse(candidate)
 	if err != nil || !strings.EqualFold(cu.Scheme, "https") || cu.User != nil || cu.Host == "" || cu.RawQuery != "" || cu.Fragment != "" || IsRedirectorPath(cu.Path) {
-		return "", "", false
+		return "", "", "", false
 	}
 	// Normalize scheme + host lowercase while keeping path case intact for template matching.
 	normCand := "https://" + strings.ToLower(cu.Host) + cu.Path
@@ -383,9 +384,9 @@ func MatchAndRenderLinkRuleURL(rawAnchor string, rules []ConsoleLinkRule) (canon
 		} else {
 			lbl = strings.ToLower(ou.Host) + ou.Path
 		}
-		return outURL, lbl, true
+		return outURL, lbl, r.TaskVerb, true
 	}
-	return "", "", false
+	return "", "", "", false
 }
 
 // ParseConsoleLinkRules parses and validates the `console.link_rules` list from raw YAML.
@@ -438,6 +439,8 @@ func ParseConsoleLinkRules(raw string) []ConsoleLinkRule {
 			cur.Title = val
 		case "pill":
 			cur.Pill = strings.EqualFold(val, "true")
+		case "task_verb":
+			cur.TaskVerb = normalizeLinkRuleTaskVerb(val)
 		case "alt_hosts":
 			vTrim := strings.TrimSpace(v)
 			if vTrim == "" {
@@ -521,7 +524,17 @@ func validateConsoleLinkRule(r ConsoleLinkRule) (ConsoleLinkRule, bool) {
 	if runes := []rune(r.Title); len(runes) > maxLinkRuleTitleLen {
 		r.Title = string(runes[:maxLinkRuleTitleLen])
 	}
+	r.TaskVerb = normalizeLinkRuleTaskVerb(r.TaskVerb)
 	return r, true
+}
+
+func normalizeLinkRuleTaskVerb(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "review", "investigate", "inspect":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
 }
 
 func hasControlChar(s string) bool {
