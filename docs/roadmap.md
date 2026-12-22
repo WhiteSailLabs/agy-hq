@@ -88,7 +88,7 @@ This file is the **single source of truth** for tracking what is done, what is i
 
 ### M3: Production Integrations, Platform Extensibility, Security Lattice & Proactive v3
 *Goal: Scale `agy-hq` with hybrid Google Chat transport, tiered task board management, embedded sidecar console, recursive self-improvement, CI defense-in-depth, global plugin packaging, modular connectors/bridges/workspaces, Memory v2, unified `authz` & scoped delegates, Muse proactive actions, live voice bridge, unified telemetry, and watcher daemon pre-staging.*
-- **Specs:** [RFC-0008](design/0008-gchat-integration.md)–[RFC-0045](design/0045-needs-me-work-ahead-and-unified-action-queue.md) (`RFC-0020` superseded by `RFC-0027`)
+- **Specs:** [RFC-0008](design/0008-gchat-integration.md)–[RFC-0046](design/0046-card-task-lifecycle-linkage.md) (`RFC-0020` superseded by `RFC-0027`)
 
 - [x] **M3.1 (Decoupled Google Chat Integration — RFC-0008):**
   - Hybrid transport in `internal/gchat/`: Workspace OAuth REST API v1 + personal `@gmail.com` `--headless=new` Chrome CDP WebSocket transport (`127.0.0.1:9222`) with network jail and isolated profile in `local/private/gchat/chrome-profile`.
@@ -112,7 +112,7 @@ This file is the **single source of truth** for tracking what is done, what is i
 - [x] **M3.6 (Automated CI/CD Pipeline & Regression Harness — RFC-0011):**
   - Two-tier defense-in-depth: local pre-commit/pre-push hooks (`hq ci install-hooks`) and GitHub Actions workflow (`.github/workflows/ci.yml`).
   - Mathematical 6-invariant PII scanner (`hq ci check-pii [--history]`) and Harness contract verifier (`hq ci check-harness`).
-  - Accelerated CUJ E2E suite (`internal/e2e/cuj*_test.go`, sharing a `sync.Once` binary build across all `73` `TestCUJ*` tests for CUJs 1–73).
+  - Accelerated CUJ E2E suite (`internal/e2e/cuj*_test.go`, sharing a `sync.Once` binary build across all `74` `TestCUJ*` tests for CUJs 1–74).
 - [x] **M3.7 (End-to-End Token & Context Observability — RFC-0012):**
   - Stat-cached transcript token/latency ingestion, ground-truth parent-child subagent DAG reconciliation, and `./bin/hq obs` CLI (`tokens`, `top`, `inspect`, `anomalies`, `budget`, `reconcile`).
   - Automated `SessionStart` 160k Front Desk `/compact` nudge and daily uncached/deep token budget circuit breakers.
@@ -182,6 +182,8 @@ This file is the **single source of truth** for tracking what is done, what is i
   - Replaced nightly RSI prompt micro-patching and nightly `SIGN` staging with a 3-clock Multi-Horizon Evolution loop (daily mining + compaction, weekly persistence low-pass filter + structural substrate priority + offline paired counterfactual replay, and bi-weekly `Ops -> Evolution` Decision Packets with 30-day cooldowns & 1-click Undo/Tombstone).
 - [x] **M3.38 (Proactive Work-Ahead Auto-Drafting, Unified `Needs Me` Action Queue & 1-Click Execution — RFC-0045, `CUJ-73`):**
   - Shipped 9-gate Ring-0 single-thread auto-draft fan-out (`ActionKind: reply|task|decision`), unified `#nm-lane-action` queue merging `READY TO SEND` and open decisions, desktop 1-click `✓ Send` & desktop-only Ring-0 0-LLM `✎ Edit & send`, first-class neutral `Done` (`reconciled_external`) & `Done ▾ → Skip (won't do)` (`skipped_by_user`), static `Start task` presets, failure-safe `discardProposalIds` escape hatches, verified 1:1 DM space-level auto-reconciliation, and `same scope` tie-breaker-only soft matching with wildcard suppression.
+- [x] **M3.39 (Bidirectional Card–Task Lifecycle Linkage, Unified `CardTaskLink` & Reverse Sidebar Archive Sync — RFC-0046, `CUJ-74`):**
+  - Added zero-prose `Links []CardTaskLink` in `task_links.json` (`SchemaVersion: 2`, `CardContentAt` inbound watermark immune to `LinkDraftOffer`/`Snooze`/`Undo`/prep `Revision++`), read-time uncounted **`In Progress (k)`** drawer (`Counts.N` & `RT-5` zero-oracle purity) + `Work` tab `From Needs Me` & unified `Linked items (N)` (strict `escapeHTML` + `EXTERNAL` badge), guarded non-nested bidirectional cascades (`CompleteTaskWithCascade`/`ArchiveTaskWithCascade`, `3A` paired `Done` + `[Undo]` + `Done (keep task open)`, `Unlink task` tombstones, 60s Tier-0 `ReconcileCardTaskLinks`), positive-only `2A-Smart` Reverse Sidebar Archive Sync (`ReconcileSidebarArchives`), `hq complete`/`hq archive` caller-trust symmetry, tainted `thread_cooldown` post-`acted_handled` fix, and Mobile `MC-7` scrubbing of `Tasks`/`Decide`/`InProgress`/`Stale`/`FiledUpdates`/`TaskLinkedCards`.
 
 ---
 

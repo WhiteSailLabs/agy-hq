@@ -1,6 +1,6 @@
 # RFC-0046: Bidirectional Card–Task Lifecycle Linkage, Unified `CardTaskLink` & Reverse Sidebar Archive Sync
 
-- **Status:** Draft — Pending Approval
+- **Status:** Implemented (PR 1–3 + CUJ-74 Shipped)
 - **Date:** `2026-12-22`
 - **Baseline:** `agy-hq` `main` @ `2ddd002` · Pure Go stdlib (`0` external deps)
 - **Research Basis:** [Research Audit 38](../research/38_card_task_lifecycle_linkage_audit.md)

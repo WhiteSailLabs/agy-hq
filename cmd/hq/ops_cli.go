@@ -464,6 +464,14 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 							if reconciledAuto, _ := kernel.ReconcileAutoTasksWithOptions(vaultDir, now, *dryRun, kernel.ReconcileAutoOptions{IncludeLSProbe: true}); len(reconciledAuto) > 0 {
 								needsSync = true
 							}
+							if !*dryRun {
+								if sbRep, sbErr := kernel.ReconcileSidebarArchives(vaultDir, kernel.SidebarSyncConfig{}, now); sbErr == nil && sbRep.Changed() {
+									needsSync = true
+								}
+								if clRep, clErr := kernel.ReconcileCardTaskLinks(vaultDir, now); clErr == nil && clRep.Changed() {
+									needsSync = true
+								}
+							}
 							if needsSync {
 								_ = webui.SyncMarkdownConsole(vaultDir)
 							}

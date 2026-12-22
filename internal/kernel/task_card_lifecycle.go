@@ -517,8 +517,16 @@ func EvaluateTaskAutoCompleteSafety(vaultDir string, tk ActiveTask, tl TaskLinks
 // Status = "completed" (retaining 24h CompactTasks grace, never deleting worktrees or sidebar);
 // routed N:1 tasks and guarded/keepTaskOpen tasks stay open with an explicit keep reason.
 func CascadeCardResolutionToTask(vaultDir, cardID string, keepTaskOpen bool, now time.Time) (CardResolutionTaskResult, error) {
+	return cascadeCardResolutionWithReason(vaultDir, cardID, "card_resolved", keepTaskOpen, now)
+}
+
+func cascadeCardResolutionWithReason(vaultDir, cardID, settledBy string, keepTaskOpen bool, now time.Time) (CardResolutionTaskResult, error) {
 	var res CardResolutionTaskResult
 	cardID = strings.TrimSpace(cardID)
+	settledBy = strings.TrimSpace(settledBy)
+	if settledBy == "" {
+		settledBy = "card_resolved"
+	}
 	if strings.TrimSpace(vaultDir) == "" || cardID == "" {
 		return res, nil
 	}
@@ -663,7 +671,7 @@ func CascadeCardResolutionToTask(vaultDir, cardID string, keepTaskOpen bool, now
 		for i := range curTL.Links {
 			if curTL.Links[i].CardID == cardID && curTL.Links[i].State == LinkStateActive {
 				curTL.Links[i].State = LinkStateSettled
-				curTL.Links[i].SettledBy = "card_resolved"
+				curTL.Links[i].SettledBy = settledBy
 				curTL.Links[i].UpdatedAt = nowStr
 				linksChanged = true
 			}
@@ -680,7 +688,7 @@ func CascadeCardResolutionToTask(vaultDir, cardID string, keepTaskOpen bool, now
 				CardContentAt: strings.TrimSpace(leg.CreatedAt),
 				State:         LinkStateSettled,
 				CreatedAt:     strings.TrimSpace(leg.CreatedAt),
-				SettledBy:     "card_resolved",
+				SettledBy:     settledBy,
 			}, now); uErr == nil {
 				linksChanged = true
 			}

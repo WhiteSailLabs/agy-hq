@@ -185,7 +185,7 @@ The HQ Console provides real-time visibility and control through an embedded Go 
 
 1. **Live 5-Tab Console (`Needs Me`, `Work`, `Memory`, `Tokens`, `Ops`):**
    - **Antigravity Aux Pane Sidecar:** Registered in [`.agents/plugins/agy-hq/sidecars/agy-hq-console/sidecar.json`](../.agents/plugins/agy-hq/sidecars/agy-hq-console/sidecar.json) via URI `sidecar://agy-hq-console/`. Automatically mounts alongside the chat conversation in the Antigravity desktop IDE and proxies over the sandboxed `AF_UNIX` console socket.
-   - **Standalone Web UI & Optional Mobile PWA:** Served directly by `./bin/hq daemon` and `./bin/hq webui` on `http://127.0.0.1:4242`, with an opt-in Tailscale Serve + hardware Passkey Mobile PWA gateway on `127.0.0.1:4244` (`hq mobile setup`, RFC-0043). `Needs Me` presents one prioritized **`Action Required`** queue (`READY TO SEND` cards with desktop 1-click `✓ Send`, 0-LLM `✎ Edit & send`, neutral `Done`, and `⋯` escape hatches alongside open decisions with `Start task`, `Draft reply`, `Route to task`, and `Done ▾`) plus a collapsed **`LATER`** drawer (RFC-0045). *(Legacy static console files `CONSOLE.md`, `hq_console.md`, `hq_console_live.html`, `living_spaces/hq-console/index.html`, and `StaticMode` were retired in RFC-0039.)*
+   - **Standalone Web UI & Optional Mobile PWA:** Served directly by `./bin/hq daemon` and `./bin/hq webui` on `http://127.0.0.1:4242`, with an opt-in Tailscale Serve + hardware Passkey Mobile PWA gateway on `127.0.0.1:4244` (`hq mobile setup`, RFC-0043). `Needs Me` presents one prioritized **`Action Required`** queue (`READY TO SEND` cards with desktop 1-click `✓ Send`, 0-LLM `✎ Edit & send`, neutral `Done`, and `⋯` escape hatches alongside open decisions with `Start task`, `Draft reply`, `Route to task`, and `Done ▾`), an uncounted **`In Progress (k)`** drawer for 1:1 started tasks linked bidirectionally with `Work` (`From Needs Me` / `Linked items (N)` + positive-only reverse sidebar archive sync, RFC-0046), and a collapsed **`LATER`** drawer (RFC-0045). *(Legacy static console files `CONSOLE.md`, `hq_console.md`, `hq_console_live.html`, `living_spaces/hq-console/index.html`, and `StaticMode` were retired in RFC-0039.)*
 2. **Deterministic Zero-Token Console State Sync (`webui.SyncMarkdownConsole`):**
    - On relevant lifecycle hooks (`SessionStart`, `PreToolUse` on state mutations, `Stop`) and background daemon ticks, `webui.SyncMarkdownConsole` invalidates the live Console cache (delegating asynchronously to `hq daemon` when active), reconciles Front Desk and approval state, refreshes `local/memory/radar/needs_me_counts.json`, removes any leftover retired static console files, and mirrors custom user Living Spaces (`space_<slug>.html`) into the active Front Desk artifact directory in 0 LLM tokens.
 3. **Live Dashboard Telemetry:**
@@ -256,7 +256,7 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Root Git
 │   ├── connector/                     # Modular JSON-RPC/CLI connector profiles & instances (RFC-0017a)
 │   ├── delegates/                     # Declarative JSONC scoped delegates, CaMeL nudges & egress gateway (RFC-0026)
 │   ├── doctor/                        # Diagnostic checks for sandbox, CLI, and Vault health
-│   ├── e2e/                           # Black-box E2E tests for CUJs 1–73 (73 TestCUJ* functions)
+│   ├── e2e/                           # Black-box E2E tests for CUJs 1–74 (74 TestCUJ* functions)
 │   ├── events/                        # Durable crash-safe Event Inbox & webhook tokens (RFC-0018)
 │   ├── extension/                     # Companion hq-extension.json pack discovery & trust pinning (RFC-0017d)
 │   ├── gchat/                         # Decoupled Google Chat CDP WebSocket & REST transports
@@ -267,7 +267,7 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Root Git
 │   ├── living/                        # Composable Living Spaces & CSP-sandboxed compiler (RFC-0027)
 │   ├── mobile/                        # Opt-in Mobile PWA pairing, Tailscale Serve & pure-Go WebAuthn Passkey signing (RFC-0043)
 │   ├── monitors/                      # Ephemeral Goal-bound SSRF-firewalled live monitors (RFC-0031)
-│   ├── needsme/                       # Neutral read-only Needs Me unified action queue & routing projection (RFC-0039..0045; Gate H5-G)
+│   ├── needsme/                       # Neutral read-only Needs Me unified action queue, In Progress & routing projection (RFC-0039..0046; Gate H5-G)
 │   ├── obs/                           # Token, prefix-cache, latency, metrics/ & bounded-RSS observability engine (RFC-0012, RFC-0030, RFC-0035)
 │   ├── offer/                         # Taint-safe outbound offer gateway with /dev/fd/3 & participant locks (RFC-0017b)
 │   ├── outbox/                        # 4-tier attention router, Quiet Hours, corroboration & Ideas feed (RFC-0014, RFC-0031)
