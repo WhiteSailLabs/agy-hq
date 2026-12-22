@@ -83,7 +83,8 @@ func maybeEnqueueAutoDraft(vaultDir string, item outbox.OutboxItem, cooledDown b
 		return false
 	}
 	if tasks, tErr := kernel.ListTasks(vaultDir); tErr == nil {
-		if needsme.FindLiveTaskBySourceCard(tasks, item.ID, now) != nil {
+		tl, _ := kernel.LoadTaskLinks(vaultDir)
+		if needsme.FindActiveSpawnedTask(tasks, tl, item.ID, now) != nil {
 			return false
 		}
 	}

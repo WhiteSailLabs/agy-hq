@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/taint"
 )
 
 func TestTasksCLIRetiredAndUnknownSubcommands(t *testing.T) {
@@ -192,5 +194,144 @@ func TestShortPrefix(t *testing.T) {
 				t.Fatalf("shortPrefix(%q, %d) returned invalid UTF-8: %q", tc.s, tc.n, got)
 			}
 		})
+	}
+}
+
+func TestCompleteCLICallerTrustGuards(t *testing.T) {
+	binPath := filepath.Join(t.TempDir(), "hq-test-bin")
+	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build cmd/hq failed: %v (%s)", err, string(out))
+	}
+
+	wsRoot := t.TempDir()
+	vaultDir := filepath.Join(wsRoot, "local")
+	if err := os.MkdirAll(filepath.Join(vaultDir, "memory"), 0o755); err != nil {
+		t.Fatalf("mkdir memory: %v", err)
+	}
+
+	const (
+		targetConv  = "22222222-2222-4222-8222-222222222201"
+		taintedConv = "22222222-2222-4222-8222-222222222202"
+		autoConv    = "22222222-2222-4222-8222-222222222203"
+		subConv     = "22222222-2222-4222-8222-222222222204"
+		taskConv    = "22222222-2222-4222-8222-222222222205"
+	)
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+
+	for _, tk := range []kernel.ActiveTask{
+		{TaskSlug: "target-task", Title: "[Task:core] Target Task", Kind: "task", ConversationID: targetConv, Status: "active", LastUpdatedAt: nowISO},
+		{TaskSlug: "target-task-2", Title: "[Task:core] Target Task 2", Kind: "task", ConversationID: "22222222-2222-4222-8222-222222222206", Status: "active", LastUpdatedAt: nowISO},
+		{TaskSlug: "auto-job", Title: "[Auto] Background Job", Kind: "auto", ConversationID: autoConv, Status: "active", LastUpdatedAt: nowISO},
+		{TaskSlug: "subagent-child", Title: "[Subagent:core] Child", Kind: "subagent", ParentConversationID: taskConv, ConversationID: subConv, Status: "active", LastUpdatedAt: nowISO},
+		{TaskSlug: "interactive-caller", Title: "[Task:core] Interactive Caller", Kind: "task", ConversationID: taskConv, Status: "active", LastUpdatedAt: nowISO},
+	} {
+		if err := kernel.RegisterTask(vaultDir, tk); err != nil {
+			t.Fatalf("RegisterTask(%s): %v", tk.TaskSlug, err)
+		}
+	}
+	if _, err := taint.Mark(context.Background(), vaultDir, taint.Record{
+		ConvID:    taintedConv,
+		Source:    "watcher_read",
+		Connector: "mail",
+		ItemKeys:  []string{"th-99"},
+		TaintedAt: nowISO,
+	}); err != nil {
+		t.Fatalf("taint.Mark: %v", err)
+	}
+
+	runComplete := func(callerConv, slug string) (string, string, int) {
+		env := make([]string, 0, len(os.Environ())+6)
+		for _, kv := range os.Environ() {
+			switch {
+			case strings.HasPrefix(kv, "HQ_VAULT_DIR="),
+				strings.HasPrefix(kv, "HQ_ROOT_DIR="),
+				strings.HasPrefix(kv, "ANTIGRAVITY_CONVERSATION_ID="),
+				strings.HasPrefix(kv, "ANTIGRAVITY_LS_ADDRESS="),
+				strings.HasPrefix(kv, "ANTIGRAVITY_CSRF_TOKEN="):
+				continue
+			default:
+				env = append(env, kv)
+			}
+		}
+		env = append(env,
+			"HQ_VAULT_DIR="+vaultDir,
+			"HQ_ROOT_DIR="+wsRoot,
+			"ANTIGRAVITY_CONVERSATION_ID="+callerConv,
+			"ANTIGRAVITY_LS_ADDRESS=",
+			"ANTIGRAVITY_CSRF_TOKEN=",
+		)
+		cmd := exec.Command(binPath, "complete", slug, "--summary=done")
+		cmd.Dir = wsRoot
+		cmd.Env = env
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		code := 0
+		if err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				code = exitErr.ExitCode()
+			} else {
+				t.Fatalf("exec complete unexpected error: %v", err)
+			}
+		}
+		return stdout.String(), stderr.String(), code
+	}
+
+	taskStatus := func(slug string) string {
+		t.Helper()
+		tasks, err := kernel.ListTasks(vaultDir)
+		if err != nil {
+			t.Fatalf("ListTasks: %v", err)
+		}
+		for _, tk := range tasks {
+			if tk.TaskSlug == slug {
+				return tk.Status
+			}
+		}
+		t.Fatalf("task %q not found", slug)
+		return ""
+	}
+
+	// 1. Tainted, [Auto], and subagent callers MUST be rejected with exit 1 without mutating task state.
+	for _, tc := range []struct {
+		name     string
+		convID   string
+		wantFrag string
+	}{
+		{name: "tainted", convID: taintedConv, wantFrag: "quarantined"},
+		{name: "auto_worker", convID: autoConv, wantFrag: "[Auto]"},
+		{name: "subagent", convID: subConv, wantFrag: "subagent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, code := runComplete(tc.convID, "target-task")
+			if code != 1 {
+				t.Fatalf("%s expected exit 1, got %d (stdout=%q stderr=%q)", tc.name, code, stdout, stderr)
+			}
+			if !strings.Contains(stderr, tc.wantFrag) {
+				t.Fatalf("%s stderr = %q, want fragment %q", tc.name, stderr, tc.wantFrag)
+			}
+			if got := taskStatus("target-task"); got != "active" {
+				t.Fatalf("%s mutated target-task status to %q", tc.name, got)
+			}
+		})
+	}
+
+	// 2. Untainted interactive task caller succeeds.
+	if stdout, stderr, code := runComplete(taskConv, "target-task"); code != 0 {
+		t.Fatalf("interactive caller failed: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if got := taskStatus("target-task"); got != "completed" {
+		t.Fatalf("target-task status = %q, want completed", got)
+	}
+
+	// 3. Host terminal caller (no conversation ID) succeeds.
+	if stdout, stderr, code := runComplete("", "target-task-2"); code != 0 {
+		t.Fatalf("host terminal caller failed: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if got := taskStatus("target-task-2"); got != "completed" {
+		t.Fatalf("target-task-2 status = %q, want completed", got)
 	}
 }

@@ -157,6 +157,7 @@ func WakeSnoozedItems(vaultDir string, signals []WakeSignal, isHealthy Connector
 				At:       nowStr,
 				Summary:  "Woken automatically (" + reason + ")",
 				Revision: it.Revision,
+				Kind:     ItemUpdateKindWake,
 			})
 			it.UpdatedAt = nowStr
 			woken = append(woken, *it)

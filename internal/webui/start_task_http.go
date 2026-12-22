@@ -35,16 +35,18 @@ type WorkspaceOption struct {
 // WorkspaceTaskSpawnRequest carries the air-gapped Ring-0 launch envelope for Start task
 // into an optional injected WorkspaceTaskSpawner (wired from cmd/hq/ops_cli.go).
 type WorkspaceTaskSpawnRequest struct {
-	TaskSlug     string
-	Title        string
-	Scope        string
-	Prompt       string
-	ModelID      string
-	Tier         string
-	SourceCardID string
-	WorkspaceKey string
-	SurfaceEntry *workspace.SurfaceEntry
-	RepoRoot     string
+	TaskSlug      string
+	Title         string
+	Scope         string
+	Prompt        string
+	ModelID       string
+	Tier          string
+	SourceCardID  string
+	CardContentAt string
+	CardStateSig  string
+	WorkspaceKey  string
+	SurfaceEntry  *workspace.SurfaceEntry
+	RepoRoot      string
 }
 
 // WorkspaceTaskSpawnResult captures the launched untainted conversation and registered task slug.
@@ -319,11 +321,13 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 			startTaskReqMu.Unlock()
 		}()
 
-		// Sequential double-click guard (RFC-0042 §3.1): reject with 409 already_started when a live task
-		// already carries SourceCardID == cardID unless overflow "Start another task" passed allowAnother=true.
+		// Sequential double-click guard (RFC-0042 §3.1, RFC-0046 §3.2): reject with 409 already_started
+		// when a live spawned task is still actively linked to cardID (honoring "unlinked"/"settled"
+		// tombstones in task_links.json) unless overflow "Start another task" passed allowAnother=true.
 		if !req.AllowAnother {
 			if existingTasks, lErr := kernel.ListTasks(vaultDir); lErr == nil {
-				if live := needsme.FindLiveTaskBySourceCard(existingTasks, cardID, now); live != nil {
+				tl, _ := kernel.LoadTaskLinks(vaultDir)
+				if live := needsme.FindActiveSpawnedTask(existingTasks, tl, cardID, now); live != nil {
 					writeJSON(w, http.StatusConflict, map[string]interface{}{
 						"ok":             false,
 						"conflict":       true,
@@ -338,6 +342,7 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 		}
 
 		var askItem outbox.OutboxItem
+		var targetWSSurface *workspace.SurfaceEntry
 		var selectedRefs []needsme.StartTaskRef
 		var verifiedDiscard []string
 		wsKey := strings.TrimSpace(req.WorkspaceKey)
@@ -468,7 +473,9 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 			if wsKey == "" {
 				wsKey = targetWSKey
 			}
-			if _, _, _, ok := resolveStartTaskWorkspace(vaultDir, targetWSKey, now); !ok {
+			var targetWSOK bool
+			targetWSSurface, _, _, targetWSOK = resolveStartTaskWorkspace(vaultDir, targetWSKey, now)
+			if !targetWSOK {
 				writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false, "error": "workspace not found"})
 				return
 			}
@@ -501,20 +508,32 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 		const tier = "standard"
 		modelID := routing.Resolve(vaultDir, routing.Request{ExplicitTier: tier, Prompt: envelope}).ModelID
 		createdAt := now.Format(time.RFC3339)
+		cardContentAt := createdAt
+		cardStateSig := ""
+		switch kind {
+		case "ask":
+			if wm := outbox.InboundContentAt(askItem); wm != "" {
+				cardContentAt = wm
+			}
+		case "workspace":
+			cardStateSig = needsme.ComputeWorkspaceNeedIDsSig(targetWSSurface)
+		}
 
 		var convID, finalSlug string
 		if wsKey != "" && wsSpawner != nil {
 			res, sErr := wsSpawner(vaultDir, WorkspaceTaskSpawnRequest{
-				TaskSlug:     baseSlug,
-				Title:        title,
-				Scope:        scopeHint,
-				Prompt:       envelope,
-				ModelID:      modelID,
-				Tier:         tier,
-				SourceCardID: cardID,
-				WorkspaceKey: wsKey,
-				SurfaceEntry: wsSurface,
-				RepoRoot:     repoRoot,
+				TaskSlug:      baseSlug,
+				Title:         title,
+				Scope:         scopeHint,
+				Prompt:        envelope,
+				ModelID:       modelID,
+				Tier:          tier,
+				SourceCardID:  cardID,
+				CardContentAt: cardContentAt,
+				CardStateSig:  cardStateSig,
+				WorkspaceKey:  wsKey,
+				SurfaceEntry:  wsSurface,
+				RepoRoot:      repoRoot,
 			})
 			if sErr != nil {
 				writeJSON(w, http.StatusBadGateway, map[string]interface{}{"ok": false, "error": sErr.Error()})
@@ -591,16 +610,18 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 				spawnPrompt = fmt.Sprintf("Target repository: `%s`\n\n%s", repoRoot, envelope)
 			}
 			out, sErr := startTaskDefaultSpawner(vaultDir, WorkspaceTaskSpawnRequest{
-				TaskSlug:     baseSlug,
-				Title:        title,
-				Scope:        scopeHint,
-				Prompt:       spawnPrompt,
-				ModelID:      modelID,
-				Tier:         tier,
-				SourceCardID: cardID,
-				WorkspaceKey: wsKey,
-				SurfaceEntry: wsSurface,
-				RepoRoot:     repoRoot,
+				TaskSlug:      baseSlug,
+				Title:         title,
+				Scope:         scopeHint,
+				Prompt:        spawnPrompt,
+				ModelID:       modelID,
+				Tier:          tier,
+				SourceCardID:  cardID,
+				CardContentAt: cardContentAt,
+				CardStateSig:  cardStateSig,
+				WorkspaceKey:  wsKey,
+				SurfaceEntry:  wsSurface,
+				RepoRoot:      repoRoot,
 			}, register)
 			if sErr != nil {
 				writeJSON(w, http.StatusBadGateway, map[string]interface{}{"ok": false, "error": sErr.Error()})
@@ -618,6 +639,19 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 			if finalSlug == "" {
 				finalSlug = baseSlug
 			}
+		}
+
+		// Persist zero-prose spawned CardTaskLink under RankTasks = 75 (idempotent with WorkspaceTaskSpawner, RFC-0046 §5.1).
+		if finalSlug != "" {
+			_, _ = kernel.UpsertCardTaskLink(vaultDir, kernel.CardTaskLink{
+				CardID:        cardID,
+				CardKind:      kind,
+				TaskSlug:      finalSlug,
+				Relation:      kernel.LinkRelationSpawned,
+				CardContentAt: cardContentAt,
+				CardStateSig:  cardStateSig,
+				State:         kernel.LinkStateActive,
+			}, time.Now().UTC())
 		}
 
 		// Failure-safe order (RFC-0045 §5.2): discard linked pending drafts ONLY AFTER task spawn succeeds!

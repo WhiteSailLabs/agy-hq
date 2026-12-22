@@ -342,6 +342,11 @@ func runAdoptCLI(vaultDir string, args []string) {
 }
 
 func runCompleteCLI(vaultDir string, args []string) {
+	denyIfCallerRestricted(vaultDir, "complete")
+	if workspaceCallerIsAutoWorker(vaultDir) {
+		fmt.Fprintln(os.Stderr, "hq complete blocked: autonomous [Auto] workers cannot invoke this command")
+		os.Exit(1)
+	}
 	if len(args) < 1 {
 		fmt.Fprintln(os.Stderr, "usage: hq complete <task-slug-or-conv-id> [--summary=\"...\"]")
 		os.Exit(1)

@@ -95,6 +95,44 @@ func isBlockedSidecarAPIShell(cmdLine string) bool {
 	return re.MatchString(cmdLine)
 }
 
+func isBlockedCompleteShell(cmdLine string) bool {
+	if isBlockedTopLevelHQVerbShell(cmdLine, "complete") {
+		return true
+	}
+	// Unwrap `hq [flags] exec-sandboxed [flags] -- <inner>` so restricted callers cannot smuggle `hq complete`.
+	for _, seg := range obs.SplitShellSegmentsUnquoted(cmdLine) {
+		rest, ok := extractHQSegmentArgs(seg)
+		if !ok || len(rest) < 4 {
+			continue
+		}
+		sawExec := false
+		for i := 1; i < len(rest); i++ {
+			a := rest[i]
+			if !sawExec {
+				if a == "--" {
+					break
+				}
+				if strings.HasPrefix(a, "-") {
+					continue
+				}
+				if strings.EqualFold(strings.TrimSpace(a), "exec-sandboxed") {
+					sawExec = true
+					continue
+				}
+				break
+			}
+			if a == "--" && i+1 < len(rest) {
+				inner := strings.Join(rest[i+1:], " ")
+				if isBlockedTopLevelHQVerbShell(inner, "complete") {
+					return true
+				}
+				break
+			}
+		}
+	}
+	return false
+}
+
 func isMCPOrBrowserTool(toolName string) bool {
 	low := strings.ToLower(strings.TrimSpace(toolName))
 	if low == "" {
@@ -789,6 +827,9 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 	_, isTaintedForTamper := ctx.tainted()
 	if (ctx.isSubagent() || isUnattended || isTaintedForTamper) && isBlockedOutboxActShell(cmdLine) {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Human-Presence Decision policy: subagents, autonomous [Auto] workers, and quarantined sessions cannot execute `hq outbox act`.")
+	}
+	if (ctx.isSubagent() || isUnattended || isTaintedForTamper) && isBlockedCompleteShell(cmdLine) {
+		return true, writePreToolDeny(w, "Blocked by agy-hq Task Lifecycle policy (RFC-0046): subagents, autonomous [Auto] workers, and quarantined sessions cannot invoke `hq complete`.")
 	}
 	if (ctx.isSubagent() || isUnattended || isTaintedForTamper) && isBlockedReaderOpenShell(cmdLine) {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Reader Isolation policy (RFC-0040): subagents, autonomous [Auto] workers, and quarantined sessions cannot invoke `hq reader open`.")

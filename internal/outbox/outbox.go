@@ -78,11 +78,19 @@ type EvidenceRef struct {
 	Kind  string `json:"kind,omitempty"`
 }
 
+// ItemUpdateKind constants tag synthetic non-inbound updates so InboundContentAt stays immune
+// to Deep Research prepFieldsOnly merges and automatic snooze wakes (RFC-0046 §3.1).
+const (
+	ItemUpdateKindPrep = "prep"
+	ItemUpdateKindWake = "wake"
+)
+
 // ItemUpdate records one in-place revision entry appended via `--update-existing` or WakePredicate wakeup.
 type ItemUpdate struct {
 	At           string `json:"at"`
 	Summary      string `json:"summary"`
 	Revision     int    `json:"revision"`
+	Kind         string `json:"kind,omitempty"`
 	SourceConvID string `json:"sourceConvId,omitempty"`
 	ThreadRef    string `json:"threadRef,omitempty"`
 	ItemRef      string `json:"itemRef,omitempty"`
@@ -1031,6 +1039,9 @@ func evaluateDeliveryInternal(existing []OutboxItem, cfg AttentionConfig, now ti
 			if !sameTrustPartition(prev, item) {
 				continue
 			}
+			if isNewInboundAfterActedHandled(prev, item) {
+				continue
+			}
 			if prev.DowngradedBy == "topic_cooldown" || prev.DowngradedBy == "semantic_dedup" || prev.DowngradedBy == "thread_cooldown" || prev.DowngradedBy == "entity_state_cooldown" || prev.DowngradedBy == "burst_coalesced" {
 				continue
 			}
@@ -1862,6 +1873,7 @@ func AddWithOptions(vaultDir string, item OutboxItem, opts AddOptions, now time.
 						At:       nowStr,
 						Summary:  uSum,
 						Revision: prev.Revision,
+						Kind:     ItemUpdateKindPrep,
 					})
 					prev.UpdatedAt = nowStr
 					evaluated = *prev
@@ -2241,6 +2253,173 @@ func CloseIfRevision(vaultDir, itemID string, expectedRev int, reason, resultSum
 			cur.DismissReason = strings.TrimSpace(reason)
 			cur.ActionResult = strings.TrimSpace(resultSummary)
 			cur.ActedAt = nowStr
+			cur.UpdatedAt = nowStr
+			closed = true
+			return SaveCanonicalUnlocked(vaultDir, existing)
+		}
+		return nil
+	})
+	return closed, err
+}
+
+// isNewInboundAfterActedHandled reports whether a tainted incoming item represents a genuinely new
+// reply on a thread whose prior card was explicitly closed as StatusActedHandled (RFC-0046 §2.1).
+// Never exempts StatusDismissed, StatusExpired, replayed/overlapping ProcessedItemIDs, or stale events.
+func isNewInboundAfterActedHandled(prev, item OutboxItem) bool {
+	if !item.Tainted || !prev.Tainted || prev.Status != StatusActedHandled {
+		return false
+	}
+	tk := taint.NormThreadKey(item.Connector, item.ThreadKey)
+	if tk == "" ||
+		!strings.EqualFold(strings.TrimSpace(prev.Connector), strings.TrimSpace(item.Connector)) ||
+		!strings.EqualFold(strings.TrimSpace(prev.Account), strings.TrimSpace(item.Account)) ||
+		taint.NormThreadKey(prev.Connector, prev.ThreadKey) != tk {
+		return false
+	}
+	incTS, okInc := store.ParseRFC3339(item.SourceEventAt)
+	if !okInc {
+		return false
+	}
+	actedRaw := strings.TrimSpace(prev.ActedAt)
+	if actedRaw == "" {
+		actedRaw = strings.TrimSpace(prev.UpdatedAt)
+	}
+	actedTS, okActed := store.ParseRFC3339(actedRaw)
+	if !okActed || !incTS.After(actedTS) {
+		return false
+	}
+	prevIDs := make(map[string]bool, len(prev.ProcessedItemIDs))
+	for _, pid := range prev.ProcessedItemIDs {
+		if s := strings.TrimSpace(pid); s != "" {
+			prevIDs[s] = true
+		}
+	}
+	hasIncoming := false
+	for _, pid := range item.ProcessedItemIDs {
+		s := strings.TrimSpace(pid)
+		if s == "" {
+			continue
+		}
+		hasIncoming = true
+		if prevIDs[s] {
+			return false
+		}
+	}
+	return hasIncoming
+}
+
+// InboundContentAt returns the RFC3339 watermark of the latest genuine inbound content on it:
+// max of SourceEventAt, inbound Updates[i].At (excluding synthetic "prep"/"wake" updates and legacy
+// "Woken automatically (" wakes), and CoalescedItems[i].CreatedAt — falling back to CreatedAt only
+// when all three are absent. Immune to LinkDraftOffer, SnoozeWithPredicate, UndoResolve, and Deep
+// Research prepFieldsOnly Revision increments (RFC-0046 §3.1).
+func InboundContentAt(it OutboxItem) string {
+	var bestTS time.Time
+	bestRaw := ""
+	consider := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		ts, ok := store.ParseRFC3339(raw)
+		if !ok {
+			return
+		}
+		if bestRaw == "" || ts.After(bestTS) {
+			bestTS = ts
+			if ts.Nanosecond() != 0 {
+				bestRaw = ts.UTC().Format(time.RFC3339Nano)
+			} else {
+				bestRaw = ts.UTC().Format(time.RFC3339)
+			}
+		}
+	}
+	consider(it.SourceEventAt)
+	for _, u := range it.Updates {
+		k := strings.ToLower(strings.TrimSpace(u.Kind))
+		if k == ItemUpdateKindPrep || k == ItemUpdateKindWake {
+			continue
+		}
+		if k == "" && strings.HasPrefix(strings.TrimSpace(u.Summary), "Woken automatically (") {
+			continue
+		}
+		consider(u.At)
+	}
+	for _, c := range it.CoalescedItems {
+		consider(c.CreatedAt)
+	}
+	if bestRaw == "" {
+		consider(it.CreatedAt)
+	}
+	return bestRaw
+}
+
+// HasInboundContentAfter reports whether it has genuine inbound content strictly newer than watermark.
+// Returns false when either timestamp is empty or unparseable.
+func HasInboundContentAfter(it OutboxItem, watermark string) bool {
+	wmTS, okWM := store.ParseRFC3339(watermark)
+	if !okWM {
+		return false
+	}
+	contentTS, okContent := store.ParseRFC3339(InboundContentAt(it))
+	if !okContent {
+		return false
+	}
+	return contentTS.After(wmTS)
+}
+
+// CloseIfFresh atomically marks itemID StatusActedHandled under RankOutbox = 60 iff the item is
+// still open, !HasInboundContentAfter(cur, maxContentAt), and hasPending(cur) is false (RFC-0046 §5.2).
+// Stamps AutoClosedAt and AutoClosedReason ONLY when autoClosedReason != "" (e.g. automatic 2A-Smart
+// "sidebar_archived:<slug>"), leaving them blank for explicit human closures so ClearedToday.Auto vs
+// ClearedToday.ByYou accounting stays exact. Fails closed when maxContentAt is empty or unparseable.
+func CloseIfFresh(vaultDir, itemID, maxContentAt, dismissReason, autoClosedReason, resultSummary string, hasPending func(OutboxItem) bool, now time.Time) (bool, error) {
+	itemID = strings.TrimSpace(itemID)
+	if strings.TrimSpace(vaultDir) == "" || itemID == "" {
+		return false, fmt.Errorf("outbox: vaultDir and itemID are required")
+	}
+	maxContentAt = strings.TrimSpace(maxContentAt)
+	if _, ok := store.ParseRFC3339(maxContentAt); !ok {
+		return false, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	closed := false
+	err := WithOutboxLock(vaultDir, func() error {
+		existing, err := LoadAllUnlocked(vaultDir)
+		if err != nil {
+			return err
+		}
+		for i := range existing {
+			if existing[i].ID != itemID {
+				continue
+			}
+			cur := &existing[i]
+			if isClosedOutboxStatus(cur.Status) {
+				return nil
+			}
+			if HasInboundContentAfter(*cur, maxContentAt) {
+				return nil
+			}
+			if hasPending != nil && hasPending(*cur) {
+				return nil
+			}
+			nowStr := now.UTC().Format(time.RFC3339)
+			cur.PrevStatus = cur.Status
+			cur.Status = StatusActedHandled
+			cur.DismissReason = strings.TrimSpace(dismissReason)
+			if acr := SanitizeAntiCue(autoClosedReason, 160); acr != "" {
+				cur.AutoClosedAt = nowStr
+				cur.AutoClosedReason = acr
+			} else {
+				cur.AutoClosedAt = ""
+				cur.AutoClosedReason = ""
+			}
+			cur.ActionResult = SanitizeAntiCue(resultSummary, 240)
+			cur.ActedAt = nowStr
+			cur.SnoozeUntil = ""
+			cur.WakePredicate = nil
 			cur.UpdatedAt = nowStr
 			closed = true
 			return SaveCanonicalUnlocked(vaultDir, existing)

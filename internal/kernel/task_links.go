@@ -14,14 +14,37 @@ import (
 )
 
 const (
-	taskLinksSchemaVersion = 1
+	taskLinksSchemaVersion = 2
 	maxTaskPins            = 200
 	maxTaskSuppress        = 200
 	maxRouteLedgerEntries  = 500
 	maxReaderSeenEntries   = 500
 	maxFiledRules          = 200
+	maxCardTaskLinks       = 500
 	routeLeaseTTL          = 30 * time.Second
+
+	LinkRelationSpawned = "spawned" // 1:1 dedicated task created by Start task
+	LinkRelationRouted  = "routed"  // N:1 existing task receiving Route to task
+
+	LinkStateActive   = "active"   // Live linkage governing In Progress & cascades
+	LinkStateSettled  = "settled"  // Terminal historical breadcrumb (shown in Work)
+	LinkStateUnlinked = "unlinked" // Owner-severed link (tombstones legacy SourceCardID fallback)
 )
+
+// CardTaskLink records one durable, zero-prose relationship between a Needs Me card and a Layer-1 task.
+// Strictly omits card Title, Summary, PrepSummary, Evidence, and route notes (RFC-0046 §3.1, RT-1 / MC-7).
+type CardTaskLink struct {
+	CardID        string `json:"cardId"`                  // outbox ID | "wait:<goal>:<id>" | "ws:<key>"
+	CardKind      string `json:"cardKind"`                // "ask" | "wait" | "workspace"
+	TaskSlug      string `json:"taskSlug"`                // owning Layer-1 ActiveTask.TaskSlug
+	Relation      string `json:"relation"`                // "spawned" | "routed"
+	CardContentAt string `json:"cardContentAt,omitempty"` // RFC3339 outbox.InboundContentAt watermark at spawn/last sync
+	CardStateSig  string `json:"cardStateSig,omitempty"`  // 12-hex SHA-256 of sorted NeedsOwner IDs for ws: cards
+	State         string `json:"state"`                   // "active" | "settled" | "unlinked"
+	CreatedAt     string `json:"createdAt"`               // RFC3339 UTC
+	UpdatedAt     string `json:"updatedAt"`               // RFC3339 UTC
+	SettledBy     string `json:"settledBy,omitempty"`     // task_completed | task_archived | sidebar_archived | sidebar_archived_idle | card_resolved | tier0_corroborated | compact_dormant | compact_dormant_idle | routed_to_task | unlinked
+}
 
 // TaskPin maps a canonical Ring-0 anchor (e.g. `thread:<conn>:<24-hex>`) to a single untainted work task.
 type TaskPin struct {
@@ -65,7 +88,8 @@ type FiledRule struct {
 }
 
 // TaskLinks persists RFC-0040 routing pins, suppressions, two-phase route ledger, readerSeen watermarks,
-// and TTL-bounded LATER filing rules at `<vault>/memory/task_links.json` under `RankTasks = 75`.
+// TTL-bounded LATER filing rules, and RFC-0046 zero-prose CardTaskLink lifecycle records at
+// `<vault>/memory/task_links.json` under `RankTasks = 75`.
 type TaskLinks struct {
 	SchemaVersion int                        `json:"schemaVersion"`
 	Pins          map[string]TaskPin         `json:"pins"`
@@ -73,6 +97,7 @@ type TaskLinks struct {
 	Ledger        []RouteEntry               `json:"ledger"`
 	ReaderSeen    map[string]ReaderSeenEntry `json:"readerSeen"`
 	FiledRules    []FiledRule                `json:"filedRules,omitempty"`
+	Links         []CardTaskLink             `json:"links,omitempty"`
 }
 
 func taskLinksPath(vaultDir string) string {
@@ -103,7 +128,7 @@ func loadTaskLinksUnlocked(vaultDir string) (TaskLinks, error) {
 	if err := json.Unmarshal(raw, &tl); err != nil {
 		return tl, err
 	}
-	if tl.SchemaVersion == 0 {
+	if tl.SchemaVersion < taskLinksSchemaVersion {
 		tl.SchemaVersion = taskLinksSchemaVersion
 	}
 	if tl.Pins == nil {
@@ -127,6 +152,9 @@ func LoadTaskLinks(vaultDir string) (TaskLinks, error) {
 }
 
 func saveTaskLinksUnlocked(vaultDir string, tl TaskLinks, tasks []ActiveTask, now time.Time) error {
+	if tl.SchemaVersion < taskLinksSchemaVersion {
+		tl.SchemaVersion = taskLinksSchemaVersion
+	}
 	pruneTaskLinks(&tl, tasks, now)
 	data, err := json.MarshalIndent(tl, "", "  ")
 	if err != nil {
@@ -235,6 +263,36 @@ func pruneTaskLinks(tl *TaskLinks, tasks []ActiveTask, now time.Time) {
 			kept = kept[len(kept)-maxFiledRules:]
 		}
 		tl.FiledRules = kept
+	}
+	// Prune CardTaskLink entries to maxCardTaskLinks, strictly never evicting State == "active".
+	if len(tl.Links) > maxCardTaskLinks {
+		active := make([]CardTaskLink, 0, len(tl.Links))
+		inactive := make([]CardTaskLink, 0, len(tl.Links))
+		for _, ln := range tl.Links {
+			if ln.State == LinkStateActive {
+				active = append(active, ln)
+			} else {
+				inactive = append(inactive, ln)
+			}
+		}
+		if len(active) >= maxCardTaskLinks {
+			tl.Links = active
+		} else {
+			keepInactive := maxCardTaskLinks - len(active)
+			if len(inactive) > keepInactive {
+				sort.SliceStable(inactive, func(i, j int) bool {
+					if inactive[i].UpdatedAt != inactive[j].UpdatedAt {
+						return inactive[i].UpdatedAt < inactive[j].UpdatedAt // oldest first
+					}
+					if inactive[i].CardID != inactive[j].CardID {
+						return inactive[i].CardID < inactive[j].CardID
+					}
+					return inactive[i].TaskSlug < inactive[j].TaskSlug
+				})
+				inactive = inactive[len(inactive)-keepInactive:]
+			}
+			tl.Links = append(active, inactive...)
+		}
 	}
 }
 
@@ -728,4 +786,429 @@ func UniqueTaskSlug(vaultDir, baseSlug, convID string) string {
 			return cand
 		}
 	}
+}
+
+func inferCardKindFromID(cardID string) string {
+	id := strings.TrimSpace(cardID)
+	switch {
+	case strings.HasPrefix(id, "wait:"):
+		return "wait"
+	case strings.HasPrefix(id, "ws:"):
+		return "workspace"
+	default:
+		return "ask"
+	}
+}
+
+func normalizeCardTaskLink(link CardTaskLink, now time.Time) (CardTaskLink, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := now.UTC().Format(time.RFC3339)
+	link.CardID = strings.TrimSpace(link.CardID)
+	link.TaskSlug = strings.TrimSpace(link.TaskSlug)
+	if link.CardID == "" || link.TaskSlug == "" {
+		return CardTaskLink{}, errors.New("task_links: cardId and taskSlug are required")
+	}
+	link.CardKind = strings.ToLower(strings.TrimSpace(link.CardKind))
+	if link.CardKind == "" {
+		link.CardKind = inferCardKindFromID(link.CardID)
+	}
+	link.Relation = strings.ToLower(strings.TrimSpace(link.Relation))
+	if link.Relation != LinkRelationSpawned && link.Relation != LinkRelationRouted {
+		return CardTaskLink{}, fmt.Errorf("task_links: invalid relation %q", link.Relation)
+	}
+	link.State = strings.ToLower(strings.TrimSpace(link.State))
+	if link.State == "" {
+		link.State = LinkStateActive
+	}
+	if link.State != LinkStateActive && link.State != LinkStateSettled && link.State != LinkStateUnlinked {
+		return CardTaskLink{}, fmt.Errorf("task_links: invalid state %q", link.State)
+	}
+	link.CardContentAt = strings.TrimSpace(link.CardContentAt)
+	link.CardStateSig = strings.TrimSpace(link.CardStateSig)
+	link.SettledBy = strings.TrimSpace(link.SettledBy)
+	if link.State == LinkStateActive {
+		link.SettledBy = ""
+	}
+	if strings.TrimSpace(link.CreatedAt) == "" {
+		link.CreatedAt = nowStr
+	}
+	link.UpdatedAt = nowStr
+	return link, nil
+}
+
+func upsertCardTaskLinkUnlocked(tl *TaskLinks, link CardTaskLink, now time.Time) (CardTaskLink, error) {
+	norm, err := normalizeCardTaskLink(link, now)
+	if err != nil {
+		return CardTaskLink{}, err
+	}
+	for i := range tl.Links {
+		if tl.Links[i].CardID == norm.CardID && tl.Links[i].TaskSlug == norm.TaskSlug {
+			if strings.TrimSpace(tl.Links[i].CreatedAt) != "" {
+				norm.CreatedAt = tl.Links[i].CreatedAt
+			}
+			tl.Links[i] = norm
+			return norm, nil
+		}
+	}
+	tl.Links = append(tl.Links, norm)
+	return norm, nil
+}
+
+// FindCardTaskLink returns the stored CardTaskLink for (cardID, taskSlug), if any.
+func (tl TaskLinks) FindCardTaskLink(cardID, taskSlug string) (CardTaskLink, bool) {
+	cid := strings.TrimSpace(cardID)
+	slug := strings.TrimSpace(taskSlug)
+	if cid == "" || slug == "" {
+		return CardTaskLink{}, false
+	}
+	for i := len(tl.Links) - 1; i >= 0; i-- {
+		if tl.Links[i].CardID == cid && tl.Links[i].TaskSlug == slug {
+			return tl.Links[i], true
+		}
+	}
+	return CardTaskLink{}, false
+}
+
+// IsCardTaskUnlinked reports whether (cardID, taskSlug) carries an explicit owner "unlinked" tombstone.
+func (tl TaskLinks) IsCardTaskUnlinked(cardID, taskSlug string) bool {
+	ln, ok := tl.FindCardTaskLink(cardID, taskSlug)
+	return ok && ln.State == LinkStateUnlinked
+}
+
+// IsCardTaskTombstoned reports whether an explicit non-active ("unlinked" or "settled") or non-spawned
+// CardTaskLink row supersedes the legacy ActiveTask.SourceCardID fallback for (cardID, taskSlug).
+func (tl TaskLinks) IsCardTaskTombstoned(cardID, taskSlug string) bool {
+	ln, ok := tl.FindCardTaskLink(cardID, taskSlug)
+	if !ok {
+		return false
+	}
+	return ln.State != LinkStateActive || ln.Relation != LinkRelationSpawned
+}
+
+// CardLinksForCard returns all stored CardTaskLink entries for cardID.
+func (tl TaskLinks) CardLinksForCard(cardID string) []CardTaskLink {
+	cid := strings.TrimSpace(cardID)
+	if cid == "" {
+		return nil
+	}
+	var out []CardTaskLink
+	for _, ln := range tl.Links {
+		if ln.CardID == cid {
+			out = append(out, ln)
+		}
+	}
+	return out
+}
+
+// CardLinksForTask returns all stored CardTaskLink entries for taskSlug.
+func (tl TaskLinks) CardLinksForTask(taskSlug string) []CardTaskLink {
+	slug := strings.TrimSpace(taskSlug)
+	if slug == "" {
+		return nil
+	}
+	var out []CardTaskLink
+	for _, ln := range tl.Links {
+		if ln.TaskSlug == slug {
+			out = append(out, ln)
+		}
+	}
+	return out
+}
+
+// UpsertCardTaskLink atomically inserts or updates a zero-prose CardTaskLink under RankTasks = 75.
+func UpsertCardTaskLink(vaultDir string, link CardTaskLink, now time.Time) (CardTaskLink, error) {
+	if strings.TrimSpace(vaultDir) == "" {
+		return CardTaskLink{}, errors.New("task_links: vaultDir is required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var saved CardTaskLink
+	err := withTasksLock(vaultDir, func() error {
+		tasks, _ := ListTasks(vaultDir)
+		tl, err := loadTaskLinksUnlocked(vaultDir)
+		if err != nil {
+			return err
+		}
+		saved, err = upsertCardTaskLinkUnlocked(&tl, link, now)
+		if err != nil {
+			return err
+		}
+		return saveTaskLinksUnlocked(vaultDir, tl, tasks, now)
+	})
+	return saved, err
+}
+
+// SettleCardTaskLinksForTask atomically transitions all active CardTaskLink entries for taskSlug
+// to State = "settled" with settledBy under RankTasks = 75.
+func SettleCardTaskLinksForTask(vaultDir, taskSlug, settledBy string, now time.Time) (int, error) {
+	slug := strings.TrimSpace(taskSlug)
+	settledBy = strings.TrimSpace(settledBy)
+	if strings.TrimSpace(vaultDir) == "" || slug == "" {
+		return 0, errors.New("task_links: vaultDir and taskSlug are required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := now.UTC().Format(time.RFC3339)
+	updated := 0
+	err := withTasksLock(vaultDir, func() error {
+		tasks, _ := ListTasks(vaultDir)
+		tl, err := loadTaskLinksUnlocked(vaultDir)
+		if err != nil {
+			return err
+		}
+		for i := range tl.Links {
+			if tl.Links[i].TaskSlug == slug && tl.Links[i].State == LinkStateActive {
+				tl.Links[i].State = LinkStateSettled
+				tl.Links[i].SettledBy = settledBy
+				tl.Links[i].UpdatedAt = nowStr
+				updated++
+			}
+		}
+		if updated == 0 {
+			return nil
+		}
+		return saveTaskLinksUnlocked(vaultDir, tl, tasks, now)
+	})
+	return updated, err
+}
+
+// SettleCardTaskLinksForCard atomically transitions all active CardTaskLink entries for cardID
+// (optionally filtered by relationFilter when non-empty) to State = "settled" under RankTasks = 75.
+func SettleCardTaskLinksForCard(vaultDir, cardID, settledBy, relationFilter string, now time.Time) (int, error) {
+	cid := strings.TrimSpace(cardID)
+	settledBy = strings.TrimSpace(settledBy)
+	rel := strings.ToLower(strings.TrimSpace(relationFilter))
+	if strings.TrimSpace(vaultDir) == "" || cid == "" {
+		return 0, errors.New("task_links: vaultDir and cardID are required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := now.UTC().Format(time.RFC3339)
+	updated := 0
+	err := withTasksLock(vaultDir, func() error {
+		tasks, _ := ListTasks(vaultDir)
+		tl, err := loadTaskLinksUnlocked(vaultDir)
+		if err != nil {
+			return err
+		}
+		for i := range tl.Links {
+			if tl.Links[i].CardID != cid || tl.Links[i].State != LinkStateActive {
+				continue
+			}
+			if rel != "" && tl.Links[i].Relation != rel {
+				continue
+			}
+			tl.Links[i].State = LinkStateSettled
+			tl.Links[i].SettledBy = settledBy
+			tl.Links[i].UpdatedAt = nowStr
+			updated++
+		}
+		if updated == 0 {
+			return nil
+		}
+		return saveTaskLinksUnlocked(vaultDir, tl, tasks, now)
+	})
+	return updated, err
+}
+
+// UnlinkCardTask atomically marks (cardID, taskSlug) — or, when taskSlug is empty, all active
+// spawned links and legacy SourceCardID tasks for cardID — as State = "unlinked" under RankTasks = 75.
+// Inserts an explicit "unlinked" tombstone when no row existed yet for a legacy SourceCardID task.
+func UnlinkCardTask(vaultDir, cardID, taskSlug string, now time.Time) (bool, error) {
+	cid := strings.TrimSpace(cardID)
+	slug := strings.TrimSpace(taskSlug)
+	if strings.TrimSpace(vaultDir) == "" || cid == "" {
+		return false, errors.New("task_links: vaultDir and cardID are required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := now.UTC().Format(time.RFC3339)
+	changed := false
+	err := withTasksLock(vaultDir, func() error {
+		tasks, _ := ListTasks(vaultDir)
+		tl, err := loadTaskLinksUnlocked(vaultDir)
+		if err != nil {
+			return err
+		}
+		seenSlug := make(map[string]bool)
+		for i := range tl.Links {
+			if tl.Links[i].CardID != cid {
+				continue
+			}
+			if slug != "" && tl.Links[i].TaskSlug != slug {
+				continue
+			}
+			if slug == "" && tl.Links[i].Relation != LinkRelationSpawned {
+				continue
+			}
+			seenSlug[tl.Links[i].TaskSlug] = true
+			if tl.Links[i].State != LinkStateUnlinked || tl.Links[i].SettledBy != "unlinked" {
+				tl.Links[i].State = LinkStateUnlinked
+				tl.Links[i].SettledBy = "unlinked"
+				tl.Links[i].UpdatedAt = nowStr
+				changed = true
+			}
+		}
+		if slug != "" {
+			if !seenSlug[slug] {
+				if _, uErr := upsertCardTaskLinkUnlocked(&tl, CardTaskLink{
+					CardID:    cid,
+					CardKind:  inferCardKindFromID(cid),
+					TaskSlug:  slug,
+					Relation:  LinkRelationSpawned,
+					State:     LinkStateUnlinked,
+					SettledBy: "unlinked",
+				}, now); uErr != nil {
+					return uErr
+				}
+				changed = true
+			}
+		} else {
+			for _, tk := range tasks {
+				if strings.TrimSpace(tk.SourceCardID) != cid {
+					continue
+				}
+				tkSlug := strings.TrimSpace(tk.TaskSlug)
+				if tkSlug == "" || seenSlug[tkSlug] {
+					continue
+				}
+				if _, uErr := upsertCardTaskLinkUnlocked(&tl, CardTaskLink{
+					CardID:    cid,
+					CardKind:  inferCardKindFromID(cid),
+					TaskSlug:  tkSlug,
+					Relation:  LinkRelationSpawned,
+					State:     LinkStateUnlinked,
+					SettledBy: "unlinked",
+				}, now); uErr != nil {
+					return uErr
+				}
+				seenSlug[tkSlug] = true
+				changed = true
+			}
+		}
+		if !changed {
+			return nil
+		}
+		return saveTaskLinksUnlocked(vaultDir, tl, tasks, now)
+	})
+	return changed, err
+}
+
+// BumpCardTaskLinkContentAt updates CardContentAt and/or CardStateSig on an active spawned link
+// (materializing an untombstoned legacy SourceCardID task if needed) under RankTasks = 75.
+// Returns (true, nil) when an active spawned link was updated, or (false, nil) when no active
+// spawned link exists for (cardID, taskSlug).
+func BumpCardTaskLinkContentAt(vaultDir, cardID, taskSlug, cardContentAt, cardStateSig string, now time.Time) (bool, error) {
+	cid := strings.TrimSpace(cardID)
+	slug := strings.TrimSpace(taskSlug)
+	cardContentAt = strings.TrimSpace(cardContentAt)
+	cardStateSig = strings.TrimSpace(cardStateSig)
+	if strings.TrimSpace(vaultDir) == "" || cid == "" || slug == "" {
+		return false, errors.New("task_links: vaultDir, cardID, and taskSlug are required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := now.UTC().Format(time.RFC3339)
+	bumped := false
+	err := withTasksLock(vaultDir, func() error {
+		tasks, _ := ListTasks(vaultDir)
+		tl, err := loadTaskLinksUnlocked(vaultDir)
+		if err != nil {
+			return err
+		}
+		for i := range tl.Links {
+			if tl.Links[i].CardID == cid && tl.Links[i].TaskSlug == slug {
+				if tl.Links[i].Relation != LinkRelationSpawned || tl.Links[i].State != LinkStateActive {
+					return nil
+				}
+				if inTS, okIn := store.ParseRFC3339(cardContentAt); okIn {
+					if curTS, okCur := store.ParseRFC3339(tl.Links[i].CardContentAt); !okCur || inTS.After(curTS) {
+						tl.Links[i].CardContentAt = cardContentAt
+					}
+				}
+				if cardStateSig != "" {
+					tl.Links[i].CardStateSig = cardStateSig
+				}
+				tl.Links[i].UpdatedAt = nowStr
+				bumped = true
+				return saveTaskLinksUnlocked(vaultDir, tl, tasks, now)
+			}
+		}
+		// Materialize untombstoned legacy ActiveTask.SourceCardID match when task is still live.
+		for _, tk := range tasks {
+			if strings.TrimSpace(tk.TaskSlug) != slug || strings.TrimSpace(tk.SourceCardID) != cid {
+				continue
+			}
+			st := tk.EffectiveStatus(now)
+			if st != "active" && st != "idle" {
+				return nil
+			}
+			if _, uErr := upsertCardTaskLinkUnlocked(&tl, CardTaskLink{
+				CardID:        cid,
+				CardKind:      inferCardKindFromID(cid),
+				TaskSlug:      slug,
+				Relation:      LinkRelationSpawned,
+				CardContentAt: cardContentAt,
+				CardStateSig:  cardStateSig,
+				State:         LinkStateActive,
+				CreatedAt:     tk.CreatedAt,
+			}, now); uErr != nil {
+				return uErr
+			}
+			bumped = true
+			return saveTaskLinksUnlocked(vaultDir, tl, tasks, now)
+		}
+		return nil
+	})
+	return bumped, err
+}
+
+// ReopenCardTaskLink restores a settled spawned CardTaskLink back to State = "active" under RankTasks = 75
+// (used by UndoCardTaskResolution, RFC-0046 §5.3 Step 4). Refuses to reopen "unlinked" tombstones or
+// non-spawned links.
+func ReopenCardTaskLink(vaultDir, cardID, taskSlug, cardContentAt string, now time.Time) (bool, error) {
+	cid := strings.TrimSpace(cardID)
+	slug := strings.TrimSpace(taskSlug)
+	cardContentAt = strings.TrimSpace(cardContentAt)
+	if strings.TrimSpace(vaultDir) == "" || cid == "" || slug == "" {
+		return false, errors.New("task_links: vaultDir, cardID, and taskSlug are required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := now.UTC().Format(time.RFC3339)
+	reopened := false
+	err := withTasksLock(vaultDir, func() error {
+		tasks, _ := ListTasks(vaultDir)
+		tl, err := loadTaskLinksUnlocked(vaultDir)
+		if err != nil {
+			return err
+		}
+		for i := range tl.Links {
+			if tl.Links[i].CardID == cid && tl.Links[i].TaskSlug == slug {
+				if tl.Links[i].Relation != LinkRelationSpawned || tl.Links[i].State != LinkStateSettled {
+					return nil
+				}
+				tl.Links[i].State = LinkStateActive
+				tl.Links[i].SettledBy = ""
+				if inTS, okIn := store.ParseRFC3339(cardContentAt); okIn {
+					if curTS, okCur := store.ParseRFC3339(tl.Links[i].CardContentAt); !okCur || inTS.After(curTS) {
+						tl.Links[i].CardContentAt = cardContentAt
+					}
+				}
+				tl.Links[i].UpdatedAt = nowStr
+				reopened = true
+				return saveTaskLinksUnlocked(vaultDir, tl, tasks, now)
+			}
+		}
+		return nil
+	})
+	return reopened, err
 }

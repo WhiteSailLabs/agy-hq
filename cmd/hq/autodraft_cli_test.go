@@ -318,3 +318,51 @@ func TestRFC0045OutboxAddActionKindFreezeAndS8Silence(t *testing.T) {
 		t.Fatalf("expected cross-thread append to freeze ActionKind=task, got %q", appended.ActionKind)
 	}
 }
+
+func TestRFC0046AutoDraftHonorsUnlinkedTombstone(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 22, 16, 0, 0, 0, time.UTC)
+
+	setupReplyableTestConnector(t, vaultDir, "work-mail", false)
+	_ = os.WriteFile(filepath.Join(vaultDir, "config.yaml"), []byte(
+		"proactive:\n  work_ahead_enabled: true\n  auto_draft_enabled: true\n  max_daily_auto_draft_spawns: 10\n",
+	), 0o600)
+
+	item := outbox.OutboxItem{
+		ID:          "ob-unlink-ad-1",
+		SourceSkill: "inbox-triage",
+		Tier:        outbox.TierInterrupt,
+		Tainted:     true,
+		Connector:   "work-mail",
+		Account:     "work",
+		ThreadKey:   "th-unlink-ad",
+		ActionKind:  outbox.ActionKindReply,
+		Title:       "Reply to Alex on PROJ-505",
+		Summary:     "Needs quick reply",
+	}
+
+	// Register live task with sticky SourceCardID == item.ID -> Gate 6 skips auto-draft.
+	if err := kernel.RegisterTask(vaultDir, kernel.ActiveTask{
+		TaskSlug:       "investigate-proj-505",
+		Title:          "Investigate PROJ-505",
+		Kind:           "task",
+		ConversationID: "conv-505",
+		SourceCardID:   item.ID,
+		Status:         "active",
+		CreatedAt:      now.Add(-15 * time.Minute).Format(time.RFC3339),
+		LastUpdatedAt:  now.Add(-5 * time.Minute).Format(time.RFC3339),
+	}); err != nil {
+		t.Fatalf("RegisterTask: %v", err)
+	}
+	if maybeEnqueueAutoDraft(vaultDir, item, false, false, now) {
+		t.Fatalf("expected Gate 6 to skip auto-draft while spawned task is actively linked")
+	}
+
+	// Unlink tombstones the sticky SourceCardID while task stays live -> auto-draft MUST now enqueue!
+	if changed, err := kernel.UnlinkCardTask(vaultDir, item.ID, "investigate-proj-505", now); err != nil || !changed {
+		t.Fatalf("UnlinkCardTask failed: changed=%v err=%v", changed, err)
+	}
+	if !maybeEnqueueAutoDraft(vaultDir, item, false, false, now) {
+		t.Fatalf("expected Gate 6 to allow auto-draft after UnlinkCardTask tombstones legacy SourceCardID")
+	}
+}

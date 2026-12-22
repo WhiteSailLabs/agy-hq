@@ -124,6 +124,20 @@ func spawnStartTaskWithWorkspace(vaultDir string, req webui.WorkspaceTaskSpawnRe
 		}); rErr == nil {
 			registered = true
 			registeredSlug = slug
+			if srcCard := strings.TrimSpace(req.SourceCardID); srcCard != "" {
+				contentAt := strings.TrimSpace(req.CardContentAt)
+				if contentAt == "" {
+					contentAt = createdAt
+				}
+				_, _ = kernel.UpsertCardTaskLink(vaultDir, kernel.CardTaskLink{
+					CardID:        srcCard,
+					TaskSlug:      slug,
+					Relation:      kernel.LinkRelationSpawned,
+					CardContentAt: contentAt,
+					CardStateSig:  strings.TrimSpace(req.CardStateSig),
+					State:         kernel.LinkStateActive,
+				}, time.Now().UTC())
+			}
 		}
 	}
 

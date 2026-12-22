@@ -400,11 +400,36 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 		}
 		_ = kernel.FinalizeRoute(vaultDir, id, rev, taskSlug, "accepted", "", readerConvID, plan.ThreadAnchor, canPin, finNow)
 
-		// Step 5: close card under RankOutbox = 60 only if Revision matches and no live pending proposal exists (F4).
-		pendNow, fwdNow := loadPendingSetAndForwards(vaultDir, finNow)
-		closed, _ := outbox.CloseIfRevision(vaultDir, id, rev, "routed_to_task", "Sent to "+taskSlug, func(cur outbox.OutboxItem) bool {
-			return needsme.HasPendingProposalRef(cur, pendNow, fwdNow)
-		}, finNow)
+		// Step 4b (RFC-0046 §5.1): if routing to an untainted task that owns an active 1:1 spawned
+		// link (re-promoted Send update or In Progress -> Send note), bump CardContentAt without
+		// closing the card; otherwise (for non-reader untainted tasks) upsert a zero-prose N:1
+		// "routed" CardTaskLink and proceed to Step 5 closure. Quarantined side-readers never
+		// receive Work-tab CardTaskLinks (matching canPin's !dec.IsReader guard).
+		contentAt := outbox.InboundContentAt(item)
+		bumpedSpawned := false
+		if !dec.IsReader {
+			bumpedSpawned, _ = kernel.BumpCardTaskLinkContentAt(vaultDir, id, taskSlug, contentAt, "", finNow)
+		}
+
+		closed := false
+		if !bumpedSpawned {
+			if !dec.IsReader {
+				_, _ = kernel.UpsertCardTaskLink(vaultDir, kernel.CardTaskLink{
+					CardID:        id,
+					CardKind:      "ask",
+					TaskSlug:      taskSlug,
+					Relation:      kernel.LinkRelationRouted,
+					CardContentAt: contentAt,
+					State:         kernel.LinkStateSettled,
+					SettledBy:     "routed_to_task",
+				}, finNow)
+			}
+			// Step 5: close card under RankOutbox = 60 only if Revision matches and no live pending proposal exists (F4).
+			pendNow, fwdNow := loadPendingSetAndForwards(vaultDir, finNow)
+			closed, _ = outbox.CloseIfRevision(vaultDir, id, rev, "routed_to_task", "Sent to "+taskSlug, func(cur outbox.OutboxItem) bool {
+				return needsme.HasPendingProposalRef(cur, pendNow, fwdNow)
+			}, finNow)
+		}
 		finishPreparedMutation(vaultDir, finNow)
 
 		prevStatus := item.Status
@@ -412,7 +437,12 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 			prevStatus = outbox.StatusPending
 		}
 		msg := "Sent to " + taskSlug
-		if len(raceLostProps) > 0 {
+		if bumpedSpawned {
+			msg = "Updated " + taskSlug
+			if len(raceLostProps) > 0 {
+				msg = "Updated " + taskSlug + " (draft already decided — refreshed)"
+			}
+		} else if len(raceLostProps) > 0 {
 			msg = "Sent to " + taskSlug + " (draft already decided — refreshed)"
 		} else if !closed {
 			msg = "Sent to " + taskSlug + " (card kept open — new update)"
@@ -423,6 +453,7 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 			"id":                 id,
 			"taskSlug":           taskSlug,
 			"cardKept":           !closed,
+			"spawnedUpdated":     bumpedSpawned,
 			"previousStatus":     prevStatus,
 			"pinned":             canPin,
 			"mode":               dec.Mode,

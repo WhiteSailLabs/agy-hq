@@ -594,8 +594,12 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 				if isSameDay(it.AutoClosedAt, todayStr, now.Location()) {
 					view.ClearedToday.Auto++
 				}
-			} else if st == outbox.StatusActedHandled && strings.TrimSpace(it.DismissReason) == "auto_resolved_by_followup" {
-				if isSameDay(it.ActedAt, todayStr, now.Location()) {
+			} else if st == outbox.StatusActedHandled && isAutoClearedActedHandled(it) {
+				closedAt := strings.TrimSpace(it.AutoClosedAt)
+				if closedAt == "" {
+					closedAt = it.ActedAt
+				}
+				if isSameDay(closedAt, todayStr, now.Location()) {
 					view.ClearedToday.Auto++
 				}
 			} else if st == outbox.StatusActedHandled || st == outbox.StatusDismissed || st == outbox.StatusPromoted {
@@ -767,6 +771,26 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 	}
 	view.ActionFeed = BuildActionFeed(view.SignGroups, view.Decide)
 	return view, nil
+}
+
+// isAutoClearedActedHandled classifies StatusActedHandled closures into ClearedToday.Auto vs
+// ClearedToday.ByYou (RFC-0046 §4.1): automatic Tier-0 follow-up and 2A-Smart sidebar archive
+// settlements count as Auto, while explicit human closures (Done, Route to task, Work -> Complete/Archive)
+// count as ByYou.
+func isAutoClearedActedHandled(it outbox.OutboxItem) bool {
+	dr := strings.ToLower(strings.TrimSpace(it.DismissReason))
+	if dr == "auto_resolved_by_followup" || dr == "sidebar_archived" {
+		return true
+	}
+	acr := strings.ToLower(strings.TrimSpace(it.AutoClosedReason))
+	if acr == "" {
+		return false
+	}
+	if strings.HasPrefix(acr, "task_completed:") || strings.HasPrefix(acr, "task_archived:") ||
+		strings.HasPrefix(acr, "linked_task_completed:") || strings.HasPrefix(acr, "linked_task_archived:") {
+		return false
+	}
+	return true
 }
 
 // ActionFeedOrBuild returns v.ActionFeed when pre-populated, or lazily synthesizes it from

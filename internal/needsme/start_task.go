@@ -1,6 +1,8 @@
 package needsme
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/url"
 	"sort"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/store"
+	"github.com/zjshen14/agy-hq/internal/workspace"
 )
 
 // StartTaskRef is a server-validated structured reference chip eligible for inclusion in a
@@ -288,11 +291,11 @@ func ExtractStartTaskRefs(it outbox.OutboxItem, matchURL func(rawAnchor string) 
 	return out
 }
 
-// FindLiveTaskBySourceCard returns the deterministic live untainted task launched from cardID
-// (active or idle, non-archived/completed/cancelled/fenced, non-reader). When multiple live tasks
-// share SourceCardID (via overflow "Start another task"), the most recently updated live task wins
-// with tie-break by TaskSlug ascending (RFC-0042 §3.1 item 5).
-func FindLiveTaskBySourceCard(tasks []kernel.ActiveTask, cardID string, now time.Time) *kernel.ActiveTask {
+// FindActiveSpawnedTask returns the deterministic live untainted spawned task for cardID,
+// honoring explicit CardTaskLink rows in task_links.json — including "unlinked" and "settled"
+// tombstones that supersede the legacy sticky ActiveTask.SourceCardID fallback (RFC-0046 §3.2).
+// When multiple live spawned tasks exist, the most recently updated wins (tie-break TaskSlug ascending).
+func FindActiveSpawnedTask(tasks []kernel.ActiveTask, tl kernel.TaskLinks, cardID string, now time.Time) *kernel.ActiveTask {
 	cardID = strings.TrimSpace(cardID)
 	if cardID == "" || len(tasks) == 0 {
 		return nil
@@ -300,12 +303,15 @@ func FindLiveTaskBySourceCard(tasks []kernel.ActiveTask, cardID string, now time
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	explicitActive := make(map[string]bool)
+	for _, ln := range tl.Links {
+		if ln.CardID == cardID && ln.Relation == kernel.LinkRelationSpawned && ln.State == kernel.LinkStateActive {
+			explicitActive[ln.TaskSlug] = true
+		}
+	}
 	var best *kernel.ActiveTask
 	for i := range tasks {
 		tk := tasks[i]
-		if strings.TrimSpace(tk.SourceCardID) != cardID {
-			continue
-		}
 		if tk.EffectiveKind() != "task" || tk.Ephemeral {
 			continue
 		}
@@ -316,12 +322,29 @@ func FindLiveTaskBySourceCard(tasks []kernel.ActiveTask, cardID string, now time
 		if st != "active" && st != "idle" {
 			continue
 		}
+		linked := explicitActive[tk.TaskSlug]
+		if !linked {
+			if strings.TrimSpace(tk.SourceCardID) != cardID {
+				continue
+			}
+			if tl.IsCardTaskTombstoned(cardID, tk.TaskSlug) {
+				continue
+			}
+		}
 		if best == nil || tk.LastUpdatedAt > best.LastUpdatedAt || (tk.LastUpdatedAt == best.LastUpdatedAt && tk.TaskSlug < best.TaskSlug) {
 			cp := tk
 			best = &cp
 		}
 	}
 	return best
+}
+
+// FindLiveTaskBySourceCard returns the deterministic live untainted task launched from cardID
+// (active or idle, non-archived/completed/cancelled/fenced, non-reader). When multiple live tasks
+// share SourceCardID (via overflow "Start another task"), the most recently updated live task wins
+// with tie-break by TaskSlug ascending (RFC-0042 §3.1 item 5).
+func FindLiveTaskBySourceCard(tasks []kernel.ActiveTask, cardID string, now time.Time) *kernel.ActiveTask {
+	return FindActiveSpawnedTask(tasks, kernel.TaskLinks{}, cardID, now)
 }
 
 // StartTaskTrustTier classifies an outbox item into RFC-0042 §3.1's 3-tier popover trust classes:
@@ -348,4 +371,31 @@ func CanAutoPinThreadTask(it outbox.OutboxItem, threadAnchor string, targetTask 
 	}
 	emitter := outbox.EffectiveEmitterClass(it)
 	return it.Tainted || emitter == "daemon"
+}
+
+// ComputeWorkspaceNeedIDsSig returns a 12-hex SHA-256 digest of the sorted unique NeedsOwner change IDs
+// on se, or "" when se has no NeedsOwner changes (RFC-0046 §3.1 / §4.2).
+func ComputeWorkspaceNeedIDsSig(se *workspace.SurfaceEntry) string {
+	if se == nil || len(se.Changes) == 0 {
+		return ""
+	}
+	seen := make(map[string]bool, len(se.Changes))
+	var ids []string
+	for _, ch := range se.Changes {
+		if !ch.NeedsOwner {
+			continue
+		}
+		id := strings.TrimSpace(ch.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	sort.Strings(ids)
+	sum := sha256.Sum256([]byte(strings.Join(ids, "\n")))
+	return hex.EncodeToString(sum[:6])
 }

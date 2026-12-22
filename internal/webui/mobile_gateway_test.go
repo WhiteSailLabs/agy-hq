@@ -17,7 +17,11 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
+	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/mobile"
+	"github.com/zjshen14/agy-hq/internal/needsme"
+	"github.com/zjshen14/agy-hq/internal/outbox"
+	"github.com/zjshen14/agy-hq/internal/workspace"
 )
 
 func buildTestCOSEES256(pub *ecdsa.PublicKey) []byte {
@@ -484,5 +488,159 @@ func TestMobileSanitizeScrubsStartTaskWorkspaceKeysAndResolvesOpaqueRef(t *testi
 	_, resolvedRepo, _, ok := resolveStartTaskWorkspace(vaultDir, opaqueKey, time.Now())
 	if !ok || resolvedRepo != parentRepo {
 		t.Fatalf("expected resolveStartTaskWorkspace(%q) -> %q, got ok=%v repo=%q", opaqueKey, parentRepo, ok, resolvedRepo)
+	}
+}
+
+func TestMobileSanitizeDeepCopiesAndScrubsTasksDecideAndFiledUpdates(t *testing.T) {
+	parentDir := t.TempDir()
+	vaultDir := filepath.Join(parentDir, "vault-root")
+	wtPrimary := filepath.Join(vaultDir, "worktrees", "feature-a")
+	wtSecondary := filepath.Join(vaultDir, "worktrees", "feature-b")
+	repoPath := filepath.Join(parentDir, "sample-repo")
+	wsRoot := filepath.Join(parentDir, "ws-provider", "proj-1")
+	wsWorkDir := filepath.Join(wsRoot, "sub")
+
+	inItem := outbox.OutboxItem{
+		ID:           "ob-decide-1",
+		Title:        "Review patch in " + vaultDir + "/notes.md",
+		Summary:      "Summary referencing " + vaultDir + "/secret.txt",
+		InShort:      "Short " + vaultDir,
+		PrepSummary:  "Prep " + vaultDir,
+		WhyNow:       "Why " + vaultDir,
+		BriefRelPath: "briefs/ob-decide-1.html",
+		Updates:      []outbox.ItemUpdate{{Revision: 2, At: "2026-12-22T01:00:00Z", Summary: "Updated " + vaultDir}},
+	}
+	inFiled := needsme.ItemEntry{
+		Item: outbox.OutboxItem{
+			ID:           "ob-filed-1",
+			Title:        "Filed notice at " + vaultDir + "/log.txt",
+			Summary:      "Sensitive filed body at " + vaultDir + "/body.txt",
+			InShort:      "Short filed " + vaultDir,
+			PrepSummary:  "Prep filed " + vaultDir,
+			BriefRelPath: "briefs/ob-filed-1.html",
+		},
+		CleanWhyNow:    "Filed why " + vaultDir,
+		Recommendation: "Rec " + vaultDir,
+		LatestUpdate:   &outbox.ItemUpdate{Revision: 2, At: "2026-12-22T01:05:00Z", Summary: "Latest filed " + vaultDir},
+	}
+	inWS := workspace.SurfaceEntry{
+		Key:         "acme/ws:" + vaultDir + "/k",
+		WorkspaceID: "ws-1",
+		Root:        wsRoot,
+		WorkDir:     wsWorkDir,
+		Summary:     "Workspace summary at " + vaultDir,
+		Changes:     []workspace.SurfaceChange{{ID: "PR-9", Title: "Change touching " + vaultDir}},
+	}
+	in := DashboardState{
+		VaultDir: vaultDir,
+		Tasks: []kernel.ActiveTask{
+			{
+				TaskSlug:     "task-alpha",
+				Title:        "[Task:core] Fix " + vaultDir + "/cfg.yaml",
+				WorktreeDir:  wtPrimary,
+				WorktreeDirs: []string{wtPrimary, wtSecondary},
+				RepoRoot:     repoPath,
+				LastSummary:  "Edited " + vaultDir + "/file.go cleanly",
+				Status:       "active",
+				Workspaces: []workspace.Binding{
+					{Key: "prov:" + vaultDir, Provider: "prov", Root: wsRoot, WorkDir: wsWorkDir, Role: workspace.RolePrimary},
+				},
+			},
+		},
+		NeedsMeView: needsme.View{
+			Decide: []needsme.Card{
+				{
+					ID:             "ob-decide-1",
+					Kind:           "ask",
+					Title:          "Decide card " + vaultDir,
+					Recommendation: "Recommend " + vaultDir,
+					Body:           "Body " + vaultDir,
+					WhyNow:         "WhyNow " + vaultDir,
+					MatchSummary:   "Matched " + vaultDir,
+					LatestUpdate:   &outbox.ItemUpdate{Revision: 2, Summary: "Upd " + vaultDir},
+					Updates:        []outbox.ItemUpdate{{Revision: 2, Summary: "Upd " + vaultDir}},
+					Item:           &inItem,
+					Workspace:      &inWS,
+					InFlight:       &needsme.InFlightInfo{Kind: "draft_reply", Status: "failed", Error: "err at " + vaultDir},
+				},
+			},
+			FiledUpdates: map[string][]needsme.ItemEntry{
+				"task-alpha": {inFiled},
+			},
+		},
+		NeedsMe: &NeedsMeClientPayload{
+			FiledUpdates: map[string][]needsme.ItemEntry{
+				"task-alpha": {inFiled},
+			},
+		},
+	}
+
+	// 1. Standard mobile mode: paths scrubbed/relativized, BriefRelPath cleared, LastSummary scrubbed, desktop state untouched.
+	std := SanitizeStateForMobile(in, vaultDir, mobile.DefaultConfig(), false)
+	if len(std.Tasks) != 1 {
+		t.Fatalf("expected 1 sanitized task, got %d", len(std.Tasks))
+	}
+	tk := std.Tasks[0]
+	for _, field := range []string{tk.Title, tk.WorktreeDir, tk.RepoRoot, tk.LastSummary, tk.WorktreeDirs[0], tk.WorktreeDirs[1], tk.Workspaces[0].Key, tk.Workspaces[0].Root, tk.Workspaces[0].WorkDir} {
+		if strings.Contains(field, vaultDir) || strings.Contains(field, parentDir) {
+			t.Fatalf("MC-7 violation: sanitized task leaked host path in %q", field)
+		}
+	}
+	if tk.WorktreeDir != "<vault>/worktrees/feature-a" || tk.WorktreeDirs[1] != "<vault>/worktrees/feature-b" {
+		t.Fatalf("expected relativized vault worktrees, got %q / %v", tk.WorktreeDir, tk.WorktreeDirs)
+	}
+	if tk.RepoRoot != "sample-repo" || tk.Workspaces[0].Root != "proj-1" || tk.Workspaces[0].WorkDir != "sub" {
+		t.Fatalf("expected basename-relativized external paths, got repo=%q ws=%+v", tk.RepoRoot, tk.Workspaces[0])
+	}
+	if !strings.Contains(tk.LastSummary, "<vault>/file.go") {
+		t.Fatalf("expected scrubbed non-strict LastSummary, got %q", tk.LastSummary)
+	}
+
+	dc := std.NeedsMeView.Decide[0]
+	for _, field := range []string{dc.Title, dc.Recommendation, dc.Body, dc.WhyNow, dc.MatchSummary, dc.LatestUpdate.Summary, dc.Updates[0].Summary, dc.Item.Title, dc.Item.Summary, dc.Workspace.Key, dc.Workspace.Root, dc.Workspace.WorkDir, dc.Workspace.Summary, dc.Workspace.Changes[0].Title, dc.InFlight.Error} {
+		if strings.Contains(field, vaultDir) || strings.Contains(field, parentDir) {
+			t.Fatalf("MC-7 violation: sanitized Decide card leaked host path in %q", field)
+		}
+	}
+	if dc.Item.BriefRelPath != "" {
+		t.Fatalf("MC-7 violation: expected Decide Item.BriefRelPath cleared, got %q", dc.Item.BriefRelPath)
+	}
+	if len(std.NeedsMeView.ActionFeed) != 1 || std.NeedsMeView.ActionFeed[0].Card == nil || strings.Contains(std.NeedsMeView.ActionFeed[0].Card.Title, vaultDir) {
+		t.Fatalf("expected ActionFeed rebuilt from sanitized Decide copy, got %+v", std.NeedsMeView.ActionFeed)
+	}
+	for _, fuMap := range []map[string][]needsme.ItemEntry{std.NeedsMeView.FiledUpdates, std.NeedsMe.FiledUpdates} {
+		fu := fuMap["task-alpha"][0]
+		if strings.Contains(fu.Item.Title, vaultDir) || strings.Contains(fu.Item.Summary, vaultDir) || strings.Contains(fu.CleanWhyNow, vaultDir) || strings.Contains(fu.LatestUpdate.Summary, vaultDir) {
+			t.Fatalf("MC-7 violation: FiledUpdates leaked host path: %+v", fu)
+		}
+		if fu.Item.BriefRelPath != "" {
+			t.Fatalf("MC-7 violation: expected FiledUpdates BriefRelPath cleared, got %q", fu.Item.BriefRelPath)
+		}
+	}
+
+	// Verify zero in-place mutation of original Desktop DashboardState!
+	if in.Tasks[0].WorktreeDir != wtPrimary || in.Tasks[0].WorktreeDirs[1] != wtSecondary || in.Tasks[0].Workspaces[0].Root != wsRoot {
+		t.Fatalf("SanitizeStateForMobile mutated input Tasks in place: %+v", in.Tasks[0])
+	}
+	if in.NeedsMeView.Decide[0].Item.BriefRelPath != "briefs/ob-decide-1.html" || in.NeedsMeView.Decide[0].Workspace.Root != wsRoot || !strings.Contains(in.NeedsMeView.Decide[0].LatestUpdate.Summary, vaultDir) {
+		t.Fatalf("SanitizeStateForMobile mutated input Decide in place: %+v", in.NeedsMeView.Decide[0])
+	}
+	if in.NeedsMe.FiledUpdates["task-alpha"][0].Item.BriefRelPath != "briefs/ob-filed-1.html" || !strings.Contains(in.NeedsMe.FiledUpdates["task-alpha"][0].Item.Summary, vaultDir) {
+		t.Fatalf("SanitizeStateForMobile mutated input FiledUpdates in place: %+v", in.NeedsMe.FiledUpdates["task-alpha"][0])
+	}
+
+	// 2. strict_redacted mode: blanks Tasks[].LastSummary and FiledUpdates bodies/snippets while preserving desktop input.
+	strict := SanitizeStateForMobile(in, vaultDir, mobile.DefaultConfig(), true)
+	if strict.Tasks[0].LastSummary != "" {
+		t.Fatalf("MC-7 strict_redacted violation: expected blank Task.LastSummary, got %q", strict.Tasks[0].LastSummary)
+	}
+	for _, fuMap := range []map[string][]needsme.ItemEntry{strict.NeedsMeView.FiledUpdates, strict.NeedsMe.FiledUpdates} {
+		fu := fuMap["task-alpha"][0]
+		if fu.Item.Summary != "" || fu.Item.InShort != "" || fu.Item.PrepSummary != "" || fu.CleanWhyNow != "" || fu.Recommendation != "" || fu.LatestUpdate != nil {
+			t.Fatalf("MC-7 strict_redacted violation: expected FiledUpdates body redacted, got %+v", fu)
+		}
+	}
+	if !strings.Contains(in.Tasks[0].LastSummary, vaultDir) {
+		t.Fatalf("strict_redacted mutated desktop Task.LastSummary in place: %q", in.Tasks[0].LastSummary)
 	}
 }

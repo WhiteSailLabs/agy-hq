@@ -1251,7 +1251,7 @@ func deriveViewRouting(
 	// 2. DECIDE lane: Cases A, B1, B2, B3, C, D, E (RFC-0042 §2.1, strict 1 primary + <=1 secondary + 0 duplicate verbs).
 	for ci := range view.Decide {
 		card := &view.Decide[ci]
-		startedTask := FindLiveTaskBySourceCard(tasks, card.ID, now)
+		startedTask := FindActiveSpawnedTask(tasks, tl, card.ID, now)
 		if startedTask != nil {
 			card.ActiveTaskSlug = startedTask.TaskSlug
 			card.ActiveTaskConvID = startedTask.ConversationID
