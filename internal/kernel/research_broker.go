@@ -441,7 +441,7 @@ func SubmitResearchRequest(ctx context.Context, vaultDir, convID, verbID string,
 	reqID := fmt.Sprintf("req-%d-%s", time.Now().UTC().UnixMilli(), store.RandomHex(8))
 	nonce := store.RandomHex(16)
 
-	if !IsDaemonActiveFast(vaultDir) {
+	if !IsDaemonActiveForResearchBroker(vaultDir, time.Now().UTC()) {
 		return ResearchRPCResponse{
 			ReqID:     reqID,
 			ConvID:    convID,
@@ -528,7 +528,7 @@ func SubmitResearchRequest(ctx context.Context, vaultDir, convID, verbID string,
 		}
 
 		elapsed := time.Since(started)
-		if !IsDaemonActiveFast(vaultDir) {
+		if !IsDaemonActiveForResearchBroker(vaultDir, time.Now().UTC()) {
 			_ = os.Remove(reqPath)
 			_ = os.Remove(respPath)
 			return ResearchRPCResponse{

@@ -126,6 +126,36 @@ func TestResearchBrokerOfflineAndHandshakeTimeout(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("expected unclaimed req/ file cleaned up after handshake timeout, found %d", len(entries))
 	}
+
+	// 3. PID-namespace sandbox simulation: non-existent PID in daemon.json + fresh heartbeat
+	// MUST proceed to the spool (allowing live host broker to claim), while stale heartbeat fails fast.
+	now := time.Now().UTC()
+	freshState, _ := json.Marshal(daemonState{
+		PID:               999999999,
+		Addr:              "127.0.0.1:4242",
+		StartedAt:         now.Add(-2 * time.Minute).Format(time.RFC3339),
+		LastCronTickAt:    now.Add(-30 * time.Second).Format(time.RFC3339),
+		LastWakeOrStartAt: now.Add(-2 * time.Minute).Format(time.RFC3339),
+	})
+	if err := os.WriteFile(daemonStatePath(vaultDir), freshState, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !IsDaemonActiveForResearchBroker(vaultDir, now) {
+		t.Fatalf("expected fresh daemon.json heartbeat to pass PID-namespace liveness check")
+	}
+	staleState, _ := json.Marshal(daemonState{
+		PID:               999999999,
+		Addr:              "127.0.0.1:4242",
+		StartedAt:         now.Add(-30 * time.Minute).Format(time.RFC3339),
+		LastCronTickAt:    now.Add(-15 * time.Minute).Format(time.RFC3339),
+		LastWakeOrStartAt: now.Add(-30 * time.Minute).Format(time.RFC3339),
+	})
+	if err := os.WriteFile(daemonStatePath(vaultDir), staleState, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if IsDaemonActiveForResearchBroker(vaultDir, now) {
+		t.Fatalf("expected stale daemon.json heartbeat (>5m) with dead PID to return false")
+	}
 }
 
 func TestResearchBrokerFullRoundTripTruncationFenceAndEnvSanitization(t *testing.T) {

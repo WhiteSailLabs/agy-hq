@@ -825,6 +825,42 @@ func IsDaemonActiveFast(vaultDir string) bool {
 	return isProcessAlive(st.PID)
 }
 
+const researchBrokerHeartbeatFreshWindow = 5 * time.Minute
+
+// IsDaemonActiveForResearchBroker checks whether the host daemon is reachable via the research_rpc
+// spool. Outside PID namespaces it verifies the recorded PID directly; inside isolated Linux PID
+// namespaces (where syscall.Kill(hostPID, 0) returns ESRCH), it falls back to a fresh daemon.json
+// heartbeat (<= 5m) and lets the 1.5s spool handshake confirm live broker consumption.
+func IsDaemonActiveForResearchBroker(vaultDir string, now time.Time) bool {
+	data, err := os.ReadFile(daemonStatePath(vaultDir))
+	if err != nil {
+		return false
+	}
+	var st daemonState
+	if json.Unmarshal(data, &st) != nil || st.PID <= 0 {
+		return false
+	}
+	if isProcessAlive(st.PID) {
+		return true
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	var latest time.Time
+	for _, raw := range []string{st.LastCronTickAt, st.LastWakeOrStartAt, st.StartedAt} {
+		if ts, ok := parseHealthTime(raw); ok && ts.After(latest) {
+			latest = ts
+		}
+	}
+	if latest.IsZero() {
+		return false
+	}
+	age := now.Sub(latest)
+	return age <= researchBrokerHeartbeatFreshWindow && age >= -researchBrokerHeartbeatFreshWindow
+}
+
 // ParseSystemdSupervisorProps evaluates `systemctl --user show agy-hq.service` key=value output
 // against the active daemon.json PID to surface crash-loops (`NRestarts`), `failed`/`auto-restart`
 // states, and split-brain daemon ownership (`MainPID != runningPID`).
