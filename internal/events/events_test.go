@@ -1,10 +1,16 @@
 package events
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zjshen14/agy-hq/internal/store"
 )
 
 func TestEventInboxSerializationBatchingAndCrashRetry(t *testing.T) {
@@ -297,5 +303,178 @@ func TestSpawnTokenHashClearedOnLeaseExpiryDeferralAndRetry(t *testing.T) {
 	listAfterRetry, err := List(vault2, "", false, 0)
 	if err != nil || len(listAfterRetry) != 1 || listAfterRetry[0].SpawnTokenHash != "" {
 		t.Fatalf("expected SpawnTokenHash cleared after archived Retry(), got %+v (%v)", listAfterRetry, err)
+	}
+}
+
+func TestArchivedTailChunkReaderAndLockFreeHistory(t *testing.T) {
+	vaultDir := t.TempDir()
+	archPath := archiveEventsPath(vaultDir)
+	if err := os.MkdirAll(filepath.Dir(archPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write >160 KiB of archived events (>2 full 64 KiB tail chunks) so lines span chunk boundaries.
+	const totalLines = 180
+	pad := strings.Repeat("x", 900)
+	targetAutoConv := "AaBbCcDd-1111-4222-8333-444455556666"
+	targetSilentConv := "EeFf0011-2222-4333-8444-555566667777"
+	sessionOnlyConv := "99998888-7777-4666-8555-444433332222"
+
+	var sb strings.Builder
+	for i := 0; i < totalLines; i++ {
+		ev := Event{
+			ID:        fmt.Sprintf("evt-arch-%04d", i),
+			CreatedAt: "2026-12-20T00:00:00Z",
+			UpdatedAt: "2026-12-20T00:01:00Z",
+			Source:    "connector:gmail",
+			ScopeKey:  "watch:triage",
+			Title:     fmt.Sprintf("Event %d", i),
+			Prompt:    pad,
+			Status:    StatusDone,
+		}
+		switch i {
+		case 120:
+			ev.LeaseConvID = targetAutoConv
+		case 145:
+			ev.LeaseConvID = targetSilentConv
+			ev.Metadata = map[string]string{"delivery": "silent_ledger"}
+		case 150:
+			// Interactive SessionID-targeted wake must NOT count as [Auto].
+			ev.SessionID = sessionOnlyConv
+			ev.LeaseConvID = sessionOnlyConv
+		}
+		b, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sb.Write(b)
+		if i < totalLines-1 {
+			sb.WriteByte('\n')
+		}
+		// Insert an occasional blank line to verify blank-line skipping in reverse scan.
+		if i == 176 {
+			sb.WriteString("\n   \n")
+		}
+	}
+	if err := os.WriteFile(archPath, []byte(sb.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. readArchivedTailUnlocked returns exact chronological tail across chunk boundaries.
+	tail5 := readArchivedTailUnlocked(vaultDir, 5)
+	if len(tail5) != 5 {
+		t.Fatalf("expected 5 tail events, got %d", len(tail5))
+	}
+	for idx, wantNum := range []int{175, 176, 177, 178, 179} {
+		wantID := fmt.Sprintf("evt-arch-%04d", wantNum)
+		if tail5[idx].ID != wantID {
+			t.Fatalf("tail5[%d].ID = %q, want %q", idx, tail5[idx].ID, wantID)
+		}
+	}
+
+	// 2. HasAutoConversationInHistory & HasSilentDeliveryForConversation MUST succeed lock-free
+	//    while another goroutine holds RankEvents exclusively (no deadlock / no lock wait).
+	lockHeld := make(chan struct{})
+	releaseLock := make(chan struct{})
+	lockDone := make(chan error, 1)
+	go func() {
+		lockDone <- store.With(context.Background(), store.RankEvents, lockFilePath(vaultDir), func(_ context.Context) error {
+			close(lockHeld)
+			<-releaseLock
+			return nil
+		})
+	}()
+	<-lockHeld
+
+	checkDone := make(chan struct{})
+	go func() {
+		defer close(checkDone)
+		if !HasAutoConversationInHistory(vaultDir, strings.ToLower(targetAutoConv)) {
+			t.Errorf("expected case-insensitive HasAutoConversationInHistory=true for %s", targetAutoConv)
+		}
+		if HasAutoConversationInHistory(vaultDir, sessionOnlyConv) {
+			t.Errorf("expected SessionID-targeted event not classified as [Auto]")
+		}
+		if HasAutoConversationInHistory(vaultDir, "00000000-0000-4000-8000-000000000000") {
+			t.Errorf("expected unknown convID to return false")
+		}
+		if evID, ok := HasSilentDeliveryForConversation(vaultDir, strings.ToLower(targetSilentConv)); !ok || evID != "evt-arch-0145" {
+			t.Errorf("expected HasSilentDeliveryForConversation=(evt-arch-0145, true), got (%q, %v)", evID, ok)
+		}
+	}()
+
+	select {
+	case <-checkDone:
+	case <-time.After(3 * time.Second):
+		close(releaseLock)
+		t.Fatalf("HasAutoConversationInHistory / HasSilentDeliveryForConversation blocked while RankEvents lock was held")
+	}
+	close(releaseLock)
+	if err := <-lockDone; err != nil {
+		t.Fatalf("store.With(RankEvents): %v", err)
+	}
+}
+
+func TestSummaryStatsActiveLeasedWatcherCount(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 22, 0, 3, 29, 0, time.UTC)
+
+	active := []Event{
+		{
+			// 1. Fresh non-expired watcher lease -> MUST count in ActiveLeasedWatcherCount.
+			ID:             "evt-watch-active",
+			CreatedAt:      now.Add(-3 * time.Minute).Format(time.RFC3339),
+			Source:         "connector:gmail",
+			ScopeKey:       "watch:triage",
+			Status:         StatusLeased,
+			LeasedAt:       now.Add(-3 * time.Minute).Format(time.RFC3339),
+			LeaseExpiresAt: now.Add(12 * time.Minute).Format(time.RFC3339),
+			LeaseConvID:    "conv-active-1",
+		},
+		{
+			// 2. Expired watcher lease -> MUST NOT count.
+			ID:             "evt-watch-expired",
+			CreatedAt:      now.Add(-25 * time.Minute).Format(time.RFC3339),
+			Source:         "connector:gchat",
+			ScopeKey:       "watch:triage",
+			Status:         StatusLeased,
+			LeasedAt:       now.Add(-20 * time.Minute).Format(time.RFC3339),
+			LeaseExpiresAt: now.Add(-2 * time.Minute).Format(time.RFC3339),
+			LeaseConvID:    "conv-expired-2",
+		},
+		{
+			// 3. Runaway watcher lease exceeding DefaultAutoMaxRuntime (45m) -> MUST NOT count.
+			ID:             "evt-watch-maxruntime",
+			CreatedAt:      now.Add(-55 * time.Minute).Format(time.RFC3339),
+			Source:         "connector:gmail",
+			ScopeKey:       "watch:triage",
+			Status:         StatusLeased,
+			LeasedAt:       now.Add(-50 * time.Minute).Format(time.RFC3339),
+			LeaseExpiresAt: now.Add(10 * time.Minute).Format(time.RFC3339),
+			LeaseConvID:    "conv-runaway-3",
+		},
+		{
+			// 4. Active non-watcher leased event -> MUST NOT count in ActiveLeasedWatcherCount.
+			ID:             "evt-dream-active",
+			CreatedAt:      now.Add(-5 * time.Minute).Format(time.RFC3339),
+			Source:         "gatekeeper",
+			ScopeKey:       "gatekeeper:sleep-consolidate",
+			Skill:          "sleep-consolidate",
+			Status:         StatusLeased,
+			LeasedAt:       now.Add(-5 * time.Minute).Format(time.RFC3339),
+			LeaseExpiresAt: now.Add(10 * time.Minute).Format(time.RFC3339),
+			LeaseConvID:    "conv-dream-4",
+		},
+	}
+	if err := saveActiveUnlocked(vaultDir, active); err != nil {
+		t.Fatalf("saveActiveUnlocked: %v", err)
+	}
+
+	st := GetSummaryStats(vaultDir, now)
+	if st.LeasedCount != 4 {
+		t.Fatalf("expected LeasedCount=4, got %+v", st)
+	}
+	if st.ActiveLeasedWatcherCount != 1 {
+		t.Fatalf("expected ActiveLeasedWatcherCount=1 (only fresh non-expired watcher lease), got %+v", st)
 	}
 }

@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/obs/metrics"
+	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/taint"
 )
 
@@ -440,6 +443,73 @@ func TestPhase0cProfileScopedAncestorScanAndResearchRPCGuard(t *testing.T) {
 	for _, tool := range []string{"grep_search", "find_by_name"} {
 		if resp := runWithWS("conv-auto-scan-p0c", tool, map[string]interface{}{"SearchPath": repoDir}, []string{repoDir}); resp["decision"] != "deny" {
 			t.Errorf("unattended [Auto] %s on <repo> ancestor containing <vault> must be denied, got %+v", tool, resp)
+		}
+	}
+}
+
+func TestPreToolUseDoesNotBlockOnRankEventsLock(t *testing.T) {
+	t.Setenv("HQ_TELEMETRY", "")
+	t.Setenv("HQ_OBS_METRICS", "")
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("ANTIGRAVITY_SOURCE_METADATA", "")
+
+	vaultDir := t.TempDir()
+	memDir := filepath.Join(vaultDir, "memory")
+	if err := os.MkdirAll(memDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(memDir, "events.json"), []byte("[]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(memDir, "events_archive.jsonl"), []byte(`{"id":"evt-1","status":"done","source":"connector:gmail","scopeKey":"watch:triage","leaseConvId":"other-auto-conv"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold RankEvents exclusively in a background goroutine; PreToolUse for a regular interactive
+	// session must complete lock-free without waiting on RankEvents or emitting store.lock_wait.
+	lockHeld := make(chan struct{})
+	releaseLock := make(chan struct{})
+	lockDone := make(chan error, 1)
+	go func() {
+		lockDone <- store.With(context.Background(), store.RankEvents, filepath.Join(memDir, ".events.lock"), func(_ context.Context) error {
+			close(lockHeld)
+			<-releaseLock
+			return nil
+		})
+	}()
+	<-lockHeld
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if resp := runPreToolPhase0a(t, vaultDir, "conv-interactive-lockfree", "read_file", map[string]interface{}{
+			"Path": filepath.Join(vaultDir, "notes", "readme.md"),
+		}); resp["decision"] != "allow" {
+			t.Errorf("expected interactive read_file allowed while RankEvents held, got %+v", resp)
+		}
+		if resp := runPreToolPhase0a(t, vaultDir, "conv-interactive-lockfree", "run_command", map[string]interface{}{
+			"CommandLine": "git status -s",
+		}); resp["decision"] != "allow" {
+			t.Errorf("expected interactive run_command allowed while RankEvents held, got %+v", resp)
+		}
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		close(releaseLock)
+		t.Fatalf("HandlePreToolUse blocked waiting on RankEvents lock")
+	}
+	close(releaseLock)
+	if err := <-lockDone; err != nil {
+		t.Fatalf("store.With(RankEvents): %v", err)
+	}
+
+	metrics.FlushVault(vaultDir)
+	recs := metrics.ReadRecords(vaultDir, time.Now().UTC().Add(-time.Minute), time.Now().UTC().Add(time.Minute))
+	for _, r := range recs {
+		if r.Name == "store.lock_wait" && r.Attrs["rank"] == "40" {
+			t.Fatalf("unexpected RankEvents store.lock_wait emitted during interactive PreToolUse: %+v", r)
 		}
 	}
 }

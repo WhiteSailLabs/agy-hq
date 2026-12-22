@@ -207,3 +207,109 @@ func TestDisabledViaEnv(t *testing.T) {
 		t.Fatalf("expected 0 records when disabled, got %d", len(recs))
 	}
 }
+
+func TestTwoTierDailyCapProtectsCriticalMetricsAndEmitsSingleSentinel(t *testing.T) {
+	origGen := generalDailyFileBytes
+	origMax := maxDailyFileBytes
+	generalDailyFileBytes = 1024
+	maxDailyFileBytes = 2560
+	t.Cleanup(func() {
+		generalDailyFileBytes = origGen
+		maxDailyFileBytes = origMax
+	})
+
+	vaultDir := t.TempDir()
+	now := time.Now().UTC()
+
+	// 1. Fill past generalDailyFileBytes (1024 B) with non-critical lock_wait records.
+	for i := 0; i < 12; i++ {
+		Observe(vaultDir, "store.lock_wait", 12.5, true, Attr("rank", "40"))
+	}
+	FlushVault(vaultDir)
+
+	dayPath := DailyFilePath(vaultDir, now)
+	st, err := os.Stat(dayPath)
+	if err != nil {
+		t.Fatalf("stat day file: %v", err)
+	}
+	if st.Size() < generalDailyFileBytes {
+		t.Fatalf("expected file size >= %d after initial fill, got %d", generalDailyFileBytes, st.Size())
+	}
+	if DailyGeneralCapHit(vaultDir, now) {
+		t.Fatalf("expected DailyGeneralCapHit=false before any record is shed")
+	}
+
+	// 2. Subsequent flushes mixing non-critical and critical metrics:
+	//    - non-critical records MUST be shed,
+	//    - critical metrics (proactive.funnel.*, daemon.*, channel.*) MUST persist,
+	//    - obs.metrics.cap_reached sentinel MUST be emitted exactly ONCE across multiple flushes.
+	for round := 0; round < 3; round++ {
+		Observe(vaultDir, "store.lock_wait", 99.0, true, Attr("rank", "40"))
+		Observe(vaultDir, "hook.pre_tool", 15.0, true)
+		Count(vaultDir, "proactive.funnel.enqueued", 1)
+		Count(vaultDir, "proactive.funnel.triaged", 1)
+		Observe(vaultDir, "daemon.fast_tick", 10.0, true)
+		Count(vaultDir, "channel.inbound", 1)
+		FlushVault(vaultDir)
+	}
+
+	if !DailyGeneralCapHit(vaultDir, now) {
+		t.Fatalf("expected DailyGeneralCapHit=true after general cap shedding")
+	}
+
+	recs := ReadRecords(vaultDir, now.Add(-1*time.Hour), now.Add(time.Minute))
+	counts := make(map[string]int)
+	for _, r := range recs {
+		counts[r.Name]++
+	}
+	if counts["store.lock_wait"] != 12 {
+		t.Fatalf("expected non-critical store.lock_wait shed past general cap (stay 12), got %d", counts["store.lock_wait"])
+	}
+	if counts["hook.pre_tool"] != 0 {
+		t.Fatalf("expected non-critical hook.pre_tool shed past general cap, got %d", counts["hook.pre_tool"])
+	}
+	if counts["proactive.funnel.enqueued"] != 3 || counts["proactive.funnel.triaged"] != 3 {
+		t.Fatalf("expected all proactive.funnel.* records preserved in critical reserve, got %+v", counts)
+	}
+	if counts["daemon.fast_tick"] != 3 || counts["channel.inbound"] != 3 {
+		t.Fatalf("expected daemon.* and channel.* preserved in critical reserve, got %+v", counts)
+	}
+	if counts["obs.metrics.cap_reached"] != 1 {
+		t.Fatalf("expected obs.metrics.cap_reached emitted exactly ONCE, got %d", counts["obs.metrics.cap_reached"])
+	}
+
+	// 3. Exhaust hard ceiling (maxDailyFileBytes = 2560 B) -> fail-open drops even critical records.
+	for i := 0; i < 20; i++ {
+		Count(vaultDir, "proactive.funnel.polled", 1)
+		FlushVault(vaultDir)
+	}
+	recsAfterHard := ReadRecords(vaultDir, now.Add(-1*time.Hour), now.Add(time.Minute))
+	polledCount := 0
+	for _, r := range recsAfterHard {
+		if r.Name == "proactive.funnel.polled" {
+			polledCount++
+		}
+	}
+	if polledCount == 20 {
+		t.Fatalf("expected hard ceiling maxDailyFileBytes to eventually stop writes, got all 20 records")
+	}
+
+	// 4. PruneOldFiles cleans up old .cap_hit markers alongside old .jsonl files without inflating removed count.
+	dir := MetricsDir(vaultDir)
+	oldDate := now.AddDate(0, 0, -20).Format("2006-01-02")
+	oldJSONL := filepath.Join(dir, oldDate+".jsonl")
+	oldCapHit := filepath.Join(dir, oldDate+".cap_hit")
+	_ = os.WriteFile(oldJSONL, []byte("{}\n"), 0o600)
+	_ = os.WriteFile(oldCapHit, []byte("2026-11-01T00:00:00Z\n"), 0o600)
+
+	removed := PruneOldFiles(vaultDir, 14, now)
+	if removed != 1 {
+		t.Fatalf("expected PruneOldFiles removed=1 (.jsonl count), got %d", removed)
+	}
+	if _, err := os.Stat(oldCapHit); !os.IsNotExist(err) {
+		t.Fatalf("expected old .cap_hit marker pruned alongside old .jsonl")
+	}
+	if !DailyGeneralCapHit(vaultDir, now) {
+		t.Fatalf("expected today's .cap_hit marker preserved by PruneOldFiles")
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -513,7 +514,15 @@ func List(vaultDir string, statusFilter string, includeArchived bool, maxArchive
 	return out, err
 }
 
-func readArchivedTailUnlocked(vaultDir string, limit int) []Event {
+const (
+	archiveTailReadChunk    = 64 * 1024
+	archiveTailMaxLineBytes = 2 * 1024 * 1024
+)
+
+// readArchivedTailLinesUnlocked reads up to the last `limit` non-empty lines from
+// events_archive.jsonl by scanning backward from EOF in 64 KiB chunks so large archives
+// stay O(tail) instead of scanning from byte 0. Returned slices are in chronological order.
+func readArchivedTailLinesUnlocked(vaultDir string, limit int) [][]byte {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -522,24 +531,84 @@ func readArchivedTailUnlocked(vaultDir string, limit int) []Event {
 		return nil
 	}
 	defer f.Close()
-	var all []Event
-	scanner := bufio.NewScanner(f)
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, 1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
+	st, err := f.Stat()
+	if err != nil || st.Size() <= 0 {
+		return nil
+	}
+
+	var revLines [][]byte
+	var carry []byte
+	offset := st.Size()
+	for offset > 0 && len(revLines) < limit {
+		readLen := int64(archiveTailReadChunk)
+		if readLen > offset {
+			readLen = offset
 		}
+		offset -= readLen
+		buf := make([]byte, readLen)
+		n, rErr := f.ReadAt(buf, offset)
+		if n == 0 {
+			break
+		}
+		buf = buf[:n]
+		if len(carry) > 0 {
+			combined := make([]byte, len(buf)+len(carry))
+			copy(combined, buf)
+			copy(combined[len(buf):], carry)
+			buf = combined
+			carry = nil
+		}
+		end := len(buf)
+		for i := len(buf) - 1; i >= 0; i-- {
+			if buf[i] == '\n' {
+				line := bytes.TrimSpace(buf[i+1 : end])
+				if len(line) > 0 {
+					revLines = append(revLines, line)
+					if len(revLines) >= limit {
+						break
+					}
+				}
+				end = i
+			}
+		}
+		if len(revLines) >= limit {
+			break
+		}
+		if offset == 0 {
+			if line := bytes.TrimSpace(buf[:end]); len(line) > 0 {
+				revLines = append(revLines, line)
+			}
+		} else if end > 0 {
+			if end > archiveTailMaxLineBytes {
+				// Guard against corrupt multi-megabyte newline-free trailing payload.
+				carry = nil
+			} else {
+				carry = append([]byte(nil), buf[:end]...)
+			}
+		}
+		if rErr != nil && rErr != io.EOF {
+			break
+		}
+	}
+	for i, j := 0, len(revLines)-1; i < j; i, j = i+1, j-1 {
+		revLines[i], revLines[j] = revLines[j], revLines[i]
+	}
+	return revLines
+}
+
+func readArchivedTailUnlocked(vaultDir string, limit int) []Event {
+	lines := readArchivedTailLinesUnlocked(vaultDir, limit)
+	if len(lines) == 0 {
+		return nil
+	}
+	out := make([]Event, 0, len(lines))
+	for _, line := range lines {
 		var ev Event
-		if json.Unmarshal([]byte(line), &ev) == nil {
-			all = append(all, ev)
+		if json.Unmarshal(line, &ev) == nil {
+			out = append(out, ev)
 		}
 	}
-	if len(all) > limit {
-		all = all[len(all)-limit:]
-	}
-	return all
+	return out
 }
 
 // Inspect looks up an Event by ID across active and archived stores.
@@ -2417,6 +2486,7 @@ type SummaryStats struct {
 	BusyScopes                    []string `json:"busyScopes,omitempty"`
 	OldestWatcherPendingCreatedAt string   `json:"oldestWatcherPendingCreatedAt,omitempty"`
 	PendingWatcherCount           int      `json:"pendingWatcherCount,omitempty"`
+	ActiveLeasedWatcherCount      int      `json:"activeLeasedWatcherCount,omitempty"`
 	QuotaDeferredCount            int      `json:"quotaDeferredCount,omitempty"`
 	DesktopDeferredCount          int      `json:"desktopDeferredCount,omitempty"`
 	WatcherDropped24h             int      `json:"watcherDropped24h,omitempty"`
@@ -2483,6 +2553,11 @@ func GetSummaryStats(vaultDir string, now time.Time) SummaryStats {
 				case StatusLeased:
 					st.LeasedCount++
 					scopeSet[ev.ScopeKey] = true
+					if isWatcherEvent(ev) {
+						if _, shouldReap := shouldReapLeasedEvent(ev, now); !shouldReap {
+							st.ActiveLeasedWatcherCount++
+						}
+					}
 				}
 			}
 			for s := range scopeSet {
@@ -2491,8 +2566,13 @@ func GetSummaryStats(vaultDir string, now time.Time) SummaryStats {
 			sort.Strings(st.BusyScopes)
 		}
 		cutoff := now.Add(-24 * time.Hour)
-		for _, arch := range readArchivedTailUnlocked(vaultDir, 500) {
-			if arch.Status != StatusDropped {
+		droppedNeedle := []byte(`"dropped"`)
+		for _, rawLine := range readArchivedTailLinesUnlocked(vaultDir, 500) {
+			if !bytes.Contains(rawLine, droppedNeedle) {
+				continue
+			}
+			var arch Event
+			if json.Unmarshal(rawLine, &arch) != nil || arch.Status != StatusDropped {
 				continue
 			}
 			if ts, pErr := parseEventTime(arch.UpdatedAt); pErr == nil && ts.After(cutoff) {

@@ -745,6 +745,7 @@ func RunWithObs(vaultDir string, precomputedObs *obs.DashboardSummary) []CheckRe
 		}
 		var sloWarns []string
 		passSLOs := 0
+		capReached := metrics.DailyGeneralCapHit(vaultDir, now)
 		if rt != nil {
 			for _, s := range rt.SLOs {
 				switch s.Status {
@@ -754,13 +755,31 @@ func RunWithObs(vaultDir string, precomputedObs *obs.DashboardSummary) []CheckRe
 					passSLOs++
 				}
 			}
+			for _, c := range rt.Counters {
+				if c.Name == "obs.metrics.cap_reached" && c.Sum > 0 {
+					capReached = true
+					break
+				}
+			}
 		}
 		switch {
+		case len(sloWarns) > 0 && capReached:
+			results = append(results, CheckResult{
+				Name:   "Harness Telemetry & SLOs",
+				Status: "WARN",
+				Detail: fmt.Sprintf("%d breached SLO(s) in 24h (%s) + daily general telemetry cap reached (non-critical metrics shed; proactive.funnel.* preserved) — run 'hq obs latency'", len(sloWarns), strings.Join(sloWarns, ", ")),
+			})
 		case len(sloWarns) > 0:
 			results = append(results, CheckResult{
 				Name:   "Harness Telemetry & SLOs",
 				Status: "WARN",
 				Detail: fmt.Sprintf("%d breached SLO(s) in 24h (%s) — run 'hq obs latency'", len(sloWarns), strings.Join(sloWarns, ", ")),
+			})
+		case capReached:
+			results = append(results, CheckResult{
+				Name:   "Harness Telemetry & SLOs",
+				Status: "WARN",
+				Detail: "Daily general telemetry cap reached in last 24h (non-critical metrics shed; proactive.funnel.* preserved) — run 'hq obs metrics'",
 			})
 		case passSLOs == 0:
 			results = append(results, CheckResult{

@@ -13,6 +13,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/obs"
+	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/vault"
 )
 
@@ -224,5 +225,65 @@ func TestRunWithObs_PipelineLivenessAndPrecheckScheduleCoverage(t *testing.T) {
 		if !strings.Contains(pipeOK.Detail, want) {
 			t.Fatalf("expected healthy Pipeline Liveness detail to include %q, got: %s", want, pipeOK.Detail)
 		}
+	}
+}
+
+func TestRunWithObs_HarnessTelemetryDailyCapWarn(t *testing.T) {
+	t.Setenv("HQ_VAULT_DIR", "")
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	t.Setenv("HQ_TELEMETRY", "")
+	t.Setenv("HQ_OBS_METRICS", "")
+
+	root := t.TempDir()
+	vaultDir := filepath.Join(root, "local")
+	if _, err := vault.Init(vaultDir, ""); err != nil {
+		t.Fatalf("vault.Init: %v", err)
+	}
+
+	// Case 1: Daily .cap_hit marker present -> doctor Check #22 emits WARN.
+	now := time.Now().UTC()
+	markerPath := metrics.DailyCapHitMarkerPath(vaultDir, now)
+	if err := os.MkdirAll(filepath.Dir(markerPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(markerPath, []byte(now.Format(time.RFC3339)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	results := RunWithObs(vaultDir, &obs.DashboardSummary{})
+	var telCheck *CheckResult
+	for i := range results {
+		if results[i].Name == "Harness Telemetry & SLOs" {
+			telCheck = &results[i]
+			break
+		}
+	}
+	if telCheck == nil || telCheck.Status != "WARN" {
+		t.Fatalf("expected Harness Telemetry & SLOs WARN when daily cap marker exists, got %+v", telCheck)
+	}
+	if !strings.Contains(telCheck.Detail, "Daily general telemetry cap reached") || !strings.Contains(telCheck.Detail, "proactive.funnel.* preserved") {
+		t.Fatalf("unexpected cap-hit doctor detail: %q", telCheck.Detail)
+	}
+
+	// Case 2: No today marker, but rolling 24h RuntimeMetricsSummary contains obs.metrics.cap_reached -> still WARN.
+	_ = os.Remove(markerPath)
+	results2 := RunWithObs(vaultDir, &obs.DashboardSummary{
+		RuntimeMetrics: &obs.RuntimeMetricsSummary{
+			Window: "24h",
+			Counters: []metrics.MetricSummary{
+				{Name: "obs.metrics.cap_reached", Kind: metrics.KindCounter, Count: 1, Sum: 1},
+			},
+		},
+	})
+	var telCheck2 *CheckResult
+	for i := range results2 {
+		if results2[i].Name == "Harness Telemetry & SLOs" {
+			telCheck2 = &results2[i]
+			break
+		}
+	}
+	if telCheck2 == nil || telCheck2.Status != "WARN" || !strings.Contains(telCheck2.Detail, "Daily general telemetry cap reached") {
+		t.Fatalf("expected Harness Telemetry & SLOs WARN from 24h obs.metrics.cap_reached counter, got %+v", telCheck2)
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/zjshen14/agy-hq/internal/authz"
-	"github.com/zjshen14/agy-hq/internal/kernel"
 )
 
 var (
@@ -180,7 +179,7 @@ func formatNoPromptBypassDenial(ctx *preToolSessionCtx, pol authz.SessionPolicy)
 			"(it would wait for a human). Re-run granted `hq delegate ...` verbs (for example `hq delegate read-request <id>`) " +
 			"inside the sandbox, or escalate via `hq delegate escalate`."
 	case authz.ProfileUnattendedAuto:
-		if ctx != nil && kernel.IsSleepConsolidateAutoAttempt(ctx.vaultDir, ctx.convID) {
+		if ctx != nil && ctx.isSleepConsolidate() {
 			return "Blocked by agy-hq Unattended No-Prompt policy: background sessions cannot request BypassSandbox " +
 				"(it would wait for a human). Re-run inside the sandbox. If the data lives outside it, use the staged " +
 				"copy (`hq memory verify-transcript <id>`) or record the step as unavailable " +

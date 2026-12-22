@@ -826,3 +826,211 @@ func TestPipelineHealthOBS3StagedPacketRecoveryCommitClearsErrorsAndDroppedEvent
 		t.Fatalf("BUG-5C: expected staged-packet recovery commit (CommittedAt=03:10 > droppedAt=03:04) to clear DREAM_STALLED, got %+v", rep)
 	}
 }
+
+func TestPipelineHealthOBS2cGraceActiveLeaseQuietAndDesktopDeferred(t *testing.T) {
+	now := time.Date(2026, 12, 22, 0, 3, 29, 0, time.UTC)
+
+	seedHealthyDaemon := func(t *testing.T, vaultDir string) {
+		t.Helper()
+		writeHealthTestDaemon(t, vaultDir, DaemonRuntimeState{
+			PID:               os.Getpid(),
+			StartedAt:         now.Add(-6 * time.Hour).Format(time.RFC3339),
+			LastWakeOrStartAt: now.Add(-6 * time.Hour).Format(time.RFC3339),
+			LastCronTickAt:    now.Add(-1 * time.Minute).Format(time.RFC3339),
+		})
+	}
+
+	writeActiveEvents := func(t *testing.T, vaultDir string, evs []events.Event) {
+		t.Helper()
+		p := filepath.Join(vaultDir, "memory", "events.json")
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.WriteJSONAtomic(p, evs, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Exact 2026-12-22T00:03:29Z incident regression: 3 items enqueued ~3m ago with an active
+	//    non-expired worker lease and 0 triaged in 2h -> MUST NOT false-alarm DISPATCH_STALL.
+	vIncident := t.TempDir()
+	seedHealthyDaemon(t, vIncident)
+	writeSyntheticMetricRecords(t, vIncident, []metrics.Record{
+		{Timestamp: now.Add(-2*time.Minute - 51*time.Second).Format(time.RFC3339), Kind: metrics.KindCounter, Name: "proactive.funnel.enqueued", Value: 3},
+	})
+	writeActiveEvents(t, vIncident, []events.Event{
+		{
+			ID:             "evt-inc-1",
+			CreatedAt:      now.Add(-3 * time.Minute).Format(time.RFC3339),
+			Source:         "connector:gmail",
+			ScopeKey:       "watch:triage",
+			Status:         events.StatusLeased,
+			LeasedAt:       now.Add(-3 * time.Minute).Format(time.RFC3339),
+			LeaseExpiresAt: now.Add(12 * time.Minute).Format(time.RFC3339),
+			LeaseConvID:    "e45dbf7d-0000-4000-8000-000000000001",
+		},
+	})
+	if rep := EvaluatePipelineHealth(vIncident, now); hasBreachCode(rep, "DISPATCH_STALL") {
+		t.Fatalf("expected 0 false DISPATCH_STALL on freshly enqueued actively-leased batch, got %+v", rep.Breaches)
+	}
+
+	// 2. Freshly enqueued (<15m grace) with 0 active leases yet -> MUST NOT false-alarm.
+	vFresh := t.TempDir()
+	seedHealthyDaemon(t, vFresh)
+	writeSyntheticMetricRecords(t, vFresh, []metrics.Record{
+		{Timestamp: now.Add(-5 * time.Minute).Format(time.RFC3339), Kind: metrics.KindCounter, Name: "proactive.funnel.enqueued", Value: 5},
+	})
+	if rep := EvaluatePipelineHealth(vFresh, now); hasBreachCode(rep, "DISPATCH_STALL") {
+		t.Fatalf("expected 0 DISPATCH_STALL within 15m enqueue grace, got %+v", rep.Breaches)
+	}
+
+	// 3. Aged >=15m (enqueued 20m ago) while a healthy non-expired watcher worker is still actively leased -> MUST NOT false-alarm.
+	vLongRun := t.TempDir()
+	seedHealthyDaemon(t, vLongRun)
+	writeSyntheticMetricRecords(t, vLongRun, []metrics.Record{
+		{Timestamp: now.Add(-20 * time.Minute).Format(time.RFC3339), Kind: metrics.KindCounter, Name: "proactive.funnel.enqueued", Value: 4},
+	})
+	writeActiveEvents(t, vLongRun, []events.Event{
+		{
+			ID:             "evt-longrun-1",
+			CreatedAt:      now.Add(-20 * time.Minute).Format(time.RFC3339),
+			Source:         "connector:gchat",
+			ScopeKey:       "watch:triage",
+			Status:         events.StatusLeased,
+			LeasedAt:       now.Add(-20 * time.Minute).Format(time.RFC3339),
+			LeaseExpiresAt: now.Add(10 * time.Minute).Format(time.RFC3339),
+			LeaseConvID:    "conv-longrun-1",
+		},
+	})
+	if rep := EvaluatePipelineHealth(vLongRun, now); hasBreachCode(rep, "DISPATCH_STALL") {
+		t.Fatalf("expected 0 DISPATCH_STALL while non-expired watcher lease is active, got %+v", rep.Breaches)
+	}
+
+	// 4. Aged >=15m with an EXPIRED watcher lease (hung worker / wedged daemon) -> MUST fire DISPATCH_STALL.
+	vExpired := t.TempDir()
+	seedHealthyDaemon(t, vExpired)
+	writeSyntheticMetricRecords(t, vExpired, []metrics.Record{
+		{Timestamp: now.Add(-25 * time.Minute).Format(time.RFC3339), Kind: metrics.KindCounter, Name: "proactive.funnel.enqueued", Value: 4},
+	})
+	writeActiveEvents(t, vExpired, []events.Event{
+		{
+			ID:             "evt-exp-1",
+			CreatedAt:      now.Add(-25 * time.Minute).Format(time.RFC3339),
+			Source:         "connector:gmail",
+			ScopeKey:       "watch:triage",
+			Status:         events.StatusLeased,
+			LeasedAt:       now.Add(-20 * time.Minute).Format(time.RFC3339),
+			LeaseExpiresAt: now.Add(-2 * time.Minute).Format(time.RFC3339),
+			LeaseConvID:    "conv-expired-1",
+		},
+	})
+	if rep := EvaluatePipelineHealth(vExpired, now); !hasBreachCode(rep, "DISPATCH_STALL") {
+		t.Fatalf("expected DISPATCH_STALL when only watcher lease is expired, got %+v", rep.Breaches)
+	}
+
+	// 5. Aged >=15m with a runaway watcher lease exceeding DefaultAutoMaxRuntime (45m) -> MUST fire DISPATCH_STALL.
+	vRunaway := t.TempDir()
+	seedHealthyDaemon(t, vRunaway)
+	writeSyntheticMetricRecords(t, vRunaway, []metrics.Record{
+		{Timestamp: now.Add(-50 * time.Minute).Format(time.RFC3339), Kind: metrics.KindCounter, Name: "proactive.funnel.enqueued", Value: 4},
+	})
+	writeActiveEvents(t, vRunaway, []events.Event{
+		{
+			ID:             "evt-runaway-1",
+			CreatedAt:      now.Add(-50 * time.Minute).Format(time.RFC3339),
+			Source:         "connector:gmail",
+			ScopeKey:       "watch:triage",
+			Status:         events.StatusLeased,
+			LeasedAt:       now.Add(-50 * time.Minute).Format(time.RFC3339),
+			LeaseExpiresAt: now.Add(5 * time.Minute).Format(time.RFC3339),
+			LeaseConvID:    "conv-runaway-1",
+		},
+	})
+	if rep := EvaluatePipelineHealth(vRunaway, now); !hasBreachCode(rep, "DISPATCH_STALL") {
+		t.Fatalf("expected DISPATCH_STALL when watcher lease exceeds max_runtime, got %+v", rep.Breaches)
+	}
+
+	// 6. Aged >=15m with ONLY a non-watcher leased event (sleep-consolidate) -> MUST fire DISPATCH_STALL.
+	vNonWatch := t.TempDir()
+	seedHealthyDaemon(t, vNonWatch)
+	writeSyntheticMetricRecords(t, vNonWatch, []metrics.Record{
+		{Timestamp: now.Add(-25 * time.Minute).Format(time.RFC3339), Kind: metrics.KindCounter, Name: "proactive.funnel.enqueued", Value: 3},
+	})
+	writeActiveEvents(t, vNonWatch, []events.Event{
+		{
+			ID:             "evt-dream-1",
+			CreatedAt:      now.Add(-10 * time.Minute).Format(time.RFC3339),
+			Source:         "gatekeeper",
+			ScopeKey:       "gatekeeper:sleep-consolidate",
+			Skill:          "sleep-consolidate",
+			Status:         events.StatusLeased,
+			LeasedAt:       now.Add(-10 * time.Minute).Format(time.RFC3339),
+			LeaseExpiresAt: now.Add(10 * time.Minute).Format(time.RFC3339),
+			LeaseConvID:    "conv-dream-1",
+		},
+	})
+	if rep := EvaluatePipelineHealth(vNonWatch, now); !hasBreachCode(rep, "DISPATCH_STALL") {
+		t.Fatalf("expected DISPATCH_STALL when only non-watcher event is leased, got %+v", rep.Breaches)
+	}
+
+	// 7. Aged >=15m during quiet hours -> suppressed.
+	vQuiet := t.TempDir()
+	seedHealthyDaemon(t, vQuiet)
+	_ = os.WriteFile(filepath.Join(vQuiet, "config.yaml"), []byte("attention:\n  quiet_hours:\n    enabled: true\n    start: \"22:00\"\n    end: \"07:30\"\n    timezone: \"UTC\"\n"), 0o600)
+	writeSyntheticMetricRecords(t, vQuiet, []metrics.Record{
+		{Timestamp: now.Add(-25 * time.Minute).Format(time.RFC3339), Kind: metrics.KindCounter, Name: "proactive.funnel.enqueued", Value: 4},
+	})
+	if rep := EvaluatePipelineHealth(vQuiet, now); hasBreachCode(rep, "DISPATCH_STALL") {
+		t.Fatalf("expected DISPATCH_STALL sub-check (iii) suppressed during quiet hours, got %+v", rep.Breaches)
+	}
+
+	// 8. Aged >=15m when ALL pending watcher events are desktop_deferred -> suppressed.
+	vDeskDef := t.TempDir()
+	seedHealthyDaemon(t, vDeskDef)
+	writeSyntheticMetricRecords(t, vDeskDef, []metrics.Record{
+		{Timestamp: now.Add(-25 * time.Minute).Format(time.RFC3339), Kind: metrics.KindCounter, Name: "proactive.funnel.enqueued", Value: 3},
+	})
+	writeActiveEvents(t, vDeskDef, []events.Event{
+		{
+			ID:        "evt-desk-1",
+			CreatedAt: now.Add(-25 * time.Minute).Format(time.RFC3339),
+			Source:    "connector:gmail",
+			ScopeKey:  "watch:triage",
+			Status:    events.StatusPending,
+			Metadata:  map[string]string{"deferred_reason": "desktop_offline"},
+		},
+		{
+			ID:        "evt-desk-2",
+			CreatedAt: now.Add(-25 * time.Minute).Format(time.RFC3339),
+			Source:    "connector:gmail",
+			ScopeKey:  "watch:triage",
+			Status:    events.StatusPending,
+			Metadata:  map[string]string{"watch_stage_status": "desktop_deferred"},
+		},
+	})
+	if rep := EvaluatePipelineHealth(vDeskDef, now); hasBreachCode(rep, "DISPATCH_STALL") {
+		t.Fatalf("expected DISPATCH_STALL suppressed when all pending watcher events are desktop_deferred, got %+v", rep.Breaches)
+	}
+
+	// 9. Mixed pending (1 desktop_deferred + 1 non-desktop pending), aged >=15m, 0 active leases -> MUST fire.
+	writeActiveEvents(t, vDeskDef, []events.Event{
+		{
+			ID:        "evt-desk-1",
+			CreatedAt: now.Add(-25 * time.Minute).Format(time.RFC3339),
+			Source:    "connector:gmail",
+			ScopeKey:  "watch:triage",
+			Status:    events.StatusPending,
+			Metadata:  map[string]string{"deferred_reason": "desktop_offline"},
+		},
+		{
+			ID:        "evt-norm-2",
+			CreatedAt: now.Add(-25 * time.Minute).Format(time.RFC3339),
+			Source:    "connector:gmail",
+			ScopeKey:  "watch:triage",
+			Status:    events.StatusPending,
+		},
+	})
+	if rep := EvaluatePipelineHealth(vDeskDef, now); !hasBreachCode(rep, "DISPATCH_STALL") {
+		t.Fatalf("expected DISPATCH_STALL when non-desktop pending watcher items exist past 15m grace, got %+v", rep.Breaches)
+	}
+}

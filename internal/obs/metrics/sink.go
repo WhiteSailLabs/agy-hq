@@ -13,8 +13,16 @@ import (
 const (
 	// DefaultRetentionDays controls how many days of daily metrics JSONL files are retained.
 	DefaultRetentionDays = 14
-	// MaxDailyFileBytes caps a single day's metrics file to prevent runaway disk growth (fail-open).
-	MaxDailyFileBytes int64 = 16 * 1024 * 1024
+	// GeneralDailyFileBytes caps general/high-volume telemetry (hooks, lock waits, HTTP, console)
+	// per UTC day file. Once reached, non-critical records are shed while low-volume critical
+	// operational metrics continue writing into CriticalDailyReserveBytes.
+	GeneralDailyFileBytes int64 = 28 * 1024 * 1024
+	// CriticalDailyReserveBytes reserves dedicated daily headroom above GeneralDailyFileBytes
+	// exclusively for low-volume critical metrics (proactive.funnel.*, daemon.*, channel.*, obs.metrics.*).
+	CriticalDailyReserveBytes int64 = 4 * 1024 * 1024
+	// MaxDailyFileBytes is the hard daily ceiling (GeneralDailyFileBytes + CriticalDailyReserveBytes)
+	// preventing runaway disk growth (fail-open).
+	MaxDailyFileBytes int64 = GeneralDailyFileBytes + CriticalDailyReserveBytes
 	// batchAutoFlushCount triggers an automatic write when a process buffers this many records.
 	batchAutoFlushCount = 64
 )
@@ -24,11 +32,51 @@ type vaultBuffer struct {
 }
 
 var (
-	sinkMu        sync.Mutex
-	flushMu       sync.Mutex
-	pendingByV    = make(map[string]*vaultBuffer)
-	daemonStopChs = make(map[string]chan struct{})
+	sinkMu                sync.Mutex
+	flushMu               sync.Mutex
+	pendingByV            = make(map[string]*vaultBuffer)
+	daemonStopChs         = make(map[string]chan struct{})
+	generalDailyFileBytes = GeneralDailyFileBytes
+	maxDailyFileBytes     = MaxDailyFileBytes
 )
+
+// IsCriticalMetric reports whether name belongs to a low-volume operational/funnel metric family
+// protected by CriticalDailyReserveBytes once GeneralDailyFileBytes is reached.
+func IsCriticalMetric(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasPrefix(n, "proactive.funnel.") ||
+		strings.HasPrefix(n, "daemon.") ||
+		strings.HasPrefix(n, "channel.") ||
+		strings.HasPrefix(n, "obs.metrics.")
+}
+
+// DailyCapHitMarkerPath returns `<vault>/memory/obs/metrics/YYYY-MM-DD.cap_hit` for day.
+func DailyCapHitMarkerPath(vaultDir string, day time.Time) string {
+	return filepath.Join(MetricsDir(vaultDir), day.UTC().Format("2006-01-02")+".cap_hit")
+}
+
+// DailyGeneralCapHit reports whether general telemetry shedding occurred on day's UTC metrics file.
+func DailyGeneralCapHit(vaultDir string, day time.Time) bool {
+	if strings.TrimSpace(vaultDir) == "" {
+		return false
+	}
+	if day.IsZero() {
+		day = time.Now().UTC()
+	}
+	_, err := os.Stat(DailyCapHitMarkerPath(vaultDir, day))
+	return err == nil
+}
+
+func claimCapReachedMarker(dir, dateKey string) bool {
+	marker := filepath.Join(dir, dateKey+".cap_hit")
+	f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return false
+	}
+	_, _ = f.WriteString(time.Now().UTC().Format(time.RFC3339) + "\n")
+	_ = f.Close()
+	return true
+}
 
 // MetricsDir returns `<vault>/memory/obs/metrics`.
 func MetricsDir(vaultDir string) string {
@@ -160,6 +208,8 @@ func EnableDaemonMode(vaultDir string, flushInterval time.Duration) func() {
 // writeRecordsAppend writes one batched O_APPEND payload per UTC date file.
 // The daily cap check is intentionally a soft fail-open circuit breaker (no flock),
 // assuming a local POSIX filesystem where small O_APPEND writes (< PIPE_BUF) are atomic.
+// Once a daily file reaches generalDailyFileBytes, non-critical records are shed while
+// critical low-volume metrics (IsCriticalMetric) continue writing up to maxDailyFileBytes.
 func writeRecordsAppend(vaultDir string, recs []Record) {
 	if len(recs) == 0 || vaultDir == "" {
 		return
@@ -172,7 +222,7 @@ func writeRecordsAppend(vaultDir string, recs []Record) {
 		return
 	}
 	// Group records by UTC date (usually 1 date per batch).
-	byDate := make(map[string]*bytes.Buffer, 1)
+	byDate := make(map[string][]Record, 1)
 	for _, rec := range recs {
 		dateKey := ""
 		if len(rec.Timestamp) >= 10 {
@@ -180,26 +230,62 @@ func writeRecordsAppend(vaultDir string, recs []Record) {
 		} else {
 			dateKey = time.Now().UTC().Format("2006-01-02")
 		}
-		b, err := json.Marshal(rec)
-		if err != nil {
-			continue
-		}
-		buf := byDate[dateKey]
-		if buf == nil {
-			buf = &bytes.Buffer{}
-			byDate[dateKey] = buf
-		}
-		buf.Write(b)
-		buf.WriteByte('\n')
+		byDate[dateKey] = append(byDate[dateKey], rec)
 	}
 
-	for dateKey, buf := range byDate {
-		if buf.Len() == 0 {
+	genCap := generalDailyFileBytes
+	if genCap <= 0 {
+		genCap = GeneralDailyFileBytes
+	}
+	hardCap := maxDailyFileBytes
+	if hardCap < genCap {
+		hardCap = genCap
+	}
+
+	for dateKey, dateRecs := range byDate {
+		if len(dateRecs) == 0 {
 			continue
 		}
 		path := filepath.Join(dir, dateKey+".jsonl")
-		if st, err := os.Stat(path); err == nil && st.Size() >= MaxDailyFileBytes {
-			continue // soft daily cap circuit breaker (fail-open)
+		var curSize int64
+		if st, err := os.Stat(path); err == nil {
+			curSize = st.Size()
+		}
+		if curSize >= hardCap {
+			continue // hard daily cap circuit breaker (fail-open)
+		}
+		overGeneral := curSize >= genCap
+
+		var buf bytes.Buffer
+		droppedNonCritical := false
+		for _, rec := range dateRecs {
+			if overGeneral && !IsCriticalMetric(rec.Name) {
+				droppedNonCritical = true
+				continue
+			}
+			b, err := json.Marshal(rec)
+			if err != nil {
+				continue
+			}
+			buf.Write(b)
+			buf.WriteByte('\n')
+		}
+		if droppedNonCritical && claimCapReachedMarker(dir, dateKey) {
+			sentinel := Record{
+				Timestamp: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+				Kind:      KindCounter,
+				Name:      "obs.metrics.cap_reached",
+				Value:     1,
+				Unit:      "count",
+				Attrs:     map[string]string{"tier": "general"},
+			}
+			if sb, err := json.Marshal(sentinel); err == nil {
+				buf.Write(sb)
+				buf.WriteByte('\n')
+			}
+		}
+		if buf.Len() == 0 {
+			continue
 		}
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
@@ -210,7 +296,7 @@ func writeRecordsAppend(vaultDir string, recs []Record) {
 	}
 }
 
-// PruneOldFiles removes daily metrics JSONL files strictly older than keepDays (default 14).
+// PruneOldFiles removes daily metrics JSONL files (and companion .cap_hit markers) strictly older than keepDays (default 14).
 func PruneOldFiles(vaultDir string, keepDays int, now time.Time) int {
 	if strings.TrimSpace(vaultDir) == "" {
 		return 0
@@ -231,16 +317,21 @@ func PruneOldFiles(vaultDir string, keepDays int, now time.Time) int {
 	}
 	removed := 0
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+		if e.IsDir() {
 			continue
 		}
-		datePart := strings.TrimSuffix(e.Name(), ".jsonl")
-		if len(datePart) != 10 {
-			continue
-		}
-		if datePart < cutoff {
-			if os.Remove(filepath.Join(dir, e.Name())) == nil {
-				removed++
+		name := e.Name()
+		if strings.HasSuffix(name, ".jsonl") {
+			datePart := strings.TrimSuffix(name, ".jsonl")
+			if len(datePart) == 10 && datePart < cutoff {
+				if os.Remove(filepath.Join(dir, name)) == nil {
+					removed++
+				}
+			}
+		} else if strings.HasSuffix(name, ".cap_hit") {
+			datePart := strings.TrimSuffix(name, ".cap_hit")
+			if len(datePart) == 10 && datePart < cutoff {
+				_ = os.Remove(filepath.Join(dir, name))
 			}
 		}
 	}

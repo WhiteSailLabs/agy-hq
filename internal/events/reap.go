@@ -1,6 +1,7 @@
 package events
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -207,68 +208,140 @@ func autoEventReferencesConv(ev Event, convID string) bool {
 	return false
 }
 
-// HasAutoConversationInHistory reports whether convID was ever leased for a background [Auto]
-// event (SessionID == "", non-channel_inbound) in active events.json or recent events_archive.jsonl.
-func HasAutoConversationInHistory(vaultDir, convID string) bool {
-	convID = strings.TrimSpace(convID)
-	if convID == "" {
+func isPlainJSONFilterASCII(s string) bool {
+	if s == "" {
 		return false
 	}
-	found := false
-	_ = withEventsLock(vaultDir, func() error {
-		if active, err := loadActiveUnlocked(vaultDir); err == nil {
-			for _, ev := range active {
-				if autoEventReferencesConv(ev, convID) {
-					found = true
-					return nil
-				}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c > 0x7e || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+	}
+	return true
+}
+
+// bytesContainsFoldASCII performs a zero-allocation ASCII case-insensitive substring check.
+// needleLower must already be lowercase ASCII.
+func bytesContainsFoldASCII(haystack, needleLower []byte) bool {
+	nLen := len(needleLower)
+	if nLen == 0 {
+		return true
+	}
+	if len(haystack) < nLen {
+		return false
+	}
+	first := needleLower[0]
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - ('a' - 'A')
+	}
+	limit := len(haystack) - nLen
+	for i := 0; i <= limit; i++ {
+		c := haystack[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		matched := true
+		for j := 1; j < nLen; j++ {
+			hc := haystack[i+j]
+			if hc >= 'A' && hc <= 'Z' {
+				hc += 'a' - 'A'
+			}
+			if hc != needleLower[j] {
+				matched = false
+				break
 			}
 		}
-		arch := readArchivedTailUnlocked(vaultDir, 1000)
-		for i := len(arch) - 1; i >= 0; i-- {
-			if autoEventReferencesConv(arch[i], convID) {
-				found = true
-				return nil
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+// HasAutoConversationInHistory reports whether convID was ever leased for a background [Auto]
+// event (SessionID == "", non-channel_inbound) in active events.json or recent events_archive.jsonl.
+// Lock-free: reads atomically-replaced events.json first, then scans the tail of events_archive.jsonl.
+// Because every active->archive transition appends to events_archive.jsonl strictly before updating
+// events.json, checking active first then archive cannot miss an event in flight across the transition.
+func HasAutoConversationInHistory(vaultDir, convID string) bool {
+	convID = strings.TrimSpace(convID)
+	if convID == "" || strings.TrimSpace(vaultDir) == "" {
+		return false
+	}
+	if active, err := loadActiveUnlocked(vaultDir); err == nil {
+		for _, ev := range active {
+			if autoEventReferencesConv(ev, convID) {
+				return true
 			}
 		}
-		return nil
-	})
-	return found
+	}
+	lines := readArchivedTailLinesUnlocked(vaultDir, 1000)
+	if len(lines) == 0 {
+		return false
+	}
+	useFastFilter := isPlainJSONFilterASCII(convID)
+	var convNeedle []byte
+	if useFastFilter {
+		convNeedle = []byte(strings.ToLower(convID))
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		if useFastFilter && !bytesContainsFoldASCII(lines[i], convNeedle) {
+			continue
+		}
+		var ev Event
+		if json.Unmarshal(lines[i], &ev) == nil && autoEventReferencesConv(ev, convID) {
+			return true
+		}
+	}
+	return false
 }
 
 // HasSilentDeliveryForConversation reports whether convID is bound to (or was recently archived from)
 // a background [Auto] event carrying Metadata["delivery"]=="silent_ledger" (RFC-0033 SD-1).
+// Lock-free: reads atomically-replaced events.json first, then scans the tail of events_archive.jsonl.
 func HasSilentDeliveryForConversation(vaultDir, convID string) (string, bool) {
 	convID = strings.TrimSpace(convID)
-	if convID == "" {
+	if convID == "" || strings.TrimSpace(vaultDir) == "" {
 		return "", false
 	}
-	var matchedID string
-	_ = withEventsLock(vaultDir, func() error {
-		check := func(ev Event) bool {
-			if !autoEventReferencesConv(ev, convID) || ev.Metadata == nil {
-				return false
-			}
-			return strings.EqualFold(strings.TrimSpace(ev.Metadata["delivery"]), "silent_ledger")
+	check := func(ev Event) bool {
+		if !autoEventReferencesConv(ev, convID) || ev.Metadata == nil {
+			return false
 		}
-		if active, err := loadActiveUnlocked(vaultDir); err == nil {
-			for i := len(active) - 1; i >= 0; i-- {
-				if check(active[i]) {
-					matchedID = active[i].ID
-					return nil
-				}
+		return strings.EqualFold(strings.TrimSpace(ev.Metadata["delivery"]), "silent_ledger")
+	}
+	if active, err := loadActiveUnlocked(vaultDir); err == nil {
+		for i := len(active) - 1; i >= 0; i-- {
+			if check(active[i]) {
+				return active[i].ID, true
 			}
 		}
-		arch := readArchivedTailUnlocked(vaultDir, 500)
-		for i := len(arch) - 1; i >= 0; i-- {
-			if check(arch[i]) {
-				matchedID = arch[i].ID
-				return nil
-			}
+	}
+	lines := readArchivedTailLinesUnlocked(vaultDir, 500)
+	if len(lines) == 0 {
+		return "", false
+	}
+	useFastFilter := isPlainJSONFilterASCII(convID)
+	var convNeedle []byte
+	if useFastFilter {
+		convNeedle = []byte(strings.ToLower(convID))
+	}
+	silentNeedle := []byte("silent_ledger")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !bytesContainsFoldASCII(lines[i], silentNeedle) {
+			continue
 		}
-		return nil
-	})
-	return matchedID, matchedID != ""
+		if useFastFilter && !bytesContainsFoldASCII(lines[i], convNeedle) {
+			continue
+		}
+		var ev Event
+		if json.Unmarshal(lines[i], &ev) == nil && check(ev) {
+			return ev.ID, true
+		}
+	}
+	return "", false
 }
 
 // WithActiveEventsLock runs fn while holding RankEvents (40) with a fresh read-only snapshot

@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/vault"
 )
 
@@ -24,7 +23,7 @@ func dreamMemoryWriteDenial(vaultDir, canonVault, canonPath string, payload Tool
 		pathHasPrefix(canonPath, filepath.Join(canonVault, "memory", "entities"))
 	isUserProfile := canonPath == filepath.Join(canonVault, "USER.md")
 
-	if kernel.IsSleepConsolidateAutoAttempt(vaultDir, payload.ConversationID) {
+	if ctx.isSleepConsolidate() {
 		inOwnArtifact := false
 		if artDir := strings.TrimSpace(payload.ArtifactDirectoryPath); artDir != "" {
 			canonArt := canonicalizeHookPath(vaultDir, artDir)

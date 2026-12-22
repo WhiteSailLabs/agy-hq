@@ -139,6 +139,15 @@ type preToolSessionCtx struct {
 	hasAuto bool
 	autoVal bool
 
+	hasUnattended bool
+	unattendedVal bool
+
+	hasSleepConsolidate bool
+	sleepConsolidateVal bool
+
+	hasWorkAheadPrep bool
+	workAheadPrepVal bool
+
 	hasSubagent bool
 	subagentVal bool
 
@@ -224,7 +233,27 @@ func (c *preToolSessionCtx) tainted() (string, bool) {
 }
 
 func (c *preToolSessionCtx) isUnattendedOrDescendant() bool {
-	return c.isAuto() || hasAutoOrTaintedAncestor(c.vaultDir, c.convID)
+	if !c.hasUnattended {
+		c.unattendedVal = c.isAuto() || hasAutoOrTaintedAncestor(c.vaultDir, c.convID)
+		c.hasUnattended = true
+	}
+	return c.unattendedVal
+}
+
+func (c *preToolSessionCtx) isSleepConsolidate() bool {
+	if !c.hasSleepConsolidate {
+		c.sleepConsolidateVal = c.isAuto() && kernel.IsSleepConsolidateAutoAttempt(c.vaultDir, c.convID)
+		c.hasSleepConsolidate = true
+	}
+	return c.sleepConsolidateVal
+}
+
+func (c *preToolSessionCtx) isWorkAheadPrep() bool {
+	if !c.hasWorkAheadPrep {
+		c.workAheadPrepVal = c.isAuto() && kernel.IsWorkAheadPrepAutoAttempt(c.vaultDir, c.convID)
+		c.hasWorkAheadPrep = true
+	}
+	return c.workAheadPrepVal
 }
 
 func hasAutoOrTaintedAncestor(vaultDir, convID string) bool {
@@ -408,7 +437,7 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 
 	// RFC-0033 P1-2: positive tool allowlist for `[Auto]` `sleep-consolidate` workers
 	// (blocks send_message, search_web, browser tools, invoke_subagent, run_workflow, schedule, swarm, MCP, etc.).
-	if kernel.IsSleepConsolidateAutoAttempt(vaultDir, payload.ConversationID) {
+	if ctx.isSleepConsolidate() {
 		switch payload.ToolCall.Name {
 		case "read_file", "write_file", "edit_file", "grep_search", "find_by_name", "run_command", "update_focus", "update_steps":
 		default:
@@ -417,7 +446,7 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 	}
 
 	// RFC-0038 S-10: positive read-only tool allowlist for `[Auto]` `work-ahead-prep` workers.
-	if kernel.IsWorkAheadPrepAutoAttempt(vaultDir, payload.ConversationID) {
+	if ctx.isWorkAheadPrep() {
 		switch payload.ToolCall.Name {
 		case "read_file", "grep_search", "find_by_name", "run_command", "update_focus", "update_steps":
 		default:
@@ -525,7 +554,7 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 	}
 
 	// RFC-0038 S-10: unattended [Auto] workers (and descendants) may not invoke MCP or browser tools directly.
-	if ctx.isUnattendedOrDescendant() && isMCPOrBrowserTool(payload.ToolCall.Name) {
+	if isMCPOrBrowserTool(payload.ToolCall.Name) && ctx.isUnattendedOrDescendant() {
 		return writePreToolDeny(w, fmt.Sprintf("Blocked by agy-hq Unattended [Auto] policy: MCP and browser tool %q is not permitted in background [Auto] sessions.", payload.ToolCall.Name))
 	}
 
@@ -684,7 +713,7 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 	if !isFrontDesk {
 		if payload.ToolCall.Name == "run_command" && ctx.isUnattendedOrDescendant() {
 			cmdLine, _ := payload.ToolCall.Args["CommandLine"].(string)
-			if kernel.IsSleepConsolidateAutoAttempt(vaultDir, payload.ConversationID) {
+			if ctx.isSleepConsolidate() {
 				argv, aErr := strictArgv(cmdLine)
 				if aErr != nil || len(argv) < 2 || !authz.IsHQBinaryToken(argv[0]) {
 					return writePreToolDeny(w, "Blocked by agy-hq sleep-consolidate strict_hq_only policy: nightly consolidation workers may only execute single unpiped `hq ...` CLI commands via run_command (use `read_file`/`write_file`/`edit_file` for MEMORY.md, memory/topics/, and memory/entities/).")
@@ -698,7 +727,7 @@ func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole 
 				}
 				return writePreToolAllowOverwrite(w, scrubbed)
 			}
-			if kernel.IsWorkAheadPrepAutoAttempt(vaultDir, payload.ConversationID) {
+			if ctx.isWorkAheadPrep() {
 				argv, aErr := strictArgv(cmdLine)
 				if aErr != nil {
 					return writePreToolDeny(w, fmt.Sprintf("Blocked by agy-hq work-ahead-prep strict_hq_only policy: %v", aErr))
@@ -770,7 +799,7 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 	if (ctx.isSubagent() || isUnattended || isTaintedForTamper) && isBlockedRulesExplicitShell(cmdLine) {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Split Rule Authority policy (PR-4): only untainted interactive sessions may run `hq rules add|remove` on memory/rules/explicit.md.")
 	}
-	if isBlockedRulesLearnedShell(cmdLine) && !kernel.IsSleepConsolidateAutoAttempt(vaultDir, payload.ConversationID) {
+	if isBlockedRulesLearnedShell(cmdLine) && !ctx.isSleepConsolidate() {
 		return true, writePreToolDeny(w, "Blocked by agy-hq Split Rule Authority policy (PR-4): only `sleep-consolidate` may run `hq rules set-learned` on memory/rules/learned.md.")
 	}
 	if (isUnattended || isTaintedForTamper) && isBlockedEventsAPIShell(cmdLine) {
@@ -886,7 +915,7 @@ func handlePreToolRunCommand(w io.Writer, vaultDir string, payload ToolCallPaylo
 		workDir = payload.WorkspacePaths[0]
 	}
 	_, isTaintedCaller := ctx.tainted()
-	isUntaintedInteractiveSubagent := !isAuto && ctx.isSubagent() && !isTaintedCaller && !hasAutoOrTaintedAncestor(vaultDir, payload.ConversationID)
+	isUntaintedInteractiveSubagent := !isAuto && ctx.isSubagent() && !isTaintedCaller && !ctx.isUnattendedOrDescendant()
 	isRestricted := isAuto || ctx.isSubagent() || isTaintedCaller
 	if eval := approvals.EvaluateCommandForSession(pol, checkLine, isRestricted, isUntaintedInteractiveSubagent, workDir); eval.Gated {
 		var reason string

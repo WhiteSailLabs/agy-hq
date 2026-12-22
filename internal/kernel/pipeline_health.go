@@ -103,6 +103,7 @@ const (
 	obs2ZeroFlowWindow       = 4 * time.Hour
 	obs2DispatchPendingAge   = 45 * time.Minute
 	obs2EnqueuedTriageWindow = 2 * time.Hour
+	obs2EnqueuedTriageGrace  = 15 * time.Minute
 	obs3DropLookback         = 48 * time.Hour
 	obs4BacklogCountMin      = 75
 	obs4BacklogAgeMin        = 30 * time.Minute
@@ -424,6 +425,24 @@ func sumAggregatedMetric(rep metrics.QueryReport, name string) int {
 		}
 	}
 	return 0
+}
+
+func sumCounterInTimeRange(records []metrics.Record, name string, startInclusive, endInclusive time.Time) int {
+	var sum float64
+	for _, rec := range records {
+		if rec.Name != name {
+			continue
+		}
+		ts, ok := parseHealthTime(rec.Timestamp)
+		if !ok {
+			continue
+		}
+		if ts.Before(startInclusive) || ts.After(endInclusive) {
+			continue
+		}
+		sum += rec.Value
+	}
+	return int(math.Round(sum))
 }
 
 // EvaluatePipelineHealth computes the single-source-of-truth OBS-0..OBS-4 pipeline health report
@@ -839,7 +858,7 @@ func EvaluatePipelineHealth(vaultDir string, now time.Time) PipelineHealthReport
 	report.Funnel.TelemetryDisabled = telemetryDisabled
 
 	polled4h := 0
-	enqueued2h := 0
+	agedEnqueued2h := 0
 	triaged2h := 0
 	consecutiveWorkerErrors := 0
 
@@ -870,7 +889,7 @@ func EvaluatePipelineHealth(vaultDir string, now time.Time) PipelineHealthReport
 			Since:    now.Add(-obs2EnqueuedTriageWindow),
 			NameGlob: "proactive.funnel.*",
 		})
-		enqueued2h = sumAggregatedMetric(rep2, "proactive.funnel.enqueued")
+		agedEnqueued2h = sumCounterInTimeRange(recs24h, "proactive.funnel.enqueued", now.Add(-obs2EnqueuedTriageWindow), now.Add(-obs2EnqueuedTriageGrace))
 		triaged2h = sumAggregatedMetric(rep2, "proactive.funnel.triaged")
 		consecutiveWorkerErrors = computeTrailingConsecutiveWorkerErrors(recs24h)
 
@@ -933,8 +952,9 @@ func EvaluatePipelineHealth(vaultDir string, now time.Time) PipelineHealthReport
 		}
 		dispatchStallReasons = append(dispatchStallReasons, fmt.Sprintf("quota circuit breaker OPEN (%s)", reason))
 	}
-	if !telemetryDisabled && enqueued2h >= 3 && triaged2h == 0 {
-		dispatchStallReasons = append(dispatchStallReasons, fmt.Sprintf("%d watcher item(s) enqueued in 2h with 0 triaged", enqueued2h))
+	allPendingDesktopDeferred := evStats.PendingWatcherCount > 0 && evStats.DesktopDeferredCount == evStats.PendingWatcherCount
+	if !telemetryDisabled && !inQuietNow && !allPendingDesktopDeferred && agedEnqueued2h >= 3 && triaged2h == 0 && evStats.ActiveLeasedWatcherCount == 0 {
+		dispatchStallReasons = append(dispatchStallReasons, fmt.Sprintf("%d watcher item(s) enqueued >=15m ago in 2h with 0 triaged and 0 active workers", agedEnqueued2h))
 	}
 	if evStats.WatcherDropped24h >= 1 {
 		dispatchStallReasons = append(dispatchStallReasons, fmt.Sprintf("%d watcher event(s) dropped/poisoned in last 24h", evStats.WatcherDropped24h))
