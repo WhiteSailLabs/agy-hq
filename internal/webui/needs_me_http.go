@@ -253,7 +253,7 @@ func handleRejectProposalPost(vaultDir string, p postActionPayload) csrfPostResu
 			reason = "Rejected via HQ Console"
 		}
 	}
-	// R3-1: pure read of pending/<id>.json covers both pending and newlyExpired before deletion.
+	// Pure read of pending/<id>.json covers both pending and newlyExpired before deletion.
 	var rsiID string
 	if prop, ok := approvals.LoadPendingByID(vaultDir, id); ok && prop.Metadata != nil {
 		rsiID = strings.TrimSpace(prop.Metadata["rsiId"])
@@ -356,7 +356,7 @@ func handleRejectProposalPost(vaultDir string, p postActionPayload) csrfPostResu
 }
 
 func registerNeedsMeRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
-	// POST /api/goals/mark-replied (R3-4): marks an overdue D7 waiting-on obligation replied.
+	// POST /api/goals/mark-replied: marks an overdue D7 waiting-on obligation replied.
 	mux.HandleFunc("/api/goals/mark-replied", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			GoalSlug string `json:"goalSlug"`
@@ -376,7 +376,7 @@ func registerNeedsMeRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": "Marked replied", "goal": g})
 	})
 
-	// POST /api/outbox/wake (R3-4): wakes a single snoozed item immediately.
+	// POST /api/outbox/wake: wakes a single snoozed item immediately.
 	mux.HandleFunc("/api/outbox/wake", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ID string `json:"id"`
@@ -395,7 +395,7 @@ func registerNeedsMeRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": "Woke item " + it.ID, "item": it})
 	})
 
-	// POST /api/outbox/clear-stale (R3-4): expires all currently ask_stale items cleanly without inflating RSI noise.
+	// POST /api/outbox/clear-stale: expires all currently ask_stale items cleanly without inflating RSI noise.
 	mux.HandleFunc("/api/outbox/clear-stale", func(w http.ResponseWriter, r *http.Request) {
 		if !decodePreparedJSONPost(w, r, csrfToken, nil) {
 			return
@@ -424,7 +424,7 @@ func registerNeedsMeRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 		})
 	})
 
-	// POST /api/pulse/mute (R3-4, §5.4): adds a deterministic TTL-bounded mute or derived-row snooze.
+	// POST /api/pulse/mute: adds a deterministic TTL-bounded mute or derived-row snooze.
 	mux.HandleFunc("/api/pulse/mute", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ItemID             string   `json:"itemId"`
@@ -522,7 +522,7 @@ func registerNeedsMeRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 		})
 	})
 
-	// POST /api/pulse/unmute (R3-4): removes a mute/snooze entry by exact key.
+	// POST /api/pulse/unmute: removes a mute/snooze entry by exact key.
 	mux.HandleFunc("/api/pulse/unmute", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Key string `json:"key"`

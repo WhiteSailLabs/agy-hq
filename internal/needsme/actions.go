@@ -105,7 +105,7 @@ func buildItemEntry(it outbox.OutboxItem, res outbox.ClassifyResult, now time.Ti
 	inNextBrief := it.Tier == outbox.TierBriefRollup && (it.Status == outbox.StatusPending || res.DueWake)
 	recommendation := store.TruncateRunesWithSuffix(strings.TrimSpace(it.PrepSummary), 160, "...")
 	// Closed Ring-0 actions on LATER & Stale cards; strictly excluded from SIGN donors (RT-9).
-	// PR 3 (§1.1): emit open_thread ("Safe reader") strictly on tainted cards with connector + thread.
+	// Emit open_thread ("Safe reader") strictly on tainted cards with connector + thread.
 	var actions []CardAction
 	switch res.Disposition {
 	case outbox.DispAskStale:
@@ -912,8 +912,8 @@ func buildAskActions(it outbox.OutboxItem, liveDecs []outbox.DecisionOption, ext
 }
 
 func decisionToCardAction(itemID string, d outbox.DecisionOption, slot string) CardAction {
-	// R3-3: promote_goal and spawn_investigation (plus approve_proposal) are live-Console-only
-	// (StaticCLI retained for `hq outbox list --needs-me --json` compatibility after Call #4 retired StaticMode).
+	// promote_goal, spawn_investigation, and approve_proposal are live-Console-only
+	// (StaticCLI is retained for `hq outbox list --needs-me --json`).
 	staticCLI := fmt.Sprintf("hq outbox act %s --option=%s", itemID, d.ID)
 	switch d.Kind {
 	case outbox.ActionApproveProposal, outbox.ActionPromoteGoal, outbox.ActionSpawnInvestigation:

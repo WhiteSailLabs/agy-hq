@@ -29,13 +29,13 @@ By piggybacking on Antigravity's built-in **Remote Control (`antigravity.google`
   - **Side Projects:** Repo CI status, open PR checks, and background branch progress.
 - **Silent All Day:** Every 30 minutes, `hq daemon` runs 0-token Go pre-checks. If nothing crosses your urgency threshold, zero LLM sessions are spawned and your phone stays quiet.
 - **On-the-Go Delegation & Approvals:** Start or resume any `agy-hq` conversation from your phone's browser, invoke opt-in starter skills (e.g., `/thesis-check` or `/swe-pulse` once installed via `hq skill add`), and tap native **Approve / Proceed** buttons on staged actions.
-- **Chat & Channel Bridges:** Enable direct Google Chat (`hq gchat`) or any vendor-neutral `hq-channel-bridge/v1` companion pack (`hq channel`) to mirror interrupts, desk replies, and 1-tap approval callbacks.
+- **Chat, Mobile PWA & Channel Bridges:** Enable the optional Tailscale Serve + hardware Passkey Mobile Live Console (`127.0.0.1:4244`, `hq mobile setup`), direct Google Chat (`hq gchat`), or any vendor-neutral `hq-channel-bridge/v1` companion pack (`hq channel`) to review cards, mirror interrupts, and sign approvals on the go.
 
 ### Touchpoint 2: At Your Desk (`Antigravity App` + Right-Hand `HQ Console`)
 - **Left Conversation Sidebar:** Every scheduled and event-triggered run appears in your normal Antigravity history. Always pin your `[HQ] Front Desk` conversation to the sidebar so it stays anchored at the very top.
 - **Center Chat Canvas:** `hq hook session-start` automatically injects your `local/USER.md` profile, `local/MEMORY.md` Roadmap Index, and Topic Wiki pointers; `hq hook stop` captures a 0-token turn log when you finish.
 - **Right Auxiliary Side Pane (`[Open HQ Console](sidecar://agy-hq-console/)`):** A unified 5-tab live local web panel inside Antigravity's side pane (standalone at `http://127.0.0.1:4242` via `hq webui`) covering:
-  - **Needs Me:** Unified `SIGN` (SHA-256 approvals with Ring-0 facts above unverified context), `DECIDE` (live obligations, reviews, and workstream routing), and collapsed `LATER` (`Briefings`, `Recent notices`, `Ideas`, `Snoozed`).
+  - **Needs Me:** One unified **`Action Required`** queue combining Ring-0 `READY TO SEND` cards (verified recipient/preview, 1-click `✓ Send`, desktop 0-LLM `✎ Edit & send`, neutral `Done`, and `⋯` escape hatches) with open decisions, reviews, and workstream routing (`Start task`, `Draft reply`, `Route to task`, `Done ▾` [`Done`, `Skip`, `Not useful`]), plus a collapsed **`LATER`** drawer (`Briefings`, `Recent notices`, `Ideas`, `Snoozed`).
   - **Work:** Live Task Board, parallel git worktrees / provider workspaces, Goals, and interactive Living Spaces.
   - **Memory:** Privacy-safe 4-layer Memory inspector (`MEMORY.md` budget, verified facts with TTL pruning, Topic Wiki playbooks, and entity dossiers).
   - **Tokens & Ops:** Per-turn model/cost/cache-hit observability, Front Desk context watermark, active watchers/monitors, daily quota meter, and `hq doctor` health.
@@ -48,5 +48,5 @@ Drag any bank CSV, PDF receipt, W-2, 10-K, or notes file into `local/inbox/`:
 While you sleep, the automated `sleep-consolidate` workflow runs 100% silently in the background (zero Front Desk chat messages), auditing memory against ground-truth session transcripts:
 - Applies incremental delta updates to `local/MEMORY.md` (`<= 40-line` / `2,200-byte` Active Priorities index) and `local/memory/facts.jsonl`.
 - Distills deep operational and architectural knowledge into Topic Wiki pages (`local/memory/topics/*.md`).
-- Mines friction traces and stages verified recursive self-improvement (`./bin/hq rsi`) proposals for 1-tap approval.
+- Mines friction traces daily and feeds multi-week persistent pain into weekly offline paired replay and bi-weekly `Ops -> Evolution` decision packets (`./bin/hq rsi evolution`, zero nightly `SIGN` clutter).
 - Commits the private `local/` Vault to git, rolling all findings cleanly into the 7:30 AM Morning Brief (`/morning-brief`).

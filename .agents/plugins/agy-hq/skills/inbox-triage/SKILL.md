@@ -53,7 +53,7 @@ Process up to 25 multi-connector inbound threads in one `watch:triage` batch und
 When dispatched for a single card (skip `hq watch manifest` and read directly via `hq watch read --outbox-id=<id>`):
 
 - **`research:<card-id>`:** Perform bounded read-only research and update the card in place with `hq outbox add --update-existing --target-card=<id>`; `hq offer stage` is disabled by grant.
-- **`draft:<card-id>`:** Read strictly this single thread (plus owner memory/rules and bounded `hq research <verb-id>` when allowed by grant, plus any owner-supplied direction), then stage **one** offer via `hq offer stage`. Do not call `hq watch ack`, `hq outbox add`, or `hq outbox settle`—Ring-0 links the offer to the card and acks the draft automatically; if genuine policy/priority ambiguity requires an owner decision before replying (or the thread is already handled), exit cleanly without staging.
+- **`draft:<card-id>`:** Read strictly this single thread (plus owner memory/rules and bounded `hq research <verb-id>` when allowed by grant, plus any owner-supplied direction), then stage **one** offer via `hq offer stage`. State only verified facts in staged drafts—never invent unexecuted owner commitments or ambiguous `-ing` promises unless explicitly requested in Owner direction. Do not call `hq watch ack`, `hq outbox add`, or `hq outbox settle`—Ring-0 links the offer to the card and acks the draft automatically; if genuine policy/priority ambiguity requires an owner decision before replying (or the thread is already handled), exit cleanly without staging.
 
 ## 4-State Per-Item Completion (`hq watch ack`)
 

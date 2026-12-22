@@ -88,7 +88,7 @@ This file is the **single source of truth** for tracking what is done, what is i
 
 ### M3: Production Integrations, Platform Extensibility, Security Lattice & Proactive v3
 *Goal: Scale `agy-hq` with hybrid Google Chat transport, tiered task board management, embedded sidecar console, recursive self-improvement, CI defense-in-depth, global plugin packaging, modular connectors/bridges/workspaces, Memory v2, unified `authz` & scoped delegates, Muse proactive actions, live voice bridge, unified telemetry, and watcher daemon pre-staging.*
-- **Specs:** [RFC-0008](design/0008-gchat-integration.md)–[RFC-0040](design/0040-needs-me-dynamic-actions-and-routing.md) (`RFC-0020` superseded by `RFC-0027`)
+- **Specs:** [RFC-0008](design/0008-gchat-integration.md)–[RFC-0045](design/0045-needs-me-work-ahead-and-unified-action-queue.md) (`RFC-0020` superseded by `RFC-0027`)
 
 - [x] **M3.1 (Decoupled Google Chat Integration — RFC-0008):**
   - Hybrid transport in `internal/gchat/`: Workspace OAuth REST API v1 + personal `@gmail.com` `--headless=new` Chrome CDP WebSocket transport (`127.0.0.1:9222`) with network jail and isolated profile in `local/private/gchat/chrome-profile`.
@@ -112,7 +112,7 @@ This file is the **single source of truth** for tracking what is done, what is i
 - [x] **M3.6 (Automated CI/CD Pipeline & Regression Harness — RFC-0011):**
   - Two-tier defense-in-depth: local pre-commit/pre-push hooks (`hq ci install-hooks`) and GitHub Actions workflow (`.github/workflows/ci.yml`).
   - Mathematical 6-invariant PII scanner (`hq ci check-pii [--history]`) and Harness contract verifier (`hq ci check-harness`).
-  - Accelerated CUJ E2E suite (`internal/e2e/cuj*_test.go`, sharing a `sync.Once` binary build across all `65` `TestCUJ*` tests for CUJs 1–63).
+  - Accelerated CUJ E2E suite (`internal/e2e/cuj*_test.go`, sharing a `sync.Once` binary build across all `73` `TestCUJ*` tests for CUJs 1–73).
 - [x] **M3.7 (End-to-End Token & Context Observability — RFC-0012):**
   - Stat-cached transcript token/latency ingestion, ground-truth parent-child subagent DAG reconciliation, and `./bin/hq obs` CLI (`tokens`, `top`, `inspect`, `anomalies`, `budget`, `reconcile`).
   - Automated `SessionStart` 160k Front Desk `/compact` nudge and daily uncached/deep token budget circuit breakers.
@@ -164,14 +164,24 @@ This file is the **single source of truth** for tracking what is done, what is i
   - Pure-stdlib `internal/obs/metrics` unified with transcript tokens & turn latency waterfalls (`hq obs metrics|latency|tokens`), async daemon console sync, parallel/cached `InspectWorktrees`, and persisted FD/obs/journal caches.
 - [x] **M3.29 (Daemon Pre-Staging for Quarantined Watcher Reads — RFC-0036, `CUJ-62`–`CUJ-63`):**
   - Protected `<vault>/private/watch_stage/{threads,queries}/` (`NI-4`, opaque `gzip+base64` at rest, schema `v14`), synchronous `RegisteredWatchPrestage` + `desktop_piggyback.go` refresh, and offline sandbox `hq watch read` / `hq offer stage` / `hq watch query freebusy`.
-- [x] **M3.30 (Front Desk Native `schedule` Guardrail & `hq timers` Upgrade — `CUJ-64`–`CUJ-65`):**
-  - `PreToolUse` blocks UI-blocking native `schedule` calls on `[HQ] Front Desk`, routing durable follow-ups and recurring watches through `hq timers set` (`WhenIdle` delivery + console rendering across `65` automated CUJs).
+- [x] **M3.30 (Front Desk Native `schedule` Guardrail & `hq timers` Upgrade):**
+  - `PreToolUse` blocks UI-blocking native `schedule` calls on `[HQ] Front Desk`, routing durable follow-ups and recurring watches through `hq timers set` (`WhenIdle` delivery + console rendering).
 - [x] **M3.31 (Ring-0 Phase 0a–0c, Live Radar & Prep-First Work-Ahead — RFC-0038):**
   - Shipped Phase 0a–0c Ring-0 security hardening (`S-1`–`S-10`), `internal/radar/` intraday focus & calendar presence gating, `internal/proactive/` prep-first scorer & split rules (`hq rules`), `work-ahead-prep` starter skill, `github` GraphQL connector starter, sandboxed `AF_UNIX` console sidecar (`c.sock`), and outcome grader / orphan GC.
 - [x] **M3.32 (Unified `Needs Me` Redesign & Static Console Retirement — RFC-0039):**
   - Unified `Prepared for You` and `Quick Decisions` into `SIGN` / `DECIDE` / `LATER` backed by pure `outbox.Classify`, neutral `internal/needsme/` (Gate `H5-G`), `needs_me.partial.html` keyed patching, exact 64-hex constant-time HTTP approval verification, deterministic `pulse/mutes.json`, and reversible `hq outbox sweep`; retired static `CONSOLE.md`, `hq_console.md`, `hq_console_live.html`, `living_spaces/hq-console/index.html`, and `StaticMode` (Call #4).
 - [x] **M3.33 (Dynamic Actions, Workstream Routing & Bounded `ObsIndex` RSS — RFC-0040):**
   - Added read-time workstream routing over `memory/task_links.json`, taint-safe `popover_note` forwarding with strict `WhenIdle` delivery, `hq reader open|mint-token` + `brief_reader_tokens.json` / `reader_tokens.json`, CI Gate `H5-H` (`taint.Mark*` allowlist), Phase C `unlink_task` / `LATER` filing rules / `open_space`, and bounded `ObsIndex` RSS (`PruneOldTurns`, `ReleaseIdleIndexes`, `MemoryHigh=2G`/`MemoryMax=4G`).
+- [x] **M3.34 (Holistic Proactive Chief-of-Staff, Layer B Research Broker & Pipeline Liveness — RFC-0041, `CUJ-64`–`CUJ-67`):**
+  - Retired arithmetic `DECIDE` vetoes, Stage C editorial gating, and filename-token radar noise; shipped `ProfileBackgroundReadOnly`, hardened Layer A offline `git`, atomic file-spool Layer B `hq research` broker (Vault `v16`), unified 15m `watch:triage` 25-thread batching with dual-path binary-split poison isolation, non-destructive quiet-hours hold, 6 flood guardrails, `hq outbox settle`, and `OBS-0`–`OBS-4` pipeline liveness observability.
+- [x] **M3.35 (Needs Me Action Model Consolidation, Air-Gapped `Start task` & Isolated `Draft reply` — RFC-0042):**
+  - Consolidated `Needs Me` card actions into 4 orthogonal intents (`1 + 1 + 2 + ⋯`), added air-gapped human-confirmed `Start task` (`kind: ask|wait|workspace`, `refIndices`-only chips, sticky `SourceCardID`), and closed `D1=1A` single-thread `Draft reply` / `Draft comment` isolation.
+- [x] **M3.36 (Secure Mobile Live Console Access & Pure-Go Passkey Signing — RFC-0043, `CUJ-70`–`CUJ-71`):**
+  - Shipped opt-in Tailscale Serve `:4244` Mobile PWA (`hq mobile setup|pair|revoke`, `RankMobile = 79`), 4-gate CSRF, pure-Go stdlib WebAuthn `ES256` Passkey signing (`MC-5`), wire PII redaction (`MC-7`), and `ETag` `304` polling while preserving `:4242` `VC-10` isolation.
+- [x] **M3.37 (Multi-Horizon RSI Evolution & Offline Paired Replay — RFC-0044, `CUJ-72`):**
+  - Replaced nightly RSI prompt micro-patching and nightly `SIGN` staging with a 3-clock Multi-Horizon Evolution loop (daily mining + compaction, weekly persistence low-pass filter + structural substrate priority + offline paired counterfactual replay, and bi-weekly `Ops -> Evolution` Decision Packets with 30-day cooldowns & 1-click Undo/Tombstone).
+- [x] **M3.38 (Proactive Work-Ahead Auto-Drafting, Unified `Needs Me` Action Queue & 1-Click Execution — RFC-0045, `CUJ-73`):**
+  - Shipped 9-gate Ring-0 single-thread auto-draft fan-out (`ActionKind: reply|task|decision`), unified `#nm-lane-action` queue merging `READY TO SEND` and open decisions, desktop 1-click `✓ Send` & desktop-only Ring-0 0-LLM `✎ Edit & send`, first-class neutral `Done` (`reconciled_external`) & `Done ▾ → Skip (won't do)` (`skipped_by_user`), static `Start task` presets, failure-safe `discardProposalIds` escape hatches, verified 1:1 DM space-level auto-reconciliation, and `same scope` tie-breaker-only soft matching with wildcard suppression.
 
 ---
 

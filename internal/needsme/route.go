@@ -1196,7 +1196,7 @@ func deriveViewRouting(
 			if inf, ok := inFlightByCard[dItem.ID]; ok {
 				cpInf := inf
 				grp.DonorInFlight = &cpInf
-				// Fold DonorInFlight into every row's Rev so keyed patching refreshes chips (P1-3).
+				// Fold DonorInFlight into every row's Rev so keyed patching refreshes chips.
 				for ri := range grp.Rows {
 					grp.Rows[ri].Rev = appendDerivedDigest(grp.Rows[ri].Rev, grp.Rows[ri].Actions, grp.DonorInFlight, "")
 				}
@@ -1685,7 +1685,7 @@ func deriveViewRouting(
 						sec.Slot = "secondary"
 						secondaryAct = &sec
 					case replyable:
-						// ③ replyable -> non-split Draft reply (never two wide split buttons side by side, P1-2)
+						// ③ replyable -> non-split Draft reply (never two wide split buttons side by side)
 						sec := mkDraft("secondary")
 						sec.Mode = "popover"
 						secondaryAct = &sec
@@ -1698,7 +1698,7 @@ func deriveViewRouting(
 						secondaryAct = &sec
 					}
 					if replyable {
-						// Preserve displaced Draft reply in overflow whenever a hard route took Secondary (P1-2).
+						// Preserve displaced Draft reply in overflow whenever a hard route took Secondary.
 						addOvfUnique(mkDraft("overflow"))
 					}
 				case ak == outbox.ActionKindDecision && replyable:

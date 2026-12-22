@@ -102,6 +102,60 @@ func enrichThreadFromRoomWatermarks(qt *connector.QuarantinedThread, rooms map[s
 	return spaceID, spaceType
 }
 
+// walkStagedDMSpaceMessages iterates fresh staged messages belonging to (connID, account, spaceID)
+// under watch_stage/threads/, optionally skipping one normalized threadKey.
+func walkStagedDMSpaceMessages(
+	vaultDir, connID, account, spaceID, skipNormTK string,
+	now time.Time,
+	visit func(sibTK string, m connector.QuarantinedMessage),
+) {
+	if strings.TrimSpace(vaultDir) == "" || strings.TrimSpace(connID) == "" || strings.TrimSpace(spaceID) == "" {
+		return
+	}
+	dir := watchStageThreadsDir(vaultDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return
+	}
+	spacePrefix := spaceID + "/threads/"
+	scanned := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		scanned++
+		if scanned > maxDMSiblingScanFiles {
+			break
+		}
+		data, _, rErr := readStagedFileSafe(vaultDir, "threads", filepath.Join(dir, e.Name()), MaxStagedThreadBytes*2)
+		if rErr != nil {
+			continue
+		}
+		var env StagedThreadEnvelope
+		if json.Unmarshal(data, &env) != nil || env.SchemaVersion != WatchStageSchemaVersion {
+			continue
+		}
+		if !strings.EqualFold(env.Connector, connID) || !strings.EqualFold(env.Account, account) {
+			continue
+		}
+		sibTK := taint.NormThreadKey(connID, env.ThreadKey)
+		if sibTK == "" || (skipNormTK != "" && sibTK == skipNormTK) || !strings.HasPrefix(sibTK, spacePrefix) {
+			continue
+		}
+		stagedAt, sErr := parseStageTime(env.StagedAt)
+		if sErr != nil || !now.Before(stagedAt.Add(DefaultStagedThreadTTL)) {
+			continue
+		}
+		sibQT, dErr := decodeThreadGzipB64(env.ThreadGzipB64)
+		if dErr != nil {
+			continue
+		}
+		for _, m := range sibQT.Messages {
+			visit(sibTK, m)
+		}
+	}
+}
+
 // loadRecentDMSiblingContext collects bounded recent messages from sibling threads in the exact
 // same 1:1 DIRECT_MESSAGE space from offline watch_stage/threads/ snapshots. Strictly restricted
 // to verified 1:1 DMs (single external counterparty, zero cross-actor mixing) so multi-message
@@ -147,71 +201,32 @@ func loadRecentDMSiblingContext(vaultDir, connID, account, spaceID string, qt co
 		winEnd = now.Add(dmSiblingLookahead)
 	}
 
-	dir := watchStageThreadsDir(vaultDir)
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) == 0 {
-		return nil
-	}
-
 	var candidates []dmSiblingMessage
-	scanned := 0
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
+	walkStagedDMSpaceMessages(vaultDir, connID, account, spaceID, normTargetTK, now, func(sibTK string, m connector.QuarantinedMessage) {
+		id := sanitizeStageHeaderToken(m.ItemID, 128)
+		if id != "" && seenIDs[id] {
+			return
 		}
-		scanned++
-		if scanned > maxDMSiblingScanFiles {
-			break
+		ts, tErr := parseStageTime(m.Timestamp)
+		if tErr != nil || ts.Before(winStart) || ts.After(winEnd) {
+			return
 		}
-		data, _, rErr := readStagedFileSafe(vaultDir, "threads", filepath.Join(dir, e.Name()), MaxStagedThreadBytes*2)
-		if rErr != nil {
-			continue
+		body := strings.TrimSpace(SanitizeUntrustedBody(m.Body))
+		if body == "" {
+			return
 		}
-		var env StagedThreadEnvelope
-		if json.Unmarshal(data, &env) != nil || env.SchemaVersion != WatchStageSchemaVersion {
-			continue
+		if id != "" {
+			seenIDs[id] = true
 		}
-		if !strings.EqualFold(env.Connector, connID) || !strings.EqualFold(env.Account, account) {
-			continue
-		}
-		sibTK := taint.NormThreadKey(connID, env.ThreadKey)
-		if sibTK == "" || sibTK == normTargetTK || !strings.HasPrefix(sibTK, spacePrefix) {
-			continue
-		}
-		stagedAt, sErr := parseStageTime(env.StagedAt)
-		if sErr != nil || !now.Before(stagedAt.Add(DefaultStagedThreadTTL)) {
-			continue
-		}
-		sibQT, dErr := decodeThreadGzipB64(env.ThreadGzipB64)
-		if dErr != nil {
-			continue
-		}
-		for _, m := range sibQT.Messages {
-			id := sanitizeStageHeaderToken(m.ItemID, 128)
-			if id != "" && seenIDs[id] {
-				continue
-			}
-			ts, tErr := parseStageTime(m.Timestamp)
-			if tErr != nil || ts.Before(winStart) || ts.After(winEnd) {
-				continue
-			}
-			body := strings.TrimSpace(SanitizeUntrustedBody(m.Body))
-			if body == "" {
-				continue
-			}
-			if id != "" {
-				seenIDs[id] = true
-			}
-			candidates = append(candidates, dmSiblingMessage{
-				ThreadKey: sanitizeStageHeaderToken(sibTK, 160),
-				ItemID:    id,
-				Sender:    SanitizeBoundedSubject(m.Sender, 160),
-				Timestamp: sanitizeStageHeaderToken(m.Timestamp, 64),
-				Body:      body,
-				ts:        ts,
-			})
-		}
-	}
+		candidates = append(candidates, dmSiblingMessage{
+			ThreadKey: sanitizeStageHeaderToken(sibTK, 160),
+			ItemID:    id,
+			Sender:    SanitizeBoundedSubject(m.Sender, 160),
+			Timestamp: sanitizeStageHeaderToken(m.Timestamp, 64),
+			Body:      body,
+			ts:        ts,
+		})
+	})
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -339,7 +354,7 @@ func findLatestDMOutboundWatermark(conn, acct, spaceID string, watermarks map[st
 }
 
 func findLatestStagedOwnerDMReply(vaultDir, conn, acct, spaceID, ownerEmail string, now time.Time) (string, string, time.Time, bool) {
-	if strings.TrimSpace(vaultDir) == "" || strings.TrimSpace(spaceID) == "" || strings.TrimSpace(ownerEmail) == "" {
+	if strings.TrimSpace(ownerEmail) == "" {
 		return "", "", time.Time{}, false
 	}
 	if now.IsZero() {
@@ -347,67 +362,28 @@ func findLatestStagedOwnerDMReply(vaultDir, conn, acct, spaceID, ownerEmail stri
 	} else {
 		now = now.UTC()
 	}
-	dir := watchStageThreadsDir(vaultDir)
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) == 0 {
-		return "", "", time.Time{}, false
-	}
-	spacePrefix := spaceID + "/threads/"
 	var bestID, bestRawTS string
 	var bestTS time.Time
 	hasBest := false
-	scanned := 0
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
+	walkStagedDMSpaceMessages(vaultDir, conn, acct, spaceID, "", now, func(_ string, m connector.QuarantinedMessage) {
+		if !senderMatchesOwnerEmail(m.Sender, ownerEmail) {
+			return
 		}
-		scanned++
-		if scanned > maxDMSiblingScanFiles {
-			break
+		ts, tErr := parseStageTime(m.Timestamp)
+		if tErr != nil {
+			return
 		}
-		data, _, rErr := readStagedFileSafe(vaultDir, "threads", filepath.Join(dir, e.Name()), MaxStagedThreadBytes*2)
-		if rErr != nil {
-			continue
+		id := strings.TrimSpace(m.ItemID)
+		if id == "" {
+			return
 		}
-		var env StagedThreadEnvelope
-		if json.Unmarshal(data, &env) != nil || env.SchemaVersion != WatchStageSchemaVersion {
-			continue
+		if !hasBest || ts.After(bestTS) {
+			bestID = id
+			bestRawTS = strings.TrimSpace(m.Timestamp)
+			bestTS = ts
+			hasBest = true
 		}
-		if !strings.EqualFold(env.Connector, conn) || !strings.EqualFold(env.Account, acct) {
-			continue
-		}
-		sibTK := taint.NormThreadKey(conn, env.ThreadKey)
-		if !strings.HasPrefix(sibTK, spacePrefix) {
-			continue
-		}
-		stagedAt, sErr := parseStageTime(env.StagedAt)
-		if sErr != nil || !now.Before(stagedAt.Add(DefaultStagedThreadTTL)) {
-			continue
-		}
-		sibQT, dErr := decodeThreadGzipB64(env.ThreadGzipB64)
-		if dErr != nil {
-			continue
-		}
-		for _, m := range sibQT.Messages {
-			if !senderMatchesOwnerEmail(m.Sender, ownerEmail) {
-				continue
-			}
-			ts, tErr := parseStageTime(m.Timestamp)
-			if tErr != nil {
-				continue
-			}
-			id := strings.TrimSpace(m.ItemID)
-			if id == "" {
-				continue
-			}
-			if !hasBest || ts.After(bestTS) {
-				bestID = id
-				bestRawTS = strings.TrimSpace(m.Timestamp)
-				bestTS = ts
-				hasBest = true
-			}
-		}
-	}
+	})
 	return bestID, bestRawTS, bestTS, hasBest
 }
 

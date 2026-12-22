@@ -173,7 +173,7 @@ To support Google Chat across both Google Workspace and personal `@gmail.com` ac
      4. A fresh, unopened user chat (not a subagent, `[Auto]` attempt, archived session, or existing task) consuming a single-use, 10-minute, target-scoped `--reader-token=<tok>` minted from an **interactive host terminal** when the host runtime is offline (blocked inside agent sessions) via `hq reader mint-token (--item=<id> | --call=<id> | --gchat=<space> [--account=...] [--thread=...])` (persisted hashed in `local/private/taint/reader_tokens.json`).
      5. An already-tainted caller relying on downstream exact-scope checks (cannot pass `--brief-reader-token` or `--reader-token` to widen scope).
    - Completing an authorized read permanently flags the conversation ID in `local/private/taint/<sha256(convID)>.json` and `local/private/taint/ledger.jsonl` (retaining `tainted_sessions.json` strictly as a 1-release read-only fallback).
-   - Tainted sessions deny `search_web`, `grep_search`, `find_by_name`, `write_file`, `edit_file`, `invoke_subagent`, `send_message`, `schedule`, and `call_mcp_tool` by default, restrict `read_file` to authorized `SKILL.md` files and the session's own artifact directory (denying `local/private/**` and `local/MEMORY.md`), and restrict `run_command` strictly to newline-free allowlisted `hq` verbs (`watch read|query|ack`, `offer stage`, `outbox add`, `timers set`, `goals mark-replied`, `memory lookup`, `brief format-quarantined`, `gchat read|read-quarantined|triage-result`)—explicitly denying `hq gchat draft`, `hq monitor add`, and `hq propose` so tainted outbound intents must pass through `hq offer stage`.
+   - Tainted sessions deny `search_web`, `grep_search`, `find_by_name`, `write_file`, `edit_file`, `invoke_subagent`, `send_message`, `schedule`, and `call_mcp_tool` by default. Under strict `quarantined_reader` (`strict_quarantine: true`), `read_file` is restricted to authorized `SKILL.md` files and the session's own artifact directory, while `ProfileBackgroundReadOnly` (RFC-0041 default for unified `watch:triage` batches) adds read-only Vault knowledge/repo reads, hardened offline Layer A `git`, and atomic file-spool Layer B `hq research <verb-id>` lookups while still denying `local/private/**`, write/network/MCP tools, and `hq propose`—so all tainted outbound intents must pass through single-thread `hq offer stage` (`D1=1A`).
 4. **1-Tap Mobile Approval:**
    - Outbound messages are presented via `ask_question` with exact SHA-256 prefixes and recipient previews, executed deterministically by `./bin/hq approve <id> --sha256=<prefix>` with zero LLM intervention.
 
@@ -185,7 +185,7 @@ The HQ Console provides real-time visibility and control through an embedded Go 
 
 1. **Live 5-Tab Console (`Needs Me`, `Work`, `Memory`, `Tokens`, `Ops`):**
    - **Antigravity Aux Pane Sidecar:** Registered in [`.agents/plugins/agy-hq/sidecars/agy-hq-console/sidecar.json`](../.agents/plugins/agy-hq/sidecars/agy-hq-console/sidecar.json) via URI `sidecar://agy-hq-console/`. Automatically mounts alongside the chat conversation in the Antigravity desktop IDE and proxies over the sandboxed `AF_UNIX` console socket.
-   - **Standalone Web UI:** Served directly by `./bin/hq daemon` and `./bin/hq webui` on `http://127.0.0.1:4242`. *(Legacy static console files `CONSOLE.md`, `hq_console.md`, `hq_console_live.html`, `living_spaces/hq-console/index.html`, and `StaticMode` were retired in RFC-0039 Call #4.)*
+   - **Standalone Web UI & Optional Mobile PWA:** Served directly by `./bin/hq daemon` and `./bin/hq webui` on `http://127.0.0.1:4242`, with an opt-in Tailscale Serve + hardware Passkey Mobile PWA gateway on `127.0.0.1:4244` (`hq mobile setup`, RFC-0043). `Needs Me` presents one prioritized **`Action Required`** queue (`READY TO SEND` cards with desktop 1-click `✓ Send`, 0-LLM `✎ Edit & send`, neutral `Done`, and `⋯` escape hatches alongside open decisions with `Start task`, `Draft reply`, `Route to task`, and `Done ▾`) plus a collapsed **`LATER`** drawer (RFC-0045). *(Legacy static console files `CONSOLE.md`, `hq_console.md`, `hq_console_live.html`, `living_spaces/hq-console/index.html`, and `StaticMode` were retired in RFC-0039.)*
 2. **Deterministic Zero-Token Console State Sync (`webui.SyncMarkdownConsole`):**
    - On relevant lifecycle hooks (`SessionStart`, `PreToolUse` on state mutations, `Stop`) and background daemon ticks, `webui.SyncMarkdownConsole` invalidates the live Console cache (delegating asynchronously to `hq daemon` when active), reconciles Front Desk and approval state, refreshes `local/memory/radar/needs_me_counts.json`, removes any leftover retired static console files, and mirrors custom user Living Spaces (`space_<slug>.html`) into the active Front Desk artifact directory in 0 LLM tokens.
 3. **Live Dashboard Telemetry:**
@@ -246,7 +246,7 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Root Git
 ├── .gitignore                         # Ignores /local/, /bin/, and *.secret*
 ├── AGENTS.md                          # agy-hq contributor & architecture invariants (OS rules live in .agents/plugins/agy-hq/rules/AGENTS.md)
 ├── go.mod                             # Pure-stdlib Go module for bin/hq (go 1.24, 0 external deps)
-├── cmd/hq/                            # CLI: init | hook | daemon | webui | propose | approve | reject | approvals | cancel | status | doctor | version | vault-path | plugin | skill | console | migrate | upgrade | memory | outbox | ideas | goals | tz | monitor | spaces | space | pulse | radar | rules | events | timers | triggers | progress | exec-sandboxed | dispatch | extension | channel | delegate | connector | watch | reader | offer | brief | sidecar | worktree | workspace | gchat | call | spawn | subagent | tasks | complete | archive | reopen | adopt | claim-desk | release-desk | heartbeat | obs | models | rsi | ci | completion
+├── cmd/hq/                            # CLI: init | hook | daemon | webui | mobile | propose | approve | reject | approvals | cancel | status | doctor | version | vault-path | plugin | skill | console | migrate | upgrade | memory | outbox | ideas | goals | tz | monitor | spaces | space | pulse | radar | rules | research | events | timers | triggers | progress | exec-sandboxed | dispatch | extension | channel | delegate | connector | watch | reader | offer | brief | sidecar | worktree | workspace | gchat | call | spawn | subagent | tasks | complete | archive | reopen | adopt | claim-desk | release-desk | heartbeat | obs | models | rsi | ci | completion
 ├── internal/                          # Go microkernel packages (43 packages, plus e2e/)
 │   ├── approvals/                     # SHA-256 pending queue, 24h TTL, contextual-PII badge & policy engine
 │   ├── authz/                         # Unified 5-axis Session Authorization Lattice & NI-1..NI-4 (RFC-0026)
@@ -256,7 +256,7 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Root Git
 │   ├── connector/                     # Modular JSON-RPC/CLI connector profiles & instances (RFC-0017a)
 │   ├── delegates/                     # Declarative JSONC scoped delegates, CaMeL nudges & egress gateway (RFC-0026)
 │   ├── doctor/                        # Diagnostic checks for sandbox, CLI, and Vault health
-│   ├── e2e/                           # Black-box E2E tests for CUJs 1–63 (65 TestCUJ* functions)
+│   ├── e2e/                           # Black-box E2E tests for CUJs 1–73 (73 TestCUJ* functions)
 │   ├── events/                        # Durable crash-safe Event Inbox & webhook tokens (RFC-0018)
 │   ├── extension/                     # Companion hq-extension.json pack discovery & trust pinning (RFC-0017d)
 │   ├── gchat/                         # Decoupled Google Chat CDP WebSocket & REST transports
@@ -265,8 +265,9 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Root Git
 │   ├── hostpaths/                     # Cross-platform host path normalization & temp detection
 │   ├── kernel/                        # Trigger gatekeepers, active TZ, goals/SLA sweep, worker pool, daemon installer, quota breaker
 │   ├── living/                        # Composable Living Spaces & CSP-sandboxed compiler (RFC-0027)
+│   ├── mobile/                        # Opt-in Mobile PWA pairing, Tailscale Serve & pure-Go WebAuthn Passkey signing (RFC-0043)
 │   ├── monitors/                      # Ephemeral Goal-bound SSRF-firewalled live monitors (RFC-0031)
-│   ├── needsme/                       # Neutral read-only Needs Me aggregator & routing projection (RFC-0039, RFC-0040; Gate H5-G)
+│   ├── needsme/                       # Neutral read-only Needs Me unified action queue & routing projection (RFC-0039..0045; Gate H5-G)
 │   ├── obs/                           # Token, prefix-cache, latency, metrics/ & bounded-RSS observability engine (RFC-0012, RFC-0030, RFC-0035)
 │   ├── offer/                         # Taint-safe outbound offer gateway with /dev/fd/3 & participant locks (RFC-0017b)
 │   ├── outbox/                        # 4-tier attention router, Quiet Hours, corroboration & Ideas feed (RFC-0014, RFC-0031)
@@ -276,7 +277,7 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Root Git
 │   ├── radar/                         # Intraday top-of-mind radar, calendar cache & presence gating (RFC-0038)
 │   ├── redact/                        # Shared zero-dep leaf PII, secret, path & Unicode sanitizer (RFC-0026)
 │   ├── routing/                       # Model-agnostic ParseModelID, 6-tier complexity & StepDown router (RFC-0032)
-│   ├── rsi/                           # RSI v2 impact-weighted mining, safety probes & held-out ratchet (RFC-0029)
+│   ├── rsi/                           # Multi-horizon RSI evolution, offline paired replay & held-out ratchet (RFC-0029, RFC-0044)
 │   ├── sandbox/                       # OS credential & network-isolated command sandbox (RFC-0018)
 │   ├── store/                         # Rank-ordered lock manager & atomic JSON/JSONL/artifact persistence
 │   ├── taint/                         # Fail-closed O_EXCL provenance taint records, grants, anchors & reader tokens (RFC-0017b, RFC-0040)
@@ -286,7 +287,7 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Root Git
 │   ├── version/                       # Canonical SemVer & embedded VCS commit metadata
 │   ├── voice/                         # Gemini Live voice-call session engine & transports (RFC-0034)
 │   ├── watcher/                       # Cursor-locked 0-token connector watcher & pre-staging engine (RFC-0017a, RFC-0036)
-│   ├── webui/                         # Interactive 5-Tab Aux Console, Memory inspector & Scheduled Spaces (http://127.0.0.1:4242)
+│   ├── webui/                         # Interactive 5-Tab Aux Console (:4242), Mobile PWA gateway (:4244) & Living Spaces
 │   ├── workspace/                     # Pluggable workspace provider seam, ownership ledger & pinned stdio adapter (RFC-0025)
 │   ├── worktree/                      # Isolated git worktree lifecycle manager
 │   ├── ws/                            # Pure-stdlib RFC 6455 WebSocket client/server for voice bridge (RFC-0034)

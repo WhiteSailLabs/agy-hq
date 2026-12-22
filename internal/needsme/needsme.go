@@ -371,7 +371,7 @@ type View struct {
 }
 
 // LoadCounts returns the optionless Counts summary with a lock-free os.Stat fast path
-// when vault source files are absent (RFC-0039 R3-7).
+// when vault source files are absent.
 func LoadCounts(vaultDir string, now time.Time) Counts {
 	if strings.TrimSpace(vaultDir) == "" {
 		return finalizeCounts(Counts{}, now)
@@ -400,7 +400,7 @@ func LoadCounts(vaultDir string, now time.Time) Counts {
 }
 
 // LoadView builds the complete Needs Me projection in strict items -> pending -> interventions
-// read order with zero disk writes and zero nested locks (RFC-0039 M7, R3-6).
+// read order with zero disk writes and zero nested locks (RFC-0039).
 func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 	if now.IsZero() {
 		now = time.Now()

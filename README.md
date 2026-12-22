@@ -95,9 +95,9 @@ Installs `~/.local/bin/hq` on `PATH` and syncs the validated `agy-hq` `v0.4.1-de
 agy-hq/                                # LAYER 1: Open-Source Agent OS (Tracked Root Git Repo)
 ├── AGENTS.md                          # Contributor, RFC & CI engineering rules for agy-hq
 ├── cmd/hq/                            # Single static Go CLI entrypoint (zero external dependencies)
-├── internal/                          # Pure-stdlib Go microkernel (approvals, authz, brief, channels, ci, connector, delegates, events, extension, gchat, hooks, kernel, living, monitors, needsme, obs, offer, outbox, plugin, proactive, pulse, radar, redact, routing, rsi, sandbox, store, taint, timers, transcript, vault, version, voice, watcher, webui, workspace, worktree, ws, yamlmini, etc.)
+├── internal/                          # Pure-stdlib Go microkernel (approvals, authz, brief, channels, ci, connector, delegates, events, extension, gchat, hooks, kernel, living, mobile, monitors, needsme, obs, offer, outbox, plugin, proactive, pulse, radar, redact, routing, rsi, sandbox, store, taint, timers, transcript, vault, version, voice, watcher, webui, workspace, worktree, ws, yamlmini, etc.)
 ├── templates/                         # Embedded (//go:embed) starter blueprints, 8 opt-in skill templates (skills/), connectors & sidecar
-├── docs/                              # PRDs (0001–0003), technical RFCs (0001–0040), ADRs (0001–0006), operator guides (`guides/`) & research archive (01–34)
+├── docs/                              # PRDs (0001–0003), technical RFCs (0001–0045), ADRs (0001–0006), operator guides (`guides/`) & research archive (01–37)
 ├── assets/branding/                   # Official Asymmetric Wing Cradle icon pack & social preview
 ├── .agents/
 │   ├── skills.json                    # Registers private <vault>/skills/ (local/skills) for Antigravity discovery
@@ -181,7 +181,7 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Tracked 
 | | `./bin/hq migrate [--quiet]` | Run non-destructive Vault schema and template migrations |
 | | `./bin/hq hook <session-start\|pre-tool\|stop>` | Antigravity `hooks.json` lifecycle handlers |
 | | `./bin/hq completion <bash\|zsh\|fish>` | Print shell completion script for `hq` |
-| **Task Board & Lifecycle** | `./bin/hq tasks [--active\|--all\|--archive\|--kind=\|--scope=\|--search=]` | Query tiered Task Board, active tasks, and cold archive |
+| **Task Board & Lifecycle** | `./bin/hq tasks [list] [--active\|--all\|--archive\|--kind=\|--scope=\|--search=]` | Query tiered Task Board, active tasks, and cold archive |
 | | `./bin/hq tasks <stats\|compact\|sync-sidebar\|pin\|unpin\|clean-nested>` | Task Board telemetry, cold compaction, sidebar archive sync, pinning, and nested cleanup |
 | | `./bin/hq spawn --task=<slug> --prompt="..." [--repo=...\|--workspace=...] [--tier=\|--model=\|--depth=]` | Spawn dedicated Task Conversation in isolated git worktree or provider workspace |
 | | `./bin/hq subagent --role="..." --prompt="..." [--model=\|--depth=]` | Launch nested child subagent under current conversation |
@@ -215,7 +215,8 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Tracked 
 | **Connectors, Extensions, Channels & Delegates** | `./bin/hq extension <list\|lint\|enable\|refresh\|disable\|trust\|apply-trust\|doctor>` | Manage companion `hq-extension.json` packs and SHA-256 trust hashes |
 | | `./bin/hq dispatch resolve [<skill>] [--trigger=<fqid>] [--json]` | Resolve active Core OS skill, Vault skill, or RSI overlay rules |
 | | `./bin/hq connector <list\|lint\|migrate\|doctor\|test\|apply-offer>` | Manage modular JSON-RPC/CLI connectors (`RFC-0017a`) |
-| | `./bin/hq watch <status\|precheck\|read\|query\|stage\|ack\|prune-backlog\|reset-poisoned>` | Run 0-token watcher prechecks, pre-staged quarantined read/query, and item acks |
+| | `./bin/hq watch <status\|precheck\|manifest\|read\|query\|stage\|ack\|prune-backlog\|reset-poisoned>` | Run 0-token watcher prechecks, unified batch manifest, pre-staged quarantined read/query, and 4-state item acks |
+| | `./bin/hq research [--list] <verb-id> [-- <args>]` | List or run pinned read-only Layer B daemon research verbs from `ProfileBackgroundReadOnly` (`RFC-0041`) |
 | | `./bin/hq reader <open\|mint-token>` | Open a dedicated quarantined reader or mint a host-only single-use offline reader token (`RFC-0040`) |
 | | `./bin/hq offer stage --connector=... [--thread=...] [--to=...] [--body=...]` | Stage taint-safe outbound offers with `participant_lock` and `/dev/fd/3` |
 | | `./bin/hq brief <collect\|commit\|format-quarantined>` | Lease-based Morning Brief packet assembly and commit (`RFC-0017c`) |
@@ -263,9 +264,9 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Tracked 
 
 Explore the **[Documentation Hub (`docs/README.md`)](docs/README.md)** for guided reading paths across:
 - **[System Architecture Overview](docs/architecture.md)** & **[Implementation Roadmap](docs/roadmap.md)**
-- **Product Specs (`PRD-0001` – `PRD-0003`):** Day-in-the-life UX, open-ended skills, and all 65 E2E Critical User Journey tests (`CUJs 1–63`)
-- **Technical RFCs (`RFC-0001` – `RFC-0040`):** Two-Layer Vault, 4-layer memory v2 & dreaming, SHA-256 approval policy, Google Chat & modular connector quarantine transports, bounded RSI v2 & held-out ratchet, token & runtime observability, CI/anti-slop gates, global plugin packaging, sidebar archive sync, taint/brief/extensions, durable runtime hardening, channel bridges, pluggable workspaces, scoped delegates, Muse proactive actions/Living Spaces, active TZ/live monitors/corroboration, model-agnostic multi-agent routing, nightly consolidation hardening, Gemini Live voice calling, watcher daemon pre-staging, live radar & prep-first work-ahead, unified `Needs Me` redesign, and taint-safe dynamic actions/workstream routing
-- **Architecture Decision Records (`ADR-0001` – `ADR-0006`)**, **Operator Guides ([Mobile Console Setup](docs/guides/mobile-console-setup.md), [Voice Calling Setup](docs/guides/voice-calling.md), [Family Delegate Starter](docs/guides/family-delegate-starter.md))**, & **Research Archive (`01` – `35`)**
+- **Product Specs (`PRD-0001` – `PRD-0003`):** Day-in-the-life UX, open-ended skills, and all 73 E2E Critical User Journey tests (`CUJs 1–73`)
+- **Technical RFCs (`RFC-0001` – `RFC-0045`):** Two-Layer Vault, 4-layer memory v2 & dreaming, SHA-256 approval policy, Google Chat & modular connector quarantine transports, multi-horizon RSI evolution & offline paired replay, token & runtime observability, CI/anti-slop gates, global plugin packaging, sidebar archive sync, taint/brief/extensions, durable runtime hardening, channel bridges, pluggable workspaces, scoped delegates, Muse proactive actions/Living Spaces, active TZ/live monitors/corroboration, model-agnostic multi-agent routing, nightly consolidation hardening, Gemini Live voice calling, watcher daemon pre-staging, live radar & prep-first work-ahead, holistic proactive chief-of-staff & Layer B research broker, unified `Needs Me` action queue with auto-drafting, 1-click send / desktop `Edit & send` & taint-safe workstream routing, and secure Mobile Live Console & Passkey PWA
+- **Architecture Decision Records (`ADR-0001` – `ADR-0006`)**, **Operator Guides ([Mobile Console Setup](docs/guides/mobile-console-setup.md), [Voice Calling Setup](docs/guides/voice-calling.md), [Family Delegate Starter](docs/guides/family-delegate-starter.md))**, & **Research Archive (`01` – `37`)**
 
 ---
 

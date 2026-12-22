@@ -759,34 +759,10 @@ func approveProposalInternal(vaultDir, id, shaInput string, requireExactFullSHA 
 		return "", fmt.Errorf("%w: sha256 prefix required (minimum 8 lowercase hex characters, got %q)", ErrInvalidApprovalRequest, shaInput)
 	}
 
-	pendingDir := filepath.Join(vaultDir, "memory", "pending")
-	pendingPath := filepath.Join(pendingDir, id+".json")
-	data, err := os.ReadFile(pendingPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", fmt.Errorf("%w: read proposal %s: %v", ErrApprovalNotFound, id, err)
-		}
-		return "", fmt.Errorf("read proposal %s: %w", id, err)
-	}
-	var prop Proposal
-	if err := json.Unmarshal(data, &prop); err != nil {
-		return "", err
-	}
-	if prop.ID != id {
-		return "", fmt.Errorf("%w: proposal ID mismatch: file=%s json=%s", ErrApprovalConflict, id, prop.ID)
-	}
 	now := time.Now()
-	if prop.IsExpired(now) {
-		_ = os.Remove(pendingPath)
-		cleanupPendingArtifacts(vaultDir, prop)
-		prop.Status = "expired"
-		appendIntervention(vaultDir, InterventionRecord{
-			Timestamp: now.Format(time.RFC3339),
-			Decision:  "expired",
-			Proposal:  prop,
-			Error:     "attempted approval after TTL expiration",
-		})
-		return "", fmt.Errorf("%w: proposal %s expired at %s; re-stage with ./bin/hq propose", ErrApprovalConflict, id, prop.ExpiresAt)
+	prop, pendingPath, err := loadValidPendingProposal(vaultDir, id, "attempted approval after TTL expiration", now)
+	if err != nil {
+		return "", err
 	}
 	if prop.ActionType == "voice_call" {
 		if err := validateVoiceCallCommandArgv(prop.CommandArgv, strings.TrimSpace(prop.PayloadSHA256) != ""); err != nil {
@@ -806,6 +782,7 @@ func approveProposalInternal(vaultDir, id, shaInput string, requireExactFullSHA 
 	}
 
 	// Atomically claim the pending file prior to execution to prevent concurrent double-approval races.
+	pendingDir := filepath.Dir(pendingPath)
 	claimPath := filepath.Join(pendingDir, ".executing-"+id+".json")
 	if err := os.Rename(pendingPath, claimPath); err != nil {
 		return "", fmt.Errorf("%w: claim proposal %s (already approved or removed): %v", ErrApprovalConflict, id, err)
@@ -818,34 +795,85 @@ func approveProposalInternal(vaultDir, id, shaInput string, requireExactFullSHA 
 	CleanupApprovalArtifacts(vaultDir, prop.ID)
 
 	var verifiedPayload []byte
-	needsPayloadPipe := false
-	for _, a := range prop.CommandArgv {
-		if strings.Contains(a, "{{payload_file}}") {
-			needsPayloadPipe = true
-			break
-		}
-	}
+	needsPayloadPipe := proposalUsesPayloadFile(prop.CommandArgv)
 	if needsPayloadPipe {
-		if strings.TrimSpace(prop.PayloadSHA256) == "" {
-			return "", fmt.Errorf("proposal %s uses {{payload_file}} without payloadSha256", id)
+		verifiedPayload, err = readAndConsumeVerifiedPayload(vaultDir, prop)
+		if err != nil {
+			return "", err
 		}
-		pPath := payloadFilePath(vaultDir, prop.ID)
-		st, lErr := os.Lstat(pPath)
-		if lErr != nil || st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-			return "", fmt.Errorf("proposal %s payload artifact missing or irregular: %v", id, lErr)
-		}
-		rawPay, rErr := os.ReadFile(pPath)
-		if rErr != nil {
-			return "", fmt.Errorf("read proposal %s payload: %w", id, rErr)
-		}
-		sum := sha256.Sum256(rawPay)
-		if hex.EncodeToString(sum[:]) != strings.ToLower(strings.TrimSpace(prop.PayloadSHA256)) {
-			return "", fmt.Errorf("proposal %s payload SHA-256 mismatch (tampered on disk)", id)
-		}
-		verifiedPayload = rawPay
-		_ = os.Remove(pPath) // Delete from disk before spawning subprocess; pass solely via /dev/fd/3 pipe
 	}
 
+	return executeClaimedProposal(vaultDir, prop, verifiedPayload, needsPayloadPipe, now)
+}
+
+func proposalUsesPayloadFile(argv []string) bool {
+	for _, a := range argv {
+		if strings.Contains(a, "{{payload_file}}") {
+			return true
+		}
+	}
+	return false
+}
+
+// loadValidPendingProposal reads pending/<id>.json, verifies ID consistency, and enforces TTL expiration.
+func loadValidPendingProposal(vaultDir, id, expiredErrMsg string, now time.Time) (Proposal, string, error) {
+	pendingPath := filepath.Join(vaultDir, "memory", "pending", id+".json")
+	data, err := os.ReadFile(pendingPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return Proposal{}, "", fmt.Errorf("%w: read proposal %s: %v", ErrApprovalNotFound, id, err)
+		}
+		return Proposal{}, "", fmt.Errorf("read proposal %s: %w", id, err)
+	}
+	var prop Proposal
+	if err := json.Unmarshal(data, &prop); err != nil {
+		return Proposal{}, "", err
+	}
+	if prop.ID != id {
+		return Proposal{}, "", fmt.Errorf("%w: proposal ID mismatch: file=%s json=%s", ErrApprovalConflict, id, prop.ID)
+	}
+	if prop.IsExpired(now) {
+		_ = os.Remove(pendingPath)
+		cleanupPendingArtifacts(vaultDir, prop)
+		prop.Status = "expired"
+		appendIntervention(vaultDir, InterventionRecord{
+			Timestamp: now.Format(time.RFC3339),
+			Decision:  "expired",
+			Proposal:  prop,
+			Error:     expiredErrMsg,
+		})
+		return Proposal{}, "", fmt.Errorf("%w: proposal %s expired at %s; re-stage with ./bin/hq propose", ErrApprovalConflict, id, prop.ExpiresAt)
+	}
+	return prop, pendingPath, nil
+}
+
+// readAndConsumeVerifiedPayload validates the regular non-symlink payload artifact against prop.PayloadSHA256
+// and deletes it from disk immediately so subprocess execution receives it strictly over /dev/fd/3.
+func readAndConsumeVerifiedPayload(vaultDir string, prop Proposal) ([]byte, error) {
+	if strings.TrimSpace(prop.PayloadSHA256) == "" {
+		return nil, fmt.Errorf("proposal %s uses {{payload_file}} without payloadSha256", prop.ID)
+	}
+	pPath := payloadFilePath(vaultDir, prop.ID)
+	st, lErr := os.Lstat(pPath)
+	if lErr != nil || st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("proposal %s payload artifact missing or irregular: %v", prop.ID, lErr)
+	}
+	rawPay, rErr := os.ReadFile(pPath)
+	if rErr != nil {
+		return nil, fmt.Errorf("read proposal %s payload: %w", prop.ID, rErr)
+	}
+	sum := sha256.Sum256(rawPay)
+	if hex.EncodeToString(sum[:]) != strings.ToLower(strings.TrimSpace(prop.PayloadSHA256)) {
+		return nil, fmt.Errorf("proposal %s payload SHA-256 mismatch (tampered on disk)", prop.ID)
+	}
+	_ = os.Remove(pPath) // Delete from disk before spawning subprocess; pass solely via /dev/fd/3 pipe.
+	return rawPay, nil
+}
+
+// executeClaimedProposal runs apply preconditions, executes the claimed proposal deterministically
+// (piping verifiedPayload over /dev/fd/3 when needed), records the intervention audit entry, and
+// enqueues ResumeOnDecide continuations when requested.
+func executeClaimedProposal(vaultDir string, prop Proposal, verifiedPayload []byte, needsPayloadPipe bool, now time.Time) (string, error) {
 	if RegisteredApplyPrecondition != nil {
 		if preErr := RegisteredApplyPrecondition(vaultDir, prop); preErr != nil {
 			prop.Status = "stale_conflict"
@@ -855,7 +883,7 @@ func approveProposalInternal(vaultDir, id, shaInput string, requireExactFullSHA 
 				Proposal:  prop,
 				Error:     preErr.Error(),
 			})
-			return "", fmt.Errorf("%w: proposal %s blocked by apply precondition: %v", ErrApprovalConflict, id, preErr)
+			return "", fmt.Errorf("%w: proposal %s blocked by apply precondition: %v", ErrApprovalConflict, prop.ID, preErr)
 		}
 	}
 
@@ -869,7 +897,7 @@ func approveProposalInternal(vaultDir, id, shaInput string, requireExactFullSHA 
 		if needsPayloadPipe {
 			pr, pw, pErr := os.Pipe()
 			if pErr != nil {
-				return "", fmt.Errorf("open payload pipe for %s: %w", id, pErr)
+				return "", fmt.Errorf("open payload pipe for %s: %w", prop.ID, pErr)
 			}
 			pipeReader = pr
 			payloadCopy := verifiedPayload
@@ -898,7 +926,7 @@ func approveProposalInternal(vaultDir, id, shaInput string, requireExactFullSHA 
 			if pipeReader != nil {
 				_ = pipeReader.Close()
 			}
-			return "", fmt.Errorf("mint workspace execution capability for %s: %w", id, capErr)
+			return "", fmt.Errorf("mint workspace execution capability for %s: %w", prop.ID, capErr)
 		}
 		defer func() { _ = os.Remove(execCapPath) }()
 		cmd.Env = append(cmd.Env, "HQ_APPROVAL_EXEC_ID="+execID, "HQ_APPROVAL_EXEC_TOKEN="+execTok)

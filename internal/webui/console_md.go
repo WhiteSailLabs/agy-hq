@@ -17,7 +17,7 @@ import (
 
 // SyncMarkdownConsole invalidates the live Console cache, reconciles Front Desk and approval state,
 // refreshes cached SessionStart Radar Needs Me counts, removes any legacy static console files
-// (CONSOLE.md, hq_console.md, hq_console_live.html — retired per RFC-0039 Call #4), and mirrors
+// (CONSOLE.md, hq_console.md, hq_console_live.html — retired per RFC-0039), and mirrors
 // custom user Living Spaces into the active Front Desk ArtifactDir.
 func SyncMarkdownConsole(vaultDir string) error {
 	return syncMarkdownConsoleWithTrigger(vaultDir, "sync")
@@ -70,7 +70,7 @@ func syncMarkdownConsoleWithTrigger(vaultDir, trigger string) error {
 
 	_ = radar.SaveNeedsMeCounts(vaultDir, needsme.LoadCounts(vaultDir, now), now)
 
-	// Clean up retired static console snapshots if present on disk (RFC-0039 Call #4).
+	// Clean up retired static console snapshots if present on disk.
 	_ = os.Remove(filepath.Join(vaultDir, "CONSOLE.md"))
 	_ = os.Remove(filepath.Join(living.SpaceDir(vaultDir, ConsoleLivingSpaceSlug), "index.html"))
 

@@ -1019,7 +1019,7 @@ func handlePreparedDraftReply(vaultDir, csrfToken string) http.HandlerFunc {
 			},
 		}
 
-		// Failure-safe order (RFC-0045 §5.2, P0-2): enqueue manual draft event FIRST without
+		// Failure-safe order (RFC-0045 §5.2): enqueue manual draft event FIRST without
 		// waking daemon yet; if enqueue fails (e.g. concurrent daemon leased an auto-draft ->
 		// ErrDraftAlreadyLeased), the owner's existing pending draft stays 100% untouched.
 		enqEv, _, err := events.EnqueueOrReplacePendingAutoDraft(vaultDir, ev, now)

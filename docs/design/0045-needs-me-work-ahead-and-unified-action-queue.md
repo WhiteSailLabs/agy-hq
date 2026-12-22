@@ -395,3 +395,16 @@ Both independent adversarial reviews surfaced **3 genuine product judgment calls
 3. **Auto-draft daily budget & passive headroom:**
    - *Context:* Measured daily `DECIDE` volume is `4–7/day`.
    - *Recommendation:* `proactive.max_daily_auto_draft_spawns: 10`, with a `3`-spawn passive headroom reserve (`EffectiveAutoSpawns() < MaxDailySpawns - 3`) so background auto-draft never starves watcher triage or trips `CircuitOpen`, while manual `Draft reply` keeps its separate protected `6/day` lane.
+
+---
+
+## 10. Post-Launch Refinements (Implemented)
+
+Following live dogfooding after PRs 1–3, six targeted refinements shipped on top of the locked design:
+
+1. **First-class neutral `Done` on non-RSI `READY TO SEND` cards:** Non-RSI `READY TO SEND` rows expose a direct neutral `Done` button (`POST /api/reject` with `alreadyHandled: true`) calling `approvals.ReconcileExternalProposal` (`reconciled_external`) and closing the donor card as `acted_handled` without inflating RSI noise; RSI proposals continue requiring explicit `Reject & tombstone`.
+2. **Desktop-only Ring-0 0-LLM `✎ Edit & send` (`POST /api/approve/edit`):** For `DirectApproveEligible` payload-verified existing-thread `connector_offer` replies on Desktop (`:4242` / sidecar only; hidden and HTTP `403` on Mobile `:4244` preserving `MC-5`), owners can tweak draft wording inline and send in 0 LLM tokens via `approvals.ApproveOfferWithEditedBody`, which preserves every non-`"body"` envelope field (`connector`, `account`, `action`, `thread_key`, `params`) bit-for-bit untouched and pipes the edited payload strictly over `/dev/fd/3`.
+3. **Verified 1:1 DM (`DIRECT_MESSAGE`) space-level auto-reconciliation & sibling context:** `internal/watcher/dm_context.go` scopes multi-thread DM bursts (lookahead extended up to `now`) and Tier-0 `owner_replied_after` reconciliation across threads strictly within verified 1:1 `DIRECT_MESSAGE` spaces (`room_watermarks.json` `SpaceType == "DIRECT_MESSAGE"`, backfilled on quiet precheck ticks; multi-person spaces remain strict per-thread).
+4. **Neutral `Done ▾ → Skip (won't do)` (`POST /api/prepared/resolve {"mode":"skip"}`):** Gives owners a dedicated non-penalizing opt-out for items they intentionally choose not to handle (`StatusActedHandled` + `DismissReason: "skipped_by_user"`, 5s Undo, zero RSI noise or Avoid-rule mutation).
+5. **Precision soft workstream matching & wildcard suppression:** Demoted `same scope` from a standalone soft-match reason to a tie-breaker boost (`+10`) when another signal already matched, and upgraded `Not this task` on soft matches to suppress `(anchor, "*")` so one click clears false soft suggestions cleanly instead of cascading through weaker guesses.
+6. **Sandbox-resilient Layer B `hq research` broker & CLI ergonomics:** Added Linux PID-namespace heartbeat fallback (`daemon.json` `HeartbeatAt` <= 60s) when `kill(pid, 0)` returns `ESRCH` across namespaces, unblocked `hq research --list` / `--help` in `ProfileBackgroundReadOnly`, added `hq tasks list` alias, and tightened `Start:` preset button labels for compact desktop/sidecar rendering.

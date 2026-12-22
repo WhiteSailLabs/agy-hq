@@ -1,7 +1,7 @@
 package webui
 
 import (
-	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -78,6 +78,41 @@ func shallowCopyPendingSetWithout(pendSet map[string]bool, omit []string) map[st
 	return cp
 }
 
+// allProposalsStillPending returns true iff every proposal ID in ids still exists in pending/.
+func allProposalsStillPending(vaultDir string, ids []string) bool {
+	for _, pid := range ids {
+		if _, stillPending := approvals.LoadPendingByID(vaultDir, pid); !stillPending {
+			return false
+		}
+	}
+	return true
+}
+
+// resolveSelectedStartTaskRefs recomputes server-side whitelisted reference chips for an outbox item
+// and resolves the client's deduplicated refIndices strictly by index (RT-4).
+func resolveSelectedStartTaskRefs(vaultDir string, item outbox.OutboxItem, refIndices []int) ([]needsme.StartTaskRef, error) {
+	if len(refIndices) == 0 {
+		return nil, nil
+	}
+	rules := LoadConsoleLinkRules(vaultDir)
+	allowed := needsme.ExtractStartTaskRefs(item, func(rawAnchor string) (string, string, string, bool) {
+		return MatchAndRenderLinkRuleURL(rawAnchor, rules)
+	})
+	seenIdx := make(map[int]bool, len(refIndices))
+	selected := make([]needsme.StartTaskRef, 0, len(refIndices))
+	for _, idx := range refIndices {
+		if idx < 0 || idx >= len(allowed) {
+			return nil, fmt.Errorf("invalid reference index %d", idx)
+		}
+		if seenIdx[idx] {
+			continue
+		}
+		seenIdx[idx] = true
+		selected = append(selected, allowed[idx])
+	}
+	return selected, nil
+}
+
 // executeDiscardProposals atomically rejects each verified pending proposal using non-nested locks:
 // (1) pre-read rsiId via LoadPendingByID, (2) atomic os.Rename RejectProposalWithOptions (SuppressResume=true),
 // (3) rsi.RecordTombstone (RankMemory=78) when rsiId != "", (4) outbox.ReconcileSettledProposals (RankOutbox=60).
@@ -97,10 +132,6 @@ func executeDiscardProposals(vaultDir string, ids []string, reason string, now t
 			Reason:         reason,
 			SuppressResume: true,
 		})
-		if errors.Is(err, approvals.ErrApprovalNotFound) {
-			raceLost = append(raceLost, id)
-			continue
-		}
 		if err != nil {
 			raceLost = append(raceLost, id)
 			continue

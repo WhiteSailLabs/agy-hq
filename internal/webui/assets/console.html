@@ -3103,6 +3103,36 @@ function openDerivedSnoozePopover(anchorBtn, cardId) {
   });
 }
 
+function resolvePreparedCard(id, mode) {
+  closeInlinePopover();
+  const body = mode ? { id: id, mode: mode } : { id: id };
+  const label = mode === 'skip' ? 'Skipped' : 'Marked done';
+  const fallback = mode === 'skip' ? ('Skipped ' + id) : ('Resolved ' + id);
+  hqPost('/api/prepared/resolve', body, fallback).then(r => {
+    if (r && r.data && r.data.ok) {
+      const prevStatus = r.data.previousStatus || 'delivered';
+      showUndoToast(label, () => hqPost('/api/prepared/undo', { id: id, previousStatus: prevStatus }, 'Restored ' + id), { durationMs: 5000 });
+    }
+  });
+}
+
+function promptNotUseful(btn, id) {
+  hqInlinePrompt(btn, 'Not useful — why? (optional; added as an Avoid rule)', '', 'Dismiss', (note) => {
+    hqPost('/api/prepared/not-useful', { id: id, userNote: note }, 'Dismissed', d => d.ruleAdded ? 'Dismissed & saved Avoid rule' : 'Dismissed').then(r => {
+      if (r && r.data && r.data.ok) {
+        const prevStatus = r.data.previousStatus || 'delivered';
+        const added = Boolean(r.data.ruleAdded);
+        const rText = r.data.ruleText || '';
+        showUndoToast(
+          added ? ('Not useful · added "Avoid: ' + rText.slice(0, 40) + '"') : 'Dismissed as not useful',
+          () => hqPost('/api/prepared/undo', { id: id, previousStatus: prevStatus, removeRule: added ? rText : '' }, 'Restored'),
+          { durationMs: 8000, label: added ? 'Undo & remove rule' : 'Undo' }
+        );
+      }
+    });
+  });
+}
+
 function openMuteMenu(anchorBtn, cardId) {
   const meta = getNeedsMeMeta(cardId);
   const isWS = meta.kind === 'workspace';
@@ -4199,7 +4229,7 @@ document.addEventListener('click', function(ev) {
       const res = r && r.data && r.data.ok && r.data.result;
       if (!res) return;
       const prevStatus = r.data.previousStatus || res.previousStatus || 'delivered';
-      // R3-3: narrow Undo tray strictly to UndoResolve-reversible kinds (never reject/spawn/promote/skip/restage).
+      // Narrow Undo tray strictly to UndoResolve-reversible DecisionOption kinds.
       if (res.kind === 'dismiss_handled' || res.kind === 'dismiss_noisy') {
         showUndoToast(res.summary || 'Updated item', () => hqPost('/api/prepared/undo', { id: id, previousStatus: prevStatus }, 'Restored ' + id), { durationMs: 5000 });
       }
@@ -4213,13 +4243,7 @@ document.addEventListener('click', function(ev) {
     }
     flushPendingCard(id);
   } else if (act === 'prepared-resolve' && id) {
-    closeInlinePopover();
-    hqPost('/api/prepared/resolve', { id: id }, 'Resolved ' + id).then(r => {
-      if (r && r.data && r.data.ok) {
-        const prevStatus = r.data.previousStatus || 'delivered';
-        showUndoToast('Marked done', () => hqPost('/api/prepared/undo', { id: id, previousStatus: prevStatus }, 'Restored ' + id), { durationMs: 5000 });
-      }
-    });
+    resolvePreparedCard(id, '');
   } else if (act === 'done-menu' && id) {
     const mutable = btn.getAttribute('data-mutable') === '1';
     mountInlinePopover(btn, (pop) => {
@@ -4230,38 +4254,9 @@ document.addEventListener('click', function(ev) {
         (mutable ? '<button type="button" class="nm-menu-item" data-dm="mute">Mute similar…</button>' : '') +
         '<button type="button" class="nm-menu-item muted" data-pop-cancel="1">Cancel</button></div>';
       pop.querySelector('[data-pop-cancel]').addEventListener('click', closeInlinePopover);
-      pop.querySelector('[data-dm="done"]').addEventListener('click', () => {
-        closeInlinePopover();
-        hqPost('/api/prepared/resolve', { id: id }, 'Resolved ' + id).then(r => {
-          if (r && r.data && r.data.ok) {
-            showUndoToast('Marked done', () => hqPost('/api/prepared/undo', { id: id, previousStatus: r.data.previousStatus || 'delivered' }, 'Restored'), { durationMs: 5000 });
-          }
-        });
-      });
-      pop.querySelector('[data-dm="skip"]').addEventListener('click', () => {
-        closeInlinePopover();
-        hqPost('/api/prepared/resolve', { id: id, mode: 'skip' }, 'Skipped ' + id).then(r => {
-          if (r && r.data && r.data.ok) {
-            showUndoToast('Skipped', () => hqPost('/api/prepared/undo', { id: id, previousStatus: r.data.previousStatus || 'delivered' }, 'Restored'), { durationMs: 5000 });
-          }
-        });
-      });
-      pop.querySelector('[data-dm="not-useful"]').addEventListener('click', () => {
-        hqInlinePrompt(btn, 'Not useful — why? (optional; added as an Avoid rule)', '', 'Dismiss', (note) => {
-          hqPost('/api/prepared/not-useful', { id: id, userNote: note }, 'Dismissed', d => d.ruleAdded ? 'Dismissed & saved Avoid rule' : 'Dismissed').then(r => {
-            if (r && r.data && r.data.ok) {
-              const prevStatus = r.data.previousStatus || 'delivered';
-              const added = Boolean(r.data.ruleAdded);
-              const rText = r.data.ruleText || '';
-              showUndoToast(
-                added ? ('Not useful · added "Avoid: ' + rText.slice(0, 40) + '"') : 'Dismissed as not useful',
-                () => hqPost('/api/prepared/undo', { id: id, previousStatus: prevStatus, removeRule: added ? rText : '' }, 'Restored'),
-                { durationMs: 8000, label: added ? 'Undo & remove rule' : 'Undo' }
-              );
-            }
-          });
-        });
-      });
+      pop.querySelector('[data-dm="done"]').addEventListener('click', () => resolvePreparedCard(id, ''));
+      pop.querySelector('[data-dm="skip"]').addEventListener('click', () => resolvePreparedCard(id, 'skip'));
+      pop.querySelector('[data-dm="not-useful"]').addEventListener('click', () => promptNotUseful(btn, id));
       const mb = pop.querySelector('[data-dm="mute"]');
       if (mb) mb.addEventListener('click', () => openMuteMenu(btn, id));
     });
@@ -4303,20 +4298,7 @@ document.addEventListener('click', function(ev) {
     const key = btn.getAttribute('data-key') || '';
     if (key) hqPost('/api/pulse/unmute', { key: key }, 'Unmuted ' + key);
   } else if (act === 'prepared-not-useful' && id) {
-    hqInlinePrompt(btn, 'Not useful — why? (optional; added as an Avoid rule)', '', 'Dismiss', (note) => {
-      hqPost('/api/prepared/not-useful', { id: id, userNote: note }, 'Dismissed', d => d.ruleAdded ? 'Dismissed & saved Avoid rule' : 'Dismissed').then(r => {
-        if (r && r.data && r.data.ok) {
-          const prevStatus = r.data.previousStatus || 'delivered';
-          const added = Boolean(r.data.ruleAdded);
-          const rText = r.data.ruleText || '';
-          showUndoToast(
-            added ? ('Not useful · added "Avoid: ' + rText.slice(0, 40) + '"') : 'Dismissed as not useful',
-            () => hqPost('/api/prepared/undo', { id: id, previousStatus: prevStatus, removeRule: added ? rText : '' }, 'Restored'),
-            { durationMs: 8000, label: added ? 'Undo & remove rule' : 'Undo' }
-          );
-        }
-      });
-    });
+    promptNotUseful(btn, id);
   } else if (act === 'route-to-task' && id) {
     const slug = btn.getAttribute('data-slug') || '';
     const mode = btn.getAttribute('data-mode') || 'popover_note';

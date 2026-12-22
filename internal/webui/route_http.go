@@ -225,28 +225,14 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 		}
 
 		// Recompute server-side whitelisted ref chips when refIndices are supplied (RT-4: indices only).
-		var selectedRefs []needsme.StartTaskRef
-		if len(req.RefIndices) > 0 {
-			rules := LoadConsoleLinkRules(vaultDir)
-			allowed := needsme.ExtractStartTaskRefs(item, func(rawAnchor string) (string, string, string, bool) {
-				return MatchAndRenderLinkRuleURL(rawAnchor, rules)
+		selectedRefs, refErr := resolveSelectedStartTaskRefs(vaultDir, item, req.RefIndices)
+		if refErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"ok":    false,
+				"code":  "invalid_ref_index",
+				"error": refErr.Error(),
 			})
-			seenIdx := make(map[int]bool, len(req.RefIndices))
-			for _, idx := range req.RefIndices {
-				if idx < 0 || idx >= len(allowed) {
-					writeJSON(w, http.StatusBadRequest, map[string]interface{}{
-						"ok":    false,
-						"code":  "invalid_ref_index",
-						"error": fmt.Sprintf("invalid reference index %d", idx),
-					})
-					return
-				}
-				if seenIdx[idx] {
-					continue
-				}
-				seenIdx[idx] = true
-				selectedRefs = append(selectedRefs, allowed[idx])
-			}
+			return
 		}
 
 		// Step 2: reserve 30s pending lease under RankTasks = 75 (with atomic eligibility re-check).
@@ -362,18 +348,16 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 
 		// Re-verify verifiedDiscard proposals are still pending immediately before delivery
 		// so a concurrent approve/reject fails fast before sending a message to the task.
-		for _, pid := range verifiedDiscard {
-			if _, stillPending := approvals.LoadPendingByID(vaultDir, pid); !stillPending {
-				_ = kernel.FinalizeRoute(vaultDir, id, rev, taskSlug, "aborted_proposal_race", "pending draft already decided before delivery", "", "", false, time.Now().UTC())
-				writeJSON(w, http.StatusConflict, map[string]interface{}{
-					"ok":       false,
-					"conflict": true,
-					"code":     "proposal_already_decided",
-					"error":    "proposal_already_decided",
-					"message":  "Pending draft was already decided — refreshed.",
-				})
-				return
-			}
+		if !allProposalsStillPending(vaultDir, verifiedDiscard) {
+			_ = kernel.FinalizeRoute(vaultDir, id, rev, taskSlug, "aborted_proposal_race", "pending draft already decided before delivery", "", "", false, time.Now().UTC())
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"code":     "proposal_already_decided",
+				"error":    "proposal_already_decided",
+				"message":  "Pending draft was already decided — refreshed.",
+			})
+			return
 		}
 
 		_, dErr := routeMessageDeliverer(vaultDir, targetConv, res.Target.Title, envelope, kernel.DeliverMessageOptions{

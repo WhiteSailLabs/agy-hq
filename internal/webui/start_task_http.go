@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/outbox"
@@ -416,25 +415,15 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 				instruction = fmt.Sprintf("%s %s", verbTitle, ref.Value)
 				selectedRefs = []needsme.StartTaskRef{ref}
 			} else if len(req.RefIndices) > 0 {
-				rules := LoadConsoleLinkRules(vaultDir)
-				allowed := needsme.ExtractStartTaskRefs(it, func(rawAnchor string) (string, string, string, bool) {
-					return MatchAndRenderLinkRuleURL(rawAnchor, rules)
-				})
-				seenIdx := make(map[int]bool, len(req.RefIndices))
-				for _, idx := range req.RefIndices {
-					if idx < 0 || idx >= len(allowed) {
-						writeJSON(w, http.StatusBadRequest, map[string]interface{}{
-							"ok":    false,
-							"code":  "invalid_ref_index",
-							"error": fmt.Sprintf("invalid reference index %d", idx),
-						})
-						return
-					}
-					if seenIdx[idx] {
-						continue
-					}
-					seenIdx[idx] = true
-					selectedRefs = append(selectedRefs, allowed[idx])
+				var refErr error
+				selectedRefs, refErr = resolveSelectedStartTaskRefs(vaultDir, it, req.RefIndices)
+				if refErr != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+						"ok":    false,
+						"code":  "invalid_ref_index",
+						"error": refErr.Error(),
+					})
+					return
 				}
 			}
 
@@ -495,18 +484,16 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 			return
 		}
 
-		// Re-verify verifiedDiscard proposals are still pending immediately before spawning (P1-5).
-		for _, pid := range verifiedDiscard {
-			if _, stillPending := approvals.LoadPendingByID(vaultDir, pid); !stillPending {
-				writeJSON(w, http.StatusConflict, map[string]interface{}{
-					"ok":       false,
-					"conflict": true,
-					"code":     "proposal_already_decided",
-					"error":    "proposal_already_decided",
-					"message":  "Pending draft was already decided — refreshed.",
-				})
-				return
-			}
+		// Re-verify verifiedDiscard proposals are still pending immediately before spawning.
+		if !allProposalsStillPending(vaultDir, verifiedDiscard) {
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":       false,
+				"conflict": true,
+				"code":     "proposal_already_decided",
+				"error":    "proposal_already_decided",
+				"message":  "Pending draft was already decided — refreshed.",
+			})
+			return
 		}
 
 		baseSlug, title := buildStartTaskSlugAndTitle(scopeHint, instruction)
