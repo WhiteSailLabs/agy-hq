@@ -241,7 +241,8 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 
 	mux.HandleFunc("/api/prepared/resolve", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			ID string `json:"id"`
+			ID   string `json:"id"`
+			Mode string `json:"mode,omitempty"`
 		}
 		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
 			return
@@ -267,7 +268,13 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 		if outbox.IsDueWake(prev, nil, now) {
 			prevStatus = outbox.StatusPending
 		}
-		updated, err := outbox.RecordDecisionOutcome(vaultDir, id, outbox.StatusActedHandled, "", "", "", "Resolved via HQ Console", now)
+		dismissReason := ""
+		resultSummary := "Resolved via HQ Console"
+		if strings.EqualFold(strings.TrimSpace(req.Mode), "skip") {
+			dismissReason = "skipped_by_user"
+			resultSummary = "Skipped via HQ Console"
+		}
+		updated, err := outbox.RecordDecisionOutcome(vaultDir, id, outbox.StatusActedHandled, "", "", dismissReason, resultSummary, now)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
@@ -276,6 +283,7 @@ func registerPreparedRoutes(mux *http.ServeMux, vaultDir, csrfToken string) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"ok":             true,
 			"id":             id,
+			"mode":           strings.ToLower(strings.TrimSpace(req.Mode)),
 			"previousStatus": prevStatus,
 			"item":           updated,
 		})

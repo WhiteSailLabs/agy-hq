@@ -462,4 +462,28 @@ func TestRFC0045ReadyToSendEscapeHatchesFailureSafeAtomicDiscardAndDonorMeta(t *
 	if !outbox.IsClosedStatus(gotDonorEdit.Status) {
 		t.Fatalf("expected donor %s closed after edit-and-send, got status=%q", donorEdit.ID, gotDonorEdit.Status)
 	}
+
+	// 7. Verify Done ▾ -> Skip (won't do) via POST /api/prepared/resolve {"mode":"skip"}:
+	//    Closes card neutrally as StatusActedHandled (zero RSI noise penalty, no Avoid rule) with DismissReason="skipped_by_user".
+	skipCard, _, _ := outbox.Add(vaultDir, outbox.OutboxItem{
+		ID:            "ob-skip-neutral",
+		SourceSkill:   "inbox-triage",
+		Tier:          outbox.TierInterrupt,
+		Tainted:       true,
+		PrepCompleted: true,
+		Connector:     "work-mail",
+		Account:       "work",
+		ThreadKey:     "th-skip-1",
+		Title:         "Valid alert I choose to skip",
+		Summary:       "summary",
+	}, now)
+	if rec := postJSON("/api/prepared/resolve", map[string]interface{}{
+		"id": skipCard.ID, "mode": "skip",
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on skip resolve, got %d: %s", rec.Code, rec.Body.String())
+	}
+	gotSkip, _ := outbox.GetByID(vaultDir, skipCard.ID)
+	if gotSkip.Status != outbox.StatusActedHandled || gotSkip.DismissReason != "skipped_by_user" {
+		t.Fatalf("expected neutral StatusActedHandled + skipped_by_user, got status=%q reason=%q", gotSkip.Status, gotSkip.DismissReason)
+	}
 }

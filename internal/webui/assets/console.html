@@ -4225,6 +4225,7 @@ document.addEventListener('click', function(ev) {
     mountInlinePopover(btn, (pop) => {
       pop.innerHTML = '<div class="nm-menu-list">' +
         '<button type="button" class="nm-menu-item" data-dm="done">Done (handled)</button>' +
+        '<button type="button" class="nm-menu-item" data-dm="skip">Skip (won&#39;t do)</button>' +
         '<button type="button" class="nm-menu-item" data-dm="not-useful">Not useful…</button>' +
         (mutable ? '<button type="button" class="nm-menu-item" data-dm="mute">Mute similar…</button>' : '') +
         '<button type="button" class="nm-menu-item muted" data-pop-cancel="1">Cancel</button></div>';
@@ -4234,6 +4235,14 @@ document.addEventListener('click', function(ev) {
         hqPost('/api/prepared/resolve', { id: id }, 'Resolved ' + id).then(r => {
           if (r && r.data && r.data.ok) {
             showUndoToast('Marked done', () => hqPost('/api/prepared/undo', { id: id, previousStatus: r.data.previousStatus || 'delivered' }, 'Restored'), { durationMs: 5000 });
+          }
+        });
+      });
+      pop.querySelector('[data-dm="skip"]').addEventListener('click', () => {
+        closeInlinePopover();
+        hqPost('/api/prepared/resolve', { id: id, mode: 'skip' }, 'Skipped ' + id).then(r => {
+          if (r && r.data && r.data.ok) {
+            showUndoToast('Skipped', () => hqPost('/api/prepared/undo', { id: id, previousStatus: r.data.previousStatus || 'delivered' }, 'Restored'), { durationMs: 5000 });
           }
         });
       });
