@@ -54,6 +54,8 @@ type RoomDiscoveryOptions struct {
 type RoomWatermark struct {
 	RoomID       string `json:"room_id"`
 	Tier         string `json:"tier"`
+	Name         string `json:"name,omitempty"`
+	SpaceType    string `json:"space_type,omitempty"`
 	LastActiveAt string `json:"last_active_at,omitempty"`
 	LastPolledAt string `json:"last_polled_at,omitempty"`
 }

@@ -216,6 +216,20 @@ func TestRFC0045StartTaskPresetUnambiguousAndDeduplicatedLatestUpdate(t *testing
 		t.Fatalf("expected higher-priority review ref to win unambiguously, got %+v", win)
 	}
 
+	// Compact shorthand ref fits untruncated, and verbose "Open in ... · ID" preserves the ID.
+	shortBug := DeriveStartTaskPreset([]StartTaskRef{
+		{Index: 0, Kind: "url", Label: "t/581424433", Value: "https://issues.example.com/t/581424433", TaskVerb: "investigate", ExplicitVerb: true, FromAnchor: true},
+	})
+	if shortBug == nil || shortBug.Label != "Start: Investigate t/581424433" {
+		t.Fatalf("expected untruncated shorthand preset label, got %+v", shortBug)
+	}
+	verboseBug := DeriveStartTaskPreset([]StartTaskRef{
+		{Index: 0, Kind: "url", Label: "Open in Issue Tracker · 581424433", Value: "https://issues.example.com/t/581424433", TaskVerb: "investigate", ExplicitVerb: true, FromAnchor: true},
+	})
+	if verboseBug == nil || !strings.Contains(verboseBug.Label, "581424433") {
+		t.Fatalf("expected verbose tooltip preset to preserve ID 581424433, got %+v", verboseBug)
+	}
+
 	// Deduplicated LatestUpdate on buildAskCard.
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	sameSummaryItem := outbox.OutboxItem{

@@ -48,21 +48,61 @@ func EvalHQArgvWithAllowlist(profile ProfileKind, allowed []string, argv []strin
 		sub = argv[2]
 	}
 	if top == "research" {
+		hasResearchGrant := false
 		if profile == ProfileBackgroundReadOnly {
-			idx := 2
-			if idx < len(argv) && (argv[idx] == "--json" || argv[idx] == "--json=true" || argv[idx] == "--json=false") {
-				idx++
-			}
-			if idx < len(argv) {
-				verbID := strings.TrimSpace(argv[idx])
-				if verbID != "" && !strings.HasPrefix(verbID, "-") {
-					for _, verb := range allowed {
-						if verb == "research" || verb == "research *" {
-							return nil
-						}
-					}
+			for _, verb := range allowed {
+				if verb == "research" || verb == "research *" {
+					hasResearchGrant = true
+					break
 				}
 			}
+		}
+		if hasResearchGrant {
+			if len(argv) == 3 && (argv[2] == "--help" || argv[2] == "-h") {
+				return nil
+			}
+			idx := 2
+			seenJSON := false
+			seenList := false
+			invalidFlag := false
+			for idx < len(argv) {
+				tok := strings.TrimSpace(argv[idx])
+				switch tok {
+				case "--json", "--json=true", "--json=false":
+					if seenJSON {
+						invalidFlag = true
+						goto doneResearchFlags
+					}
+					seenJSON = true
+					idx++
+				case "--list", "-l":
+					if seenList {
+						invalidFlag = true
+						goto doneResearchFlags
+					}
+					seenList = true
+					idx++
+				default:
+					if strings.HasPrefix(tok, "-") {
+						invalidFlag = true
+					}
+					goto doneResearchFlags
+				}
+			}
+		doneResearchFlags:
+			if seenList {
+				if !invalidFlag && idx == len(argv) {
+					return nil
+				}
+				return fmt.Errorf("invalid `hq research` invocation in %s sessions (expected `hq research --list` or `hq research <verb-id> [-- <args>]`)", profile)
+			}
+			if !invalidFlag && idx < len(argv) {
+				verbID := strings.TrimSpace(argv[idx])
+				if verbID != "" && !strings.HasPrefix(verbID, "-") {
+					return nil
+				}
+			}
+			return fmt.Errorf("invalid `hq research` invocation in %s sessions (expected `hq research --list` or `hq research <verb-id> [-- <args>]`)", profile)
 		}
 		return fmt.Errorf("command `hq %s` is forbidden in %s sessions", strings.TrimSpace(top+" "+sub), profile)
 	}

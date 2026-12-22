@@ -125,9 +125,11 @@ func TestTasksCLIRetiredAndUnknownSubcommands(t *testing.T) {
 		})
 	}
 
-	// 2. Valid `hq tasks` flag invocations and help flags remain working with exit 0.
+	// 2. Valid `hq tasks` flag invocations, `hq tasks list`, and help flags remain working with exit 0.
 	for _, args := range [][]string{
 		{"tasks"},
+		{"tasks", "list"},
+		{"tasks", "list", "--json"},
 		{"tasks", "--all"},
 		{"tasks", "--search=demo-arch"},
 		{"tasks", "--json"},

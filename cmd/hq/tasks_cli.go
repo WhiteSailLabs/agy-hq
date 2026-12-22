@@ -790,8 +790,11 @@ func runTasksCLI(vaultDir string, args []string) {
 			fmt.Printf("Cleaned %d leaked nested/workflow task(s) and reconciled %d attribution(s).\n", len(removed), reconciled)
 			return
 
+		case "list":
+			args = args[1:]
+
 		default:
-			fatalf("unknown tasks subcommand %q (expected stats, compact, sync-sidebar, pin, unpin, clean-nested; use 'hq reopen' to reopen a task)", args[0])
+			fatalf("unknown tasks subcommand %q (expected list, stats, compact, sync-sidebar, pin, unpin, clean-nested; use 'hq reopen' to reopen a task)", args[0])
 		}
 	}
 
@@ -806,7 +809,7 @@ func runTasksCLI(vaultDir string, args []string) {
 	asJSON := fs.Bool("json", false, "Output matching tasks as JSON")
 	_ = fs.Parse(args)
 	if fs.NArg() > 0 {
-		fatalf("unknown tasks argument %q (expected flags or subcommand stats, compact, sync-sidebar, pin, unpin, clean-nested; use 'hq reopen' to reopen a task)", fs.Arg(0))
+		fatalf("unknown tasks argument %q (expected flags or subcommand list, stats, compact, sync-sidebar, pin, unpin, clean-nested; use 'hq reopen' to reopen a task)", fs.Arg(0))
 	}
 
 	hotTasks, _ := kernel.ListTasks(vaultDir)

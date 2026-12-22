@@ -547,6 +547,9 @@ func TestBackgroundReadOnlyEvalHQArgvAndResearchAllowlist(t *testing.T) {
 		{"hq", "research", "--json=true", "gh-pr-view", "42"},
 		{"hq", "research", "--json=false", "issue-view", "PROJ-123"},
 		{"hq", "research", "issue-view", "PROJ-123"},
+		{"hq", "research", "--list"},
+		{"hq", "research", "--list", "--json"},
+		{"hq", "research", "--help"},
 	}
 	for _, argv := range allowedCmds {
 		if err := bgro.EvalHQArgv(argv); err != nil {
@@ -556,7 +559,6 @@ func TestBackgroundReadOnlyEvalHQArgvAndResearchAllowlist(t *testing.T) {
 
 	deniedCmds := [][]string{
 		{"hq", "research"},
-		{"hq", "research", "--help"},
 		{"hq", "research", "--json"},
 		{"hq", "research", "--json", "--help"},
 		{"hq", "research", "--json", "-badflag"},

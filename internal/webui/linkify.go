@@ -377,16 +377,60 @@ func MatchAndRenderLinkRuleURL(rawAnchor string, rules []ConsoleLinkRule) (canon
 			continue
 		}
 		lbl := strings.TrimSpace(r.Title)
+		c1 := caps["$1"]
 		if lbl != "" {
-			if c1 := caps["$1"]; c1 != "" {
-				lbl = lbl + " · " + c1
+			if c1 != "" {
+				if isActionTooltipTitle(lbl) {
+					if compact := compactLinkRuleShorthand(r.Pattern, c1); compact != "" {
+						lbl = compact
+					} else {
+						lbl = c1
+					}
+				} else {
+					lbl = lbl + " · " + c1
+				}
 			}
+		} else if compact := compactLinkRuleShorthand(r.Pattern, c1); compact != "" {
+			lbl = compact
 		} else {
 			lbl = strings.ToLower(ou.Host) + ou.Path
 		}
 		return outURL, lbl, r.TaskVerb, true
 	}
 	return "", "", "", false
+}
+
+var reSafeShorthandPrefix = regexp.MustCompile(`^[A-Za-z0-9_#/ -]{1,12}$`)
+
+func isActionTooltipTitle(title string) bool {
+	low := strings.ToLower(strings.TrimSpace(title))
+	return strings.HasPrefix(low, "open ") ||
+		strings.HasPrefix(low, "view ") ||
+		strings.HasPrefix(low, "go to ")
+}
+
+func compactLinkRuleShorthand(pattern, c1 string) string {
+	c1 = strings.TrimSpace(c1)
+	if c1 == "" {
+		return ""
+	}
+	idx := strings.IndexByte(pattern, '(')
+	if idx <= 0 {
+		return ""
+	}
+	prefix := pattern[:idx]
+	for {
+		trimmed := strings.TrimPrefix(prefix, "^")
+		trimmed = strings.TrimPrefix(trimmed, `\b`)
+		if trimmed == prefix {
+			break
+		}
+		prefix = trimmed
+	}
+	if prefix == "" || !reSafeShorthandPrefix.MatchString(prefix) {
+		return ""
+	}
+	return prefix + c1
 }
 
 // ParseConsoleLinkRules parses and validates the `console.link_rules` list from raw YAML.

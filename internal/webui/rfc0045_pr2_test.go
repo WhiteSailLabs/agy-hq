@@ -141,6 +141,18 @@ func TestRFC0045StartTaskPresetEndpointAndLinkRuleTaskVerb(t *testing.T) {
 	if _, _, tv, ok := MatchAndRenderLinkRuleURL("url:issues.example.com/bugs/42", rules); !ok || tv != "investigate" {
 		t.Fatalf("expected taskVerb=investigate, got tv=%q ok=%v", tv, ok)
 	}
+	// Action-tooltip titles ("Open in ...") must compact to the rule's literal shorthand prefix + $1
+	// so 1-click Start task preset buttons never truncate away the issue/change ID.
+	tooltipRules := []ConsoleLinkRule{
+		{Pattern: `t/(\d+)\b`, URL: "https://issues.example.com/t/$1", Title: "Open in Issue Tracker", TaskVerb: "investigate"},
+		{Pattern: `cr/(\d+)\b`, URL: "https://reviews.example.com/cr/$1", Title: "View in Code Review", TaskVerb: "review"},
+	}
+	if _, lbl, tv, ok := MatchAndRenderLinkRuleURL("url:issues.example.com/t/581424433", tooltipRules); !ok || lbl != "t/581424433" || tv != "investigate" {
+		t.Fatalf("expected compact shorthand 't/581424433', got ok=%v lbl=%q tv=%q", ok, lbl, tv)
+	}
+	if _, lbl, tv, ok := MatchAndRenderLinkRuleURL("url:reviews.example.com/cr/1049952135", tooltipRules); !ok || lbl != "cr/1049952135" || tv != "review" {
+		t.Fatalf("expected compact shorthand 'cr/1049952135', got ok=%v lbl=%q tv=%q", ok, lbl, tv)
+	}
 
 	card, _, err := outbox.Add(vaultDir, outbox.OutboxItem{
 		ID:               "ob-preset-1",

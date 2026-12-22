@@ -36,8 +36,8 @@ type StartTaskPreset struct {
 const (
 	maxStartTaskRefs          = 6
 	startTaskPresetVaultHint  = "Starts in Vault — use ▾ to choose workspace"
-	maxStartTaskPresetRunes   = 28
-	maxStartTaskPresetRefShow = 20
+	maxStartTaskPresetRunes   = 34
+	maxStartTaskPresetRefShow = 22
 )
 
 func taskVerbForChangeProvider(provider string) string {
@@ -141,11 +141,20 @@ func DeriveStartTaskPreset(refs []StartTaskRef) *StartTaskPreset {
 	}
 	win := top[0]
 	verbTitle := capitalizeStartTaskVerb(win.TaskVerb)
-	refDisplay := store.TruncateRunes(strings.TrimSpace(win.Label), maxStartTaskPresetRefShow)
-	if refDisplay == "" {
-		refDisplay = store.TruncateRunes(strings.TrimSpace(win.Value), maxStartTaskPresetRefShow)
+	prefix := "Start: " + verbTitle + " "
+	rawRef := strings.TrimSpace(win.Label)
+	if rawRef == "" {
+		rawRef = strings.TrimSpace(win.Value)
 	}
-	label := store.TruncateRunes("Start: "+verbTitle+" "+refDisplay, maxStartTaskPresetRunes)
+	if head, tail, hasSep := strings.Cut(rawRef, " · "); hasSep {
+		headLow := strings.ToLower(strings.TrimSpace(head))
+		tailTrim := strings.TrimSpace(tail)
+		if tailTrim != "" && (strings.HasPrefix(headLow, "open ") || strings.HasPrefix(headLow, "view ") || strings.HasPrefix(headLow, "go to ") || len([]rune(prefix+rawRef)) > maxStartTaskPresetRunes) {
+			rawRef = tailTrim
+		}
+	}
+	refDisplay := store.TruncateRunes(rawRef, maxStartTaskPresetRefShow)
+	label := store.TruncateRunes(prefix+refDisplay, maxStartTaskPresetRunes)
 	return &StartTaskPreset{
 		RefIndex: win.Index,
 		Verb:     win.TaskVerb,
