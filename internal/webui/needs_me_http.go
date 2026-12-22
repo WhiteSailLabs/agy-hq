@@ -235,17 +235,30 @@ func handleRejectProposalPost(vaultDir string, p postActionPayload) csrfPostResu
 	id := strings.TrimSpace(p.ID)
 	reason := strings.TrimSpace(p.Reason)
 	if reason == "" {
-		reason = "Rejected via HQ Console"
+		if p.AlreadyHandled {
+			reason = "Already handled via HQ Console"
+		} else {
+			reason = "Rejected via HQ Console"
+		}
 	}
 	// R3-1: pure read of pending/<id>.json covers both pending and newlyExpired before deletion.
 	var rsiID string
 	if prop, ok := approvals.LoadPendingByID(vaultDir, id); ok && prop.Metadata != nil {
 		rsiID = strings.TrimSpace(prop.Metadata["rsiId"])
 	}
+	if p.AlreadyHandled && rsiID != "" {
+		return csrfPostResult{
+			OK:         false,
+			StatusCode: http.StatusBadRequest,
+			Message:    fmt.Sprintf("RSI proposal %s cannot be marked already handled; use Reject & tombstone.", id),
+			ErrMsg:     "rsi_proposal_requires_reject",
+		}
+	}
 	now := time.Now()
-	// Snapshot donor candidates before rejection (non-nested).
+	closeDonor := p.CloseDonor || p.AlreadyHandled
+	// Snapshot donor candidates before rejection/reconciliation (non-nested).
 	var donorIDs []string
-	if p.CloseDonor {
+	if closeDonor {
 		if view, vErr := needsme.LoadView(vaultDir, now, needsme.ViewOptions{}); vErr == nil {
 			for _, cl := range view.Classified {
 				if outbox.IsClosedStatus(cl.Item.Status) || strings.EqualFold(cl.Item.SourceSkill, "pulse") {
@@ -264,27 +277,40 @@ func handleRejectProposalPost(vaultDir string, p postActionPayload) csrfPostResu
 			}
 		}
 	}
-	err := approvals.RejectProposalWithOptions(vaultDir, id, approvals.RejectOptions{
-		Reason:         reason,
-		SuppressResume: !p.Resume,
-	})
+	var err error
+	if p.AlreadyHandled {
+		_, err = approvals.ReconcileExternalProposal(vaultDir, id, reason, now)
+	} else {
+		err = approvals.RejectProposalWithOptions(vaultDir, id, approvals.RejectOptions{
+			Reason:         reason,
+			SuppressResume: !p.Resume,
+		})
+	}
 	if err != nil {
+		verb := "rejecting"
+		if p.AlreadyHandled {
+			verb = "marking handled"
+		}
 		return csrfPostResult{
 			OK:             false,
 			StatusCode:     http.StatusConflict,
-			Message:        fmt.Sprintf("Error rejecting %s: %v", id, err),
+			Message:        fmt.Sprintf("Error %s %s: %v", verb, id, err),
 			ErrMsg:         err.Error(),
 			SyncOnConflict: true,
 		}
 	}
-	if rsiID != "" {
+	if !p.AlreadyHandled && rsiID != "" {
 		_ = rsi.RecordTombstone(vaultDir, rsiID, reason)
 	}
-	_, _ = outbox.ReconcileSettledProposals(vaultDir, now)
-	if !p.Resume {
+	reconciledDonors, _ := outbox.ReconcileSettledProposals(vaultDir, now)
+	if p.AlreadyHandled || !p.Resume {
 		_, _ = kernel.ReconcileAutoTasksWithOptions(vaultDir, now, false, kernel.ReconcileAutoOptions{})
 	}
-	closedDonors := 0
+	closedDonors := reconciledDonors
+	donorNote := "Rejected draft and closed item"
+	if p.AlreadyHandled {
+		donorNote = reason
+	}
 	for _, did := range donorIDs {
 		it, gErr := outbox.GetByID(vaultDir, did)
 		if gErr != nil || outbox.IsClosedStatus(it.Status) {
@@ -294,18 +320,26 @@ func handleRejectProposalPost(vaultDir string, p postActionPayload) csrfPostResu
 			continue
 		}
 		// M15: close donor as acted_handled (not dismissed) so RSI noise is not inflated.
-		if _, uErr := outbox.RecordDecisionOutcome(vaultDir, did, outbox.StatusActedHandled, "", "", "", "Rejected draft and closed item", now); uErr == nil {
+		if _, uErr := outbox.RecordDecisionOutcome(vaultDir, did, outbox.StatusActedHandled, "", "", "", donorNote, now); uErr == nil {
 			closedDonors++
 		}
 	}
-	msg := fmt.Sprintf("Rejected %s", id)
-	if closedDonors > 0 {
-		msg = fmt.Sprintf("Rejected %s and closed %d item(s)", id, closedDonors)
+	var msg string
+	if p.AlreadyHandled {
+		msg = fmt.Sprintf("Marked %s done", id)
+		if closedDonors > 0 {
+			msg = fmt.Sprintf("Marked done (%s)", id)
+		}
+	} else {
+		msg = fmt.Sprintf("Rejected %s", id)
+		if closedDonors > 0 {
+			msg = fmt.Sprintf("Rejected %s and closed %d item(s)", id, closedDonors)
+		}
 	}
 	return csrfPostResult{
 		OK:      true,
 		Message: msg,
-		Extra:   map[string]interface{}{"id": id, "closedDonors": closedDonors, "tombstoned": rsiID != ""},
+		Extra:   map[string]interface{}{"id": id, "reconciled": p.AlreadyHandled, "closedDonors": closedDonors, "tombstoned": !p.AlreadyHandled && rsiID != ""},
 	}
 }
 

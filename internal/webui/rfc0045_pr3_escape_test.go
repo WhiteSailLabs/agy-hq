@@ -306,4 +306,84 @@ func TestRFC0045ReadyToSendEscapeHatchesFailureSafeAtomicDiscardAndDonorMeta(t *
 	if _, still := approvals.LoadPendingByID(vaultDir, p3.ID); still {
 		t.Fatalf("expected p3 atomically discarded after start-task succeeded")
 	}
+
+	// 5. Verify first-class Done ("alreadyHandled") on Ready-to-Send cards:
+	//    - Non-RSI Ready-to-Send card renders `data-hq-action="sign-done"` and settles cleanly as reconciled_external (zero rejection penalty).
+	//    - RSI proposal omits `sign-done` and refuses `alreadyHandled: true` with 400.
+	pDone, _ := approvals.CreateWithOptions(vaultDir, approvals.CreateOptions{
+		ActionType:      "connector_offer",
+		Summary:         "Draft already handled offline",
+		Command:         "hq connector apply-offer",
+		TargetConnector: "work-mail",
+		TargetAccount:   "work",
+		TargetThreadKey: "th-esc-done",
+	})
+	donorDone, _, _ := outbox.Add(vaultDir, outbox.OutboxItem{
+		ID:          "ob-esc-done",
+		SourceSkill: "inbox-triage",
+		Tier:        outbox.TierInterrupt,
+		Tainted:     true,
+		Connector:   "work-mail",
+		Account:     "work",
+		ThreadKey:   "th-esc-done",
+		Title:       "Handled offline DM",
+		Summary:     "summary",
+		ProposalIDs: []string{pDone.ID},
+	}, now)
+	pRSI, _ := approvals.CreateWithOptions(vaultDir, approvals.CreateOptions{
+		ActionType: "rsi_apply",
+		Summary:    "RSI tuning",
+		Command:    "hq rsi apply",
+		Metadata:   map[string]string{"rsiId": "rsi-done-guard"},
+	})
+
+	vDone, err := needsme.LoadView(vaultDir, now, needsme.ViewOptions{})
+	if err != nil {
+		t.Fatalf("LoadView(done): %v", err)
+	}
+	stDone := DashboardState{NeedsMeView: vDone}
+	renderNeedsMeState(&stDone)
+	if !strings.Contains(stDone.NeedsMeHTML, `data-hq-action="sign-done" data-id="`+pDone.ID+`"`) {
+		t.Fatalf("expected Done button (sign-done) rendered for non-RSI Ready-to-Send card %s", pDone.ID)
+	}
+	if strings.Contains(stDone.NeedsMeHTML, `data-hq-action="sign-done" data-id="`+pRSI.ID+`"`) {
+		t.Fatalf("RSI proposal %s must NOT render sign-done button", pRSI.ID)
+	}
+
+	// RSI refusal check.
+	if rec := postJSON("/api/reject", map[string]interface{}{
+		"id": pRSI.ID, "alreadyHandled": true, "closeDonor": true,
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 refusing alreadyHandled on RSI proposal, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, still := approvals.LoadPendingByID(vaultDir, pRSI.ID); !still {
+		t.Fatalf("RSI proposal %s must stay pending after refused alreadyHandled", pRSI.ID)
+	}
+
+	// Non-RSI Done -> 200, reconciled_external (not rejected), and donor closed.
+	if rec := postJSON("/api/reject", map[string]interface{}{
+		"id": pDone.ID, "alreadyHandled": true, "closeDonor": true,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on alreadyHandled Ready-to-Send card, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, still := approvals.LoadPendingByID(vaultDir, pDone.ID); still {
+		t.Fatalf("expected %s reconciled away on alreadyHandled", pDone.ID)
+	}
+	gotDonorDone, _ := outbox.GetByID(vaultDir, donorDone.ID)
+	if !outbox.IsClosedStatus(gotDonorDone.Status) {
+		t.Fatalf("expected donor %s closed after alreadyHandled, got status=%q", donorDone.ID, gotDonorDone.Status)
+	}
+	recs, _ := approvals.LoadInterventions(vaultDir)
+	foundReconciled := false
+	for _, r := range recs {
+		if r.Proposal.ID == pDone.ID {
+			if r.Decision != "reconciled_external" {
+				t.Fatalf("expected reconciled_external (zero rejection penalty) for %s, got %q", pDone.ID, r.Decision)
+			}
+			foundReconciled = true
+		}
+	}
+	if !foundReconciled {
+		t.Fatalf("expected reconciled_external intervention record for %s", pDone.ID)
+	}
 }

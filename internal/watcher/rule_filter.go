@@ -507,6 +507,7 @@ type corroborationWSChange struct {
 type corroborationSnapshot struct {
 	connectors        map[string]connector.ResolvedConnector
 	persistedOutbound map[string]string
+	roomWMs           RoomWatermarkStore
 	interventions     map[string][]approvals.InterventionRecord // "<conn>:<normTK>" -> approved records (newest-first)
 	repliedGoals      map[string][]corroborationGoalWait        // "<conn>:<normTK>" -> replied waiting-on records
 	wsChanges         []corroborationWSChange
@@ -516,6 +517,7 @@ func loadCorroborationSnapshot(vaultDir string, now time.Time) *corroborationSna
 	snap := &corroborationSnapshot{
 		connectors:        make(map[string]connector.ResolvedConnector),
 		persistedOutbound: loadOutboundWatermarks(vaultDir, now),
+		roomWMs:           loadRoomWatermarksReadOnly(vaultDir),
 		interventions:     make(map[string][]approvals.InterventionRecord),
 		repliedGoals:      make(map[string][]corroborationGoalWait),
 	}
@@ -1041,6 +1043,9 @@ func verifyCardCorroborationInternal(vaultDir string, card outbox.OutboxItem, li
 	if ok, ev := checkOutbound(persistedWM); ok {
 		return true, ev
 	}
+	if ok, ev := checkVerifiedDMCorroboration(vaultDir, conn, acct, normTK, card, baseTime, liveOutbound, persistedWM, snap, now); ok {
+		return true, ev
+	}
 
 	// 4. Staged ContextBundle terminal metadata.
 	if bundle, ok := LoadContextBundle(vaultDir, conn, acct, normTK, now); ok {
@@ -1165,13 +1170,10 @@ func AutoSettleCorroboratedCards(ctx context.Context, vaultDir string, liveItemM
 		return 0
 	}
 
-	type outboundFact struct {
-		ItemID          string
-		ServerTimestamp string
-	}
 	// Best-effort fetch list_outbound watermarks for connectors supporting OutboundSignals.
 	liveOutbound := make(map[string]string)
-	liveOutboundFacts := make(map[string]outboundFact)
+	liveOutboundFacts := make(map[string]dmOutboundFact)
+	roomWMs := loadRoomWatermarksReadOnly(vaultDir)
 	connMap := make(map[string]connector.ResolvedConnector)
 	if conns, cErr := connector.ListConnectors(vaultDir); cErr == nil {
 		for _, rc := range conns {
@@ -1211,7 +1213,7 @@ func AutoSettleCorroboratedCards(ctx context.Context, vaultDir string, liveItemM
 							}
 						}
 						if shouldUpdateFact {
-							liveOutboundFacts[ref] = outboundFact{
+							liveOutboundFacts[ref] = dmOutboundFact{
 								ItemID:          strings.TrimSpace(oit.ItemID),
 								ServerTimestamp: rawTS,
 							}
@@ -1294,8 +1296,17 @@ func AutoSettleCorroboratedCards(ctx context.Context, vaultDir string, liveItemM
 							matchedReason = fmt.Sprintf("owner_replied_externally (staged head %s at %s)", latestID, latest.Timestamp)
 						}
 					}
+					if matchedReason == "" {
+						matchedReason = matchVerifiedDMOfferReconciliation(vaultDir, conn, acct, normTK, expectedHead, ownerEmail, propCreatedAt, externalReplySkewGuard, liveOutboundFacts, roomWMs, now)
+						if matchedReason == "" && realAcct != acct {
+							matchedReason = matchVerifiedDMOfferReconciliation(vaultDir, conn, realAcct, normTK, expectedHead, ownerEmail, propCreatedAt, externalReplySkewGuard, liveOutboundFacts, roomWMs, now)
+						}
+					}
 				}
 			}
+		}
+		if matchedReason == "" {
+			matchedReason = matchVerifiedDMOfferReconciliation(vaultDir, conn, acct, normTK, expectedHead, "", propCreatedAt, externalReplySkewGuard, liveOutboundFacts, roomWMs, now)
 		}
 		if matchedReason == "" {
 			continue

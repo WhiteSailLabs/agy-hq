@@ -3678,7 +3678,7 @@ function openDraftReplyPopover(anchorBtn, id, rev, label, discardProposalIds) {
   mountInlinePopover(anchorBtn, (pop) => {
     pop.innerHTML = '<div><strong>' + escapeHTML(lbl) + ' with custom note</strong></div>' +
       discardWarnBannerHTML(discards) +
-      '<div class="muted" style="font-size:11px;margin-top:4px">Generates a new SHA-256 Ready to send draft from this thread + read-only research. Add optional steering below, or click ' + escapeHTML(lbl) + ' directly for 1-click auto-drafting.</div>' +
+      '<div class="muted" style="font-size:11px;margin-top:4px">Generates a new SHA-256 Ready to send draft from this thread + read-only research (does not send until you click Send). Add optional steering below, or click ' + escapeHTML(lbl) + ' directly for 1-click auto-drafting.</div>' +
       '<textarea maxlength="500" data-draft-dir="1" placeholder="Optional steering note (e.g. assign back to Pod 1, or ask to snooze until Jan)…"></textarea>' +
       '<div class="nm-route-hint"><span>Optional steering (max 500 chars)</span><span data-draft-count="1">0/500</span></div>' +
       '<div class="pop-actions">' +
@@ -3962,6 +3962,12 @@ document.addEventListener('click', function(ev) {
     const discards = parseDiscardProposalIDs(btn);
     const hostAnchor = btn.closest('[data-card-id], .card') || btn;
     openRoutePickerPopover(hostAnchor, id, rev, discards);
+    return;
+  }
+  if (act === 'sign-done' && id) {
+    const cardEl = btn.closest('[data-card-id]');
+    if (cardEl) unpinCard(cardEl);
+    hqPost('/api/reject', { id: id, alreadyHandled: true, closeDonor: true, reason: 'Already handled via HQ Console' }, 'Marked done');
     return;
   }
   if (act === 'sign-redraft' && id) {

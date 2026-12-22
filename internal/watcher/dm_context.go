@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/zjshen14/agy-hq/internal/connector"
+	"github.com/zjshen14/agy-hq/internal/events"
+	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/taint"
 )
@@ -134,19 +136,21 @@ func loadRecentDMSiblingContext(vaultDir, connID, account, spaceID string, qt co
 	if minTS.IsZero() {
 		return nil
 	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
 	winStart := minTS.Add(-dmSiblingLookback)
 	winEnd := maxTS.Add(dmSiblingLookahead)
+	if now.After(winEnd) {
+		winEnd = now.Add(dmSiblingLookahead)
+	}
 
 	dir := watchStageThreadsDir(vaultDir)
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) == 0 {
 		return nil
-	}
-
-	if now.IsZero() {
-		now = time.Now().UTC()
-	} else {
-		now = now.UTC()
 	}
 
 	var candidates []dmSiblingMessage
@@ -246,4 +250,261 @@ func loadRecentDMSiblingContext(vaultDir, connID, account, spaceID string, qt co
 		}
 	}
 	return out
+}
+
+type dmOutboundFact struct {
+	ItemID          string
+	ServerTimestamp string
+}
+
+// dmSpacePrefixIfVerified returns (spaceID, "<spaceID>/threads/", true) strictly when
+// roomWMs confirms that the target chat space is a verified 1:1 DIRECT_MESSAGE space.
+// Multi-person SPACE / GROUP_CHAT rooms and unknown space types always return false so
+// space-level DM reply reconciliation can never cross-close unrelated group threads.
+func dmSpacePrefixIfVerified(conn, acct, threadKey string, roomWMs RoomWatermarkStore) (string, string, bool) {
+	if !strings.EqualFold(strings.TrimSpace(conn), "gchat") || len(roomWMs.Accounts) == 0 {
+		return "", "", false
+	}
+	spaceID := extractChatSpaceID(threadKey, nil)
+	if spaceID == "" {
+		return "", "", false
+	}
+	rooms := roomWMs.Accounts[acct]
+	if rooms == nil {
+		for k, rmMap := range roomWMs.Accounts {
+			if strings.EqualFold(strings.TrimSpace(k), strings.TrimSpace(acct)) {
+				rooms = rmMap
+				break
+			}
+		}
+	}
+	if rooms == nil {
+		return "", "", false
+	}
+	rm, ok := rooms[spaceID]
+	if !ok || !strings.EqualFold(strings.TrimSpace(rm.SpaceType), "DIRECT_MESSAGE") {
+		return "", "", false
+	}
+	return spaceID, spaceID + "/threads/", true
+}
+
+func findLatestLiveDMOutboundFact(conn, acct, spaceID string, facts map[string]dmOutboundFact) (dmOutboundFact, bool) {
+	if len(facts) == 0 || strings.TrimSpace(spaceID) == "" {
+		return dmOutboundFact{}, false
+	}
+	refPrefix := events.FormatThreadRef(conn, acct, spaceID+"/threads/")
+	var best dmOutboundFact
+	var bestTS time.Time
+	hasBest := false
+	for ref, fact := range facts {
+		if !strings.HasPrefix(ref, refPrefix) || strings.TrimSpace(fact.ServerTimestamp) == "" || strings.TrimSpace(fact.ItemID) == "" {
+			continue
+		}
+		ts, err := parseStageTime(fact.ServerTimestamp)
+		if err != nil {
+			continue
+		}
+		if !hasBest || ts.After(bestTS) {
+			best = fact
+			bestTS = ts
+			hasBest = true
+		}
+	}
+	return best, hasBest
+}
+
+func findLatestDMOutboundWatermark(conn, acct, spaceID string, watermarks map[string]string) (string, time.Time, bool) {
+	if len(watermarks) == 0 || strings.TrimSpace(spaceID) == "" {
+		return "", time.Time{}, false
+	}
+	refPrefix := events.FormatThreadRef(conn, acct, spaceID+"/threads/")
+	var bestRaw string
+	var bestTS time.Time
+	hasBest := false
+	for ref, rawTS := range watermarks {
+		if !strings.HasPrefix(ref, refPrefix) || strings.TrimSpace(rawTS) == "" {
+			continue
+		}
+		ts, err := parseStageTime(rawTS)
+		if err != nil {
+			continue
+		}
+		if !hasBest || ts.After(bestTS) {
+			bestRaw = rawTS
+			bestTS = ts
+			hasBest = true
+		}
+	}
+	return bestRaw, bestTS, hasBest
+}
+
+func findLatestStagedOwnerDMReply(vaultDir, conn, acct, spaceID, ownerEmail string, now time.Time) (string, string, time.Time, bool) {
+	if strings.TrimSpace(vaultDir) == "" || strings.TrimSpace(spaceID) == "" || strings.TrimSpace(ownerEmail) == "" {
+		return "", "", time.Time{}, false
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	dir := watchStageThreadsDir(vaultDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return "", "", time.Time{}, false
+	}
+	spacePrefix := spaceID + "/threads/"
+	var bestID, bestRawTS string
+	var bestTS time.Time
+	hasBest := false
+	scanned := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		scanned++
+		if scanned > maxDMSiblingScanFiles {
+			break
+		}
+		data, _, rErr := readStagedFileSafe(vaultDir, "threads", filepath.Join(dir, e.Name()), MaxStagedThreadBytes*2)
+		if rErr != nil {
+			continue
+		}
+		var env StagedThreadEnvelope
+		if json.Unmarshal(data, &env) != nil || env.SchemaVersion != WatchStageSchemaVersion {
+			continue
+		}
+		if !strings.EqualFold(env.Connector, conn) || !strings.EqualFold(env.Account, acct) {
+			continue
+		}
+		sibTK := taint.NormThreadKey(conn, env.ThreadKey)
+		if !strings.HasPrefix(sibTK, spacePrefix) {
+			continue
+		}
+		stagedAt, sErr := parseStageTime(env.StagedAt)
+		if sErr != nil || !now.Before(stagedAt.Add(DefaultStagedThreadTTL)) {
+			continue
+		}
+		sibQT, dErr := decodeThreadGzipB64(env.ThreadGzipB64)
+		if dErr != nil {
+			continue
+		}
+		for _, m := range sibQT.Messages {
+			if !senderMatchesOwnerEmail(m.Sender, ownerEmail) {
+				continue
+			}
+			ts, tErr := parseStageTime(m.Timestamp)
+			if tErr != nil {
+				continue
+			}
+			id := strings.TrimSpace(m.ItemID)
+			if id == "" {
+				continue
+			}
+			if !hasBest || ts.After(bestTS) {
+				bestID = id
+				bestRawTS = strings.TrimSpace(m.Timestamp)
+				bestTS = ts
+				hasBest = true
+			}
+		}
+	}
+	return bestID, bestRawTS, bestTS, hasBest
+}
+
+func cardContainsProcessedItemID(card outbox.OutboxItem, conn, acct, itemID string) bool {
+	if itemID == "" {
+		return false
+	}
+	comp := strings.ToLower(strings.TrimSpace(conn)) + ":" + strings.ToLower(strings.TrimSpace(acct)) + ":" + itemID
+	for _, pid := range card.ProcessedItemIDs {
+		p := strings.TrimSpace(pid)
+		if p == itemID || strings.EqualFold(p, comp) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkVerifiedDMCorroboration checks whether the owner sent a reply in any thread of a verified
+// 1:1 DIRECT_MESSAGE space strictly after the card's baseline (covering Google Chat flat 1:1 DM
+// streams where each top-level reply gets a fresh threadKey).
+func checkVerifiedDMCorroboration(
+	vaultDir, conn, acct, normTK string,
+	card outbox.OutboxItem,
+	baseTime time.Time,
+	liveOutbound, persistedWM map[string]string,
+	snap *corroborationSnapshot,
+	now time.Time,
+) (bool, string) {
+	var roomWMs RoomWatermarkStore
+	if snap != nil && len(snap.roomWMs.Accounts) > 0 {
+		roomWMs = snap.roomWMs
+	} else {
+		roomWMs = loadRoomWatermarksReadOnly(vaultDir)
+	}
+	spaceID, _, isDM := dmSpacePrefixIfVerified(conn, acct, normTK, roomWMs)
+	if !isDM {
+		return false, ""
+	}
+	for _, wm := range []map[string]string{liveOutbound, persistedWM} {
+		if rawTS, outTS, ok := findLatestDMOutboundWatermark(conn, acct, spaceID, wm); ok {
+			if baseTime.IsZero() || !outTS.Before(baseTime) {
+				return true, "dm_outbound_watermark:" + rawTS
+			}
+		}
+	}
+	var rc connector.ResolvedConnector
+	var okRC bool
+	if snap != nil {
+		rc, okRC = snap.connectors[conn]
+	} else if resolved, err := connector.Resolve(vaultDir, conn); err == nil {
+		rc = resolved
+		okRC = true
+	}
+	if !okRC {
+		return false, ""
+	}
+	realAcct, accCfg, _ := lookupAccountInstanceCI(rc, acct)
+	ownerEmail := strings.ToLower(strings.TrimSpace(accCfg.Email))
+	if ownerEmail == "" {
+		return false, ""
+	}
+	itemID, _, latestTS, ok := findLatestStagedOwnerDMReply(vaultDir, conn, acct, spaceID, ownerEmail, now)
+	if !ok && realAcct != acct {
+		itemID, _, latestTS, ok = findLatestStagedOwnerDMReply(vaultDir, conn, realAcct, spaceID, ownerEmail, now)
+	}
+	if !ok || cardContainsProcessedItemID(card, conn, acct, itemID) {
+		return false, ""
+	}
+	if !baseTime.IsZero() && latestTS.Before(baseTime) {
+		return false, ""
+	}
+	return true, "owner_replied_dm:" + itemID
+}
+
+// matchVerifiedDMOfferReconciliation checks for a newer owner reply across sibling threads of a
+// verified 1:1 DIRECT_MESSAGE space strictly after propCreatedAt + skewGuard.
+func matchVerifiedDMOfferReconciliation(
+	vaultDir, conn, acct, normTK, expectedHead, ownerEmail string,
+	propCreatedAt time.Time,
+	skewGuard time.Duration,
+	liveFacts map[string]dmOutboundFact,
+	roomWMs RoomWatermarkStore,
+	now time.Time,
+) string {
+	spaceID, _, isDM := dmSpacePrefixIfVerified(conn, acct, normTK, roomWMs)
+	if !isDM {
+		return ""
+	}
+	if fact, okFact := findLatestLiveDMOutboundFact(conn, acct, spaceID, liveFacts); okFact && fact.ItemID != expectedHead {
+		if outTS, tErr := parseStageTime(fact.ServerTimestamp); tErr == nil && outTS.After(propCreatedAt.Add(skewGuard)) {
+			return "owner_replied_externally (1:1 DM " + fact.ItemID + " at " + fact.ServerTimestamp + ")"
+		}
+	}
+	if ownerEmail != "" {
+		if latestID, latestRawTS, latestTS, ok := findLatestStagedOwnerDMReply(vaultDir, conn, acct, spaceID, ownerEmail, now); ok && latestID != expectedHead && latestTS.After(propCreatedAt.Add(skewGuard)) {
+			return "owner_replied_externally (1:1 DM staged " + latestID + " at " + latestRawTS + ")"
+		}
+	}
+	return ""
 }

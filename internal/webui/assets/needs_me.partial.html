@@ -460,6 +460,9 @@
         {{- end}}
       {{- end}}
     {{- end}}
+    {{- if not $r.RSIID}}
+    <button type="button" class="btn btn-ghost btn-sm" data-hq-action="sign-done" data-id="{{$r.ID}}"{{if $r.Donor}} data-has-donor="1"{{end}} title="Already handled externally — discard draft and close item">Done</button>
+    {{- end}}
     <button type="button" class="btn btn-ghost btn-sm" data-hq-action="card-overflow" data-id="{{$r.ID}}" aria-label="More actions" title="More actions">⋯</button>
   </div>
 </div>

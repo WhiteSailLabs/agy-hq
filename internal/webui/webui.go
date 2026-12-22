@@ -182,17 +182,18 @@ func writeForbidden(w http.ResponseWriter, r *http.Request, code, msg string) {
 }
 
 type postActionPayload struct {
-	ID         string `json:"id"`
-	SHA256     string `json:"sha256"`
-	Slug       string `json:"slug"`
-	Mode       string `json:"mode"`
-	Action     string `json:"action"`
-	Option     string `json:"option"`
-	Reason     string `json:"reason"`
-	Duration   string `json:"duration"`
-	Resume     bool   `json:"resume"`
-	CloseDonor bool   `json:"closeDonor"`
-	CSRFToken  string `json:"csrf_token"`
+	ID             string `json:"id"`
+	SHA256         string `json:"sha256"`
+	Slug           string `json:"slug"`
+	Mode           string `json:"mode"`
+	Action         string `json:"action"`
+	Option         string `json:"option"`
+	Reason         string `json:"reason"`
+	Duration       string `json:"duration"`
+	Resume         bool   `json:"resume"`
+	CloseDonor     bool   `json:"closeDonor"`
+	AlreadyHandled bool   `json:"alreadyHandled"`
+	CSRFToken      string `json:"csrf_token"`
 }
 
 func decodeCSRFPostAction(w http.ResponseWriter, r *http.Request, csrfToken string) (postActionPayload, bool) {
