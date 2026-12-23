@@ -595,9 +595,9 @@ func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) http.Handler
 		msg := fmt.Sprintf("Schedule %s: %s", p.ID, p.Action)
 		switch p.Action {
 		case "pause":
-			_, _, err = extension.SetSchedulePaused(context.Background(), vaultDir, p.ID, true, p.Reason, "", now)
+			_, _, err = extension.SetSchedulePaused(context.Background(), vaultDir, p.ID, true, p.Reason, now)
 		case "resume":
-			_, _, err = extension.SetSchedulePaused(context.Background(), vaultDir, p.ID, false, p.Reason, "", now)
+			_, _, err = extension.SetSchedulePaused(context.Background(), vaultDir, p.ID, false, p.Reason, now)
 		case "fire":
 			_, err = kernel.FireScheduleOnce(vaultDir, p.ID, false, false, now)
 		case "remove", "delete", "dismiss":

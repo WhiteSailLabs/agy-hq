@@ -681,7 +681,7 @@ esac`
 
 		// (ii) Post-resume grace via ScheduleOverride.ResumedAt (10m ago) even when daemon started 8h ago.
 		writeHealthyDaemonStateForE2E(t, env.vaultDir, now.Add(-8*time.Hour), now.Add(-30*time.Second), now.Add(-1*time.Minute))
-		if _, _, err := extension.SetSchedulePaused(context.Background(), env.vaultDir, "core/gmail-inbox-watch", false, "", "", now.Add(-10*time.Minute)); err != nil {
+		if _, _, err := extension.SetSchedulePaused(context.Background(), env.vaultDir, "core/gmail-inbox-watch", false, "", now.Add(-10*time.Minute)); err != nil {
 			t.Fatalf("SetSchedulePaused resume: %v", err)
 		}
 		phResumeGrace := kernel.EvaluatePipelineHealth(env.vaultDir, now)
@@ -690,7 +690,7 @@ esac`
 		}
 
 		// (iii) PAUSED_BY_USER (schedule disabled via ScheduleOverride) -> Healthy=true, 0 breaches.
-		if _, _, err := extension.SetSchedulePaused(context.Background(), env.vaultDir, "core/gmail-inbox-watch", true, "owner paused", "", now); err != nil {
+		if _, _, err := extension.SetSchedulePaused(context.Background(), env.vaultDir, "core/gmail-inbox-watch", true, "owner paused", now); err != nil {
 			t.Fatalf("SetSchedulePaused pause: %v", err)
 		}
 		phPaused := kernel.EvaluatePipelineHealth(env.vaultDir, now)

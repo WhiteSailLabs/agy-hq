@@ -357,7 +357,7 @@ func TestPipelineHealthOBS1ConnectorStatesAndZeroFalseAlerts(t *testing.T) {
 		PID: os.Getpid(), StartedAt: now.Add(-24 * time.Hour).Format(time.RFC3339),
 		LastWakeOrStartAt: now.Add(-6 * time.Hour).Format(time.RFC3339), LastCronTickAt: now.Add(-1 * time.Minute).Format(time.RFC3339),
 	})
-	if _, _, err := extension.SetSchedulePaused(context.Background(), vWarm, "gmail-inbox-watch", false, "", "", now.Add(-15*time.Minute)); err != nil {
+	if _, _, err := extension.SetSchedulePaused(context.Background(), vWarm, "gmail-inbox-watch", false, "", now.Add(-15*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	repResumed := EvaluatePipelineHealth(vWarm, now)

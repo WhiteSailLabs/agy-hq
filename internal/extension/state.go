@@ -16,12 +16,11 @@ import (
 
 const VaultExtensionsSchemaVersion = 1
 
-// ScheduleOverride persists runtime pause/resume, cron, tier, or catch_up overrides in <vault>/extensions.json.
+// ScheduleOverride persists runtime pause/resume, cron, or tier overrides in <vault>/extensions.json.
 type ScheduleOverride struct {
 	Enabled      *bool  `json:"enabled,omitempty"`
 	Cron         string `json:"cron,omitempty"`
 	Tier         string `json:"tier,omitempty"`
-	CatchUp      string `json:"catch_up,omitempty"` // "none" (default) | "last"
 	PausedAt     string `json:"paused_at,omitempty"`
 	PausedReason string `json:"paused_reason,omitempty"`
 	ResumedAt    string `json:"resumed_at,omitempty"`
@@ -211,7 +210,7 @@ func (s VaultState) IsScheduleEnabled(id string, declaredDefault bool) bool {
 }
 
 // SetSchedulePaused sets enabled=false (or true on resume) for canonical FQID in <vault>/extensions.json.
-func SetSchedulePaused(ctx context.Context, vaultDir, scheduleID string, paused bool, reason, catchUp string, now time.Time) (string, ScheduleOverride, error) {
+func SetSchedulePaused(ctx context.Context, vaultDir, scheduleID string, paused bool, reason string, now time.Time) (string, ScheduleOverride, error) {
 	fqid := NormalizeScheduleFQID(scheduleID)
 	if fqid == "" {
 		return "", ScheduleOverride{}, fmt.Errorf("schedule id is required")
@@ -226,14 +225,6 @@ func SetSchedulePaused(ctx context.Context, vaultDir, scheduleID string, paused 
 		delete(st.ScheduleOverrides, BareCoreScheduleID(fqid))
 		enabled := !paused
 		ov.Enabled = &enabled
-		if catchUp != "" {
-			if catchUp != "none" && catchUp != "last" {
-				return fmt.Errorf("invalid catch_up %q (expected none or last)", catchUp)
-			}
-			ov.CatchUp = catchUp
-		} else if ov.CatchUp == "" {
-			ov.CatchUp = "none"
-		}
 		if paused {
 			ov.PausedAt = now.UTC().Format(time.RFC3339)
 			ov.PausedReason = strings.TrimSpace(reason)

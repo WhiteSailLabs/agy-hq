@@ -619,7 +619,7 @@ func TestFormatZone2SectionPipelineHealthWarningAndBudget(t *testing.T) {
 	}
 }
 
-func TestShouldSuppressRoutineSchedule_MorningBriefExemptFromIdleButHonorsOOO(t *testing.T) {
+func TestShouldSuppressRoutineSchedule_SingleSourceOfTruthIgnoreIdleAndOOO(t *testing.T) {
 	vaultDir := t.TempDir()
 	loc, err := time.LoadLocation("America/Los_Angeles")
 	if err != nil {
@@ -638,14 +638,12 @@ func TestShouldSuppressRoutineSchedule_MorningBriefExemptFromIdleButHonorsOOO(t 
 		t.Fatal(err)
 	}
 
-	// 1. Overnight idle_sleep: morning-brief (bare & core/) MUST run; generic routine schedule MUST suppress.
-	for _, id := range []string{"morning-brief", "core/morning-brief"} {
-		if sup, reason := ShouldSuppressRoutineSchedule(vaultDir, id, "morning-brief", now); sup || reason != "" {
-			t.Fatalf("expected %s exempt from overnight idle_sleep, got suppressed=%v reason=%q", id, sup, reason)
+	// 1. Overnight idle_sleep: radar reports idle_sleep uniformly (triggers.yaml `ignore_idle: true`
+	// is the single source of truth checked by kernel.checkSchedulePresenceSuppression & doctor 8d dry-run).
+	for _, id := range []string{"morning-brief", "core/morning-brief", "custom-routine"} {
+		if sup, reason := ShouldSuppressRoutineSchedule(vaultDir, id, "morning-brief", now); !sup || reason != "idle_sleep" {
+			t.Fatalf("expected %s to report idle_sleep (caller checks ignore_idle), got suppressed=%v reason=%q", id, sup, reason)
 		}
-	}
-	if sup, reason := ShouldSuppressRoutineSchedule(vaultDir, "custom-routine", "custom-skill", now); !sup || reason != "idle_sleep" {
-		t.Fatalf("expected custom routine suppressed with idle_sleep, got suppressed=%v reason=%q", sup, reason)
 	}
 	for _, id := range []string{"sleep-consolidate", "core/sleep-consolidate"} {
 		if sup, reason := ShouldSuppressRoutineSchedule(vaultDir, id, "sleep-consolidate", now); sup || reason != "" {
