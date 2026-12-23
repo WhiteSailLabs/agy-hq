@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -237,6 +238,9 @@ func ClassifyError(pErr *ProtocolError, execErr error) (ErrorClass, string, int)
 		}
 	}
 	if execErr != nil {
+		if errors.Is(execErr, connector.ErrPayloadTooLarge) {
+			return ErrClassPermanentItem, connector.SanitizeStderr(execErr.Error()), 0
+		}
 		return ErrClassTransient, connector.SanitizeStderr(execErr.Error()), 0
 	}
 	return ErrClassTransient, "unknown bridge error", 0
@@ -358,9 +362,13 @@ func InvokeBridge(
 		StdinBytes:        stdinBytes,
 		PayloadBytes:      fd3Bytes,
 		Timeout:           resolveBridgeTimeout(spec.TimeoutMs),
+		MaxStdoutBytes:    MaxBridgeStdoutBytes,
 	})
+	if errors.Is(runErr, connector.ErrSubprocessStdoutExceeded) {
+		return nil, stderrStr, fmt.Errorf("bridge %s/%s stdout exceeded %d-byte limit: %w", packID, spec.ID, MaxBridgeStdoutBytes, runErr)
+	}
 	if len(stdoutBytes) > MaxBridgeStdoutBytes {
-		return nil, stderrStr, fmt.Errorf("bridge %s/%s stdout exceeded %d-byte limit", packID, spec.ID, MaxBridgeStdoutBytes)
+		return nil, stderrStr, fmt.Errorf("bridge %s/%s stdout exceeded %d-byte limit: %w", packID, spec.ID, MaxBridgeStdoutBytes, connector.ErrPayloadTooLarge)
 	}
 	return bytes.TrimSpace(stdoutBytes), stderrStr, runErr
 }

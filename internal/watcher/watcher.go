@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net"
@@ -1164,9 +1165,12 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 		if out.pollErr != nil {
 			code := "transient"
 			msg := connector.SanitizeStderr(out.pollErr.Error())
-			if pe, ok := out.pollErr.(*connector.ProtocolError); ok && pe.Code != "" {
+			var pe *connector.ProtocolError
+			if errors.As(out.pollErr, &pe) && pe != nil && pe.Code != "" {
 				code = pe.Code
 				msg = connector.SanitizeStderr(pe.Message)
+			} else if errors.Is(out.pollErr, connector.ErrPayloadTooLarge) {
+				code = "payload_too_large"
 			}
 			desktopIdle := out.target.rc.EffectiveRequiresDesktopSession(vaultDir, out.target.acct) && strings.Contains(strings.ToLower(msg), "no active desktop conversation")
 			mut := stateMutation{
@@ -1759,6 +1763,10 @@ func RunPrecheck(ctx context.Context, vaultDir string, opts PrecheckOptions) (Pr
 					cur.PausedConfigHash = mut.cfgHash
 					cur.CooldownUntil = ""
 					cur.CooldownCode = ""
+				case "payload_too_large":
+					cur.ConsecutiveTransient++
+					cur.CooldownUntil = mut.cooldownUntil
+					cur.CooldownCode = "payload_too_large"
 				default:
 					cur.ConsecutiveTransient++
 					cur.CooldownUntil = mut.cooldownUntil
@@ -2103,6 +2111,8 @@ func renderQuarantinedThreadFenceWithContext(qt connector.QuarantinedThread, sta
 	}
 	if stagedEnv != nil && stagedEnv.BodyTruncated {
 		sb.WriteString(fmt.Sprintf("Truncated: true (%d message body/bodies trimmed to fit 256 KiB stage cap)\n", stagedEnv.TruncatedMessages))
+	} else if liveTrunc := qt.TruncatedMessageCount(); liveTrunc > 0 {
+		sb.WriteString(fmt.Sprintf("Truncated: true (%d message body/bodies trimmed during stream decode)\n", liveTrunc))
 	}
 	if len(dmSiblings) > 0 {
 		sb.WriteString(fmt.Sprintf("Adjacent 1:1 DM messages (same DM space, within 30m — context only; reply target remains ThreadKey above) (%d):\n", len(dmSiblings)))

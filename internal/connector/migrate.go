@@ -346,10 +346,11 @@ func DoctorConnectors(vaultDir, filterID string) []ConnectorDoctorItem {
 			} else {
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				out, _, pErr := RunSubprocess(ctx, SubprocessSpec{
-					Binary:   binPath,
-					Args:     []string{"--version"},
-					EnvAllow: rc.Manifest.EnvAllow,
-					Timeout:  2 * time.Second,
+					Binary:         binPath,
+					Args:           []string{"--version"},
+					EnvAllow:       rc.Manifest.EnvAllow,
+					Timeout:        2 * time.Second,
+					MaxStdoutBytes: 64 * 1024,
 				})
 				cancel()
 				if pErr == nil && len(strings.TrimSpace(string(out))) > 0 {

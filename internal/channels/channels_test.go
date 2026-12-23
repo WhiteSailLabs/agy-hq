@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/approvals"
+	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 )
@@ -827,5 +828,14 @@ func TestAdversarialMemoInvalidationBatchedInboundAndRaceSafety(t *testing.T) {
 	boundRaw, _ := os.ReadFile(filepath.Join(stateDir, "bound_cid.txt"))
 	if strings.TrimSpace(string(boundRaw)) != "" {
 		t.Fatalf("expected monotonic final sidecar state to be vacated (''), got %q", string(boundRaw))
+	}
+}
+
+func TestClassifyErrorPayloadTooLargeIsPermanentItem(t *testing.T) {
+	limitErr := &connector.SubprocessStdoutLimitError{LimitBytes: MaxBridgeStdoutBytes}
+	wrapped := fmt.Errorf("bridge acme/desk stdout exceeded %d-byte limit: %w", MaxBridgeStdoutBytes, limitErr)
+	cls, msg, retrySec := ClassifyError(nil, wrapped)
+	if cls != ErrClassPermanentItem || retrySec != 0 || !strings.Contains(msg, "exceeded") {
+		t.Fatalf("expected ErrClassPermanentItem for bridge stdout overflow, got cls=%s retry=%d msg=%q", cls, retrySec, msg)
 	}
 }

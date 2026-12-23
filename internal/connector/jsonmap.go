@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -14,7 +15,20 @@ import (
 	"time"
 )
 
-const ProtocolVersionV1 = "v1"
+const (
+	ProtocolVersionV1 = "v1"
+
+	// MaxJSONMapStreamBytes is the wire-byte ceiling for streaming jsonmap list/NDJSON responses.
+	MaxJSONMapStreamBytes = 32 * 1024 * 1024 // 32 MiB
+	// MaxJSONMapSingleObjectBytes is the buffered ceiling for single-object ChildItems responses (e.g. PR/issue reads).
+	MaxJSONMapSingleObjectBytes = 16 * 1024 * 1024 // 16 MiB
+	// JSONMapThreadPerItemBodyMax caps retained body bytes per mapped item in thread/read operations.
+	JSONMapThreadPerItemBodyMax = 256 * 1024 // 256 KiB
+	// JSONMapListPerItemBodyMax caps retained body bytes per mapped item in list/poll operations.
+	JSONMapListPerItemBodyMax = 64 * 1024 // 64 KiB
+
+	jsonMapTruncMarker = "\n[truncated by jsonmap]"
+)
 
 // ProtocolRequest is the JSON stdin envelope for `hq-connector-protocol/v1`.
 type ProtocolRequest struct {
@@ -30,8 +44,9 @@ type ProtocolRequest struct {
 
 // ProtocolError classifies connector failures into actionable lifecycle transitions.
 type ProtocolError struct {
-	Code    string `json:"code"` // "rate_limited" | "auth_expired" | "transient" | "permanent"
+	Code    string `json:"code"` // "rate_limited" | "auth_expired" | "payload_too_large" | "transient" | "permanent"
 	Message string `json:"message"`
+	Cause   error  `json:"-"`
 }
 
 func (e *ProtocolError) Error() string {
@@ -39,6 +54,13 @@ func (e *ProtocolError) Error() string {
 		return ""
 	}
 	return fmt.Sprintf("[%s] %s", e.Code, e.Message)
+}
+
+func (e *ProtocolError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
 }
 
 // NormalizedItem represents a single normalized message, ticket, review, or event from any connector.
@@ -53,6 +75,7 @@ type NormalizedItem struct {
 	SubjectOrRoom             string            `json:"subject_or_room,omitempty"`
 	Permalink                 string            `json:"permalink,omitempty"`
 	Body                      string            `json:"body,omitempty"`
+	BodyTruncated             bool              `json:"body_truncated,omitempty"`
 	IsDirect                  bool              `json:"is_direct,omitempty"`
 	IsAutomated               bool              `json:"is_automated,omitempty"`
 	HasSecurityOverride       bool              `json:"has_security_override,omitempty"`
@@ -79,6 +102,7 @@ type QuarantinedMessage struct {
 	Cc               string `json:"cc,omitempty"`
 	Timestamp        string `json:"timestamp,omitempty"`
 	Body             string `json:"body"`
+	BodyTruncated    bool   `json:"body_truncated,omitempty"`
 	DKIMOrSPFAligned bool   `json:"dkim_or_spf_aligned,omitempty"`
 }
 
@@ -91,6 +115,17 @@ type QuarantinedThread struct {
 	SubjectOrRoom             string               `json:"subject_or_room,omitempty"`
 	AuthenticatedParticipants []string             `json:"authenticated_participants,omitempty"`
 	Messages                  []QuarantinedMessage `json:"messages"`
+}
+
+// TruncatedMessageCount returns the number of messages in qt whose bodies were truncated upstream or in staging.
+func (qt QuarantinedThread) TruncatedMessageCount() int {
+	n := 0
+	for _, m := range qt.Messages {
+		if m.BodyTruncated {
+			n++
+		}
+	}
+	return n
 }
 
 // ProtocolResponse is the JSON stdout envelope for `hq-connector-protocol/v1`.
@@ -377,8 +412,477 @@ func matchesPredicates(itemObj interface{}, preds []PredicateSpec) bool {
 	return true
 }
 
+func mapSingleRawItem(elem interface{}, spec JSONMapSpec, maxBodyBytes int) []NormalizedItem {
+	if !matchesPredicates(elem, spec.Predicates) {
+		return nil
+	}
+	readStr := func(obj interface{}, fieldKey, ptr string) string {
+		if ptr == "" {
+			return ""
+		}
+		v, ok := EvalJSONPointer(obj, ptr)
+		if !ok {
+			return ""
+		}
+		s := StringifyJSONValue(v)
+		if tfs := spec.Transforms[fieldKey]; len(tfs) > 0 {
+			s = applyTransforms(s, tfs)
+		}
+		return strings.TrimSpace(s)
+	}
+
+	itemID := readStr(elem, "item_id", spec.ItemID)
+	if itemID == "" && spec.ChildItems != nil && spec.ChildItems.FallbackItemID != "" {
+		itemID = readStr(elem, "item_id", spec.ChildItems.FallbackItemID)
+	}
+	if itemID == "" {
+		return nil
+	}
+	threadKey := readStr(elem, "thread_key", spec.ThreadKey)
+	if threadKey == "" {
+		threadKey = itemID
+	}
+	body, bodyTrunc := trimUTF8Bytes(readStr(elem, "body", spec.Body), maxBodyBytes, jsonMapTruncMarker)
+	item := NormalizedItem{
+		ItemID:        itemID,
+		ThreadKey:     threadKey,
+		Timestamp:     readStr(elem, "timestamp", spec.Timestamp),
+		Sender:        readStr(elem, "sender", spec.Sender),
+		SubjectOrRoom: readStr(elem, "subject_or_room", spec.SubjectOrRoom),
+		Permalink:     readStr(elem, "permalink", spec.Permalink),
+		Body:          body,
+		BodyTruncated: bodyTrunc,
+	}
+	if spec.Participants != "" {
+		if v, ok := EvalJSONPointer(elem, spec.Participants); ok {
+			item.AuthenticatedParticipants = stringSliceFromJSONVal(v)
+		}
+	}
+	if spec.Mentions != "" {
+		if v, ok := EvalJSONPointer(elem, spec.Mentions); ok {
+			item.Mentions = stringSliceFromJSONVal(v)
+			item.IsMention = len(item.Mentions) > 0
+		}
+	}
+	if spec.IsDirect != "" {
+		if v, ok := EvalJSONPointer(elem, spec.IsDirect); ok {
+			item.IsDirect = boolFromJSONVal(v)
+		}
+	}
+	if spec.IsAutomated != "" {
+		if v, ok := EvalJSONPointer(elem, spec.IsAutomated); ok {
+			item.IsAutomated = boolFromJSONVal(v)
+		}
+	}
+	if spec.HasSchedule != "" {
+		if v, ok := EvalJSONPointer(elem, spec.HasSchedule); ok {
+			item.HasSchedule = boolFromJSONVal(v)
+		}
+	}
+	if len(spec.MetaPointers) > 0 {
+		for mk, mPtr := range spec.MetaPointers {
+			mk = strings.TrimSpace(mk)
+			if mk == "" {
+				continue
+			}
+			if v, ok := EvalJSONPointer(elem, mPtr); ok {
+				ms := strings.TrimSpace(StringifyJSONValue(v))
+				if tfs := spec.Transforms["meta."+mk]; len(tfs) > 0 {
+					ms = applyTransforms(ms, tfs)
+				}
+				if ms != "" {
+					if item.Meta == nil {
+						item.Meta = make(map[string]string, len(spec.MetaPointers))
+					}
+					item.Meta[mk] = ms
+				}
+			}
+		}
+	}
+	out := []NormalizedItem{item}
+	if spec.ChildItems != nil && spec.ChildItems.Pointer != "" {
+		if cv, ok := EvalJSONPointer(elem, spec.ChildItems.Pointer); ok {
+			if arr, isArr := cv.([]interface{}); isArr {
+				cidPtr := spec.ChildItems.ItemID
+				if cidPtr == "" {
+					cidPtr = "/id"
+				}
+				for _, ch := range arr {
+					cidRaw := ""
+					if v, ok := EvalJSONPointer(ch, cidPtr); ok {
+						cidRaw = strings.TrimSpace(StringifyJSONValue(v))
+					}
+					cid := BoundIdentifier(cidRaw, 128)
+					if cid == "" {
+						continue
+					}
+					child := NormalizedItem{
+						ItemID:                    cid,
+						ThreadKey:                 item.ThreadKey,
+						SubjectOrRoom:             item.SubjectOrRoom,
+						Permalink:                 item.Permalink,
+						AuthenticatedParticipants: append([]string(nil), item.AuthenticatedParticipants...),
+					}
+					if spec.ChildItems.Timestamp != "" {
+						if v, ok := EvalJSONPointer(ch, spec.ChildItems.Timestamp); ok {
+							child.Timestamp = applyTransforms(strings.TrimSpace(StringifyJSONValue(v)), spec.Transforms["timestamp"])
+						}
+					}
+					if spec.ChildItems.Sender != "" {
+						if v, ok := EvalJSONPointer(ch, spec.ChildItems.Sender); ok {
+							child.Sender = strings.TrimSpace(StringifyJSONValue(v))
+						}
+					}
+					if spec.ChildItems.Body != "" {
+						if v, ok := EvalJSONPointer(ch, spec.ChildItems.Body); ok {
+							cBody, cTrunc := trimUTF8Bytes(strings.TrimSpace(StringifyJSONValue(v)), maxBodyBytes, jsonMapTruncMarker)
+							child.Body = cBody
+							child.BodyTruncated = cTrunc
+						}
+					}
+					out = append(out, child)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func parsePlainJSONPointer(ptr string) ([]string, bool) {
+	if !strings.HasPrefix(ptr, "/") || strings.HasPrefix(ptr, "const:") || strings.HasPrefix(ptr, "template:") {
+		return nil, false
+	}
+	parts := strings.Split(ptr[1:], "/")
+	out := make([]string, 0, len(parts))
+	for _, rawSeg := range parts {
+		seg := strings.ReplaceAll(rawSeg, "~1", "/")
+		seg = strings.ReplaceAll(seg, "~0", "~")
+		if seg == "" {
+			return nil, false
+		}
+		if _, err := strconv.Atoi(seg); err == nil {
+			return nil, false
+		}
+		out = append(out, seg)
+	}
+	return out, len(out) > 0
+}
+
+func jsonPathsEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func jsonPathIsStrictPrefix(prefix, target []string) bool {
+	if len(prefix) == 0 || len(prefix) >= len(target) {
+		return false
+	}
+	for i := range prefix {
+		if prefix[i] != target[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func canStreamJSONMap(spec JSONMapSpec) bool {
+	if spec.ChildItems != nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(spec.Format), "ndjson") {
+		return true
+	}
+	if spec.ItemsPointer == "" {
+		return spec.NextCursorPointer == "" && spec.NextPagePointer == ""
+	}
+	itemPath, ok := parsePlainJSONPointer(spec.ItemsPointer)
+	if !ok {
+		return false
+	}
+	if spec.NextCursorPointer != "" {
+		cursorPath, cOK := parsePlainJSONPointer(spec.NextCursorPointer)
+		if !cOK || jsonPathsEqual(itemPath, cursorPath) || jsonPathIsStrictPrefix(itemPath, cursorPath) || jsonPathIsStrictPrefix(cursorPath, itemPath) {
+			return false
+		}
+	}
+	if spec.NextPagePointer != "" {
+		pagePath, pOK := parsePlainJSONPointer(spec.NextPagePointer)
+		if !pOK || jsonPathsEqual(itemPath, pagePath) || jsonPathIsStrictPrefix(itemPath, pagePath) || jsonPathIsStrictPrefix(pagePath, itemPath) {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeRestOfJSONObject(dec *json.Decoder) (map[string]interface{}, error) {
+	obj := make(map[string]interface{})
+	for dec.More() {
+		kTok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := kTok.(string)
+		if !ok {
+			return nil, fmt.Errorf("expected JSON object key string")
+		}
+		var val interface{}
+		if err := dec.Decode(&val); err != nil {
+			return nil, err
+		}
+		obj[key] = val
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	return obj, nil
+}
+
+func streamJSONObjectFields(
+	dec *json.Decoder,
+	curPath, itemPath, cursorPath, pagePath []string,
+	onItem func(interface{}),
+	onCursor func(string),
+	onPage func(string),
+) error {
+	for dec.More() {
+		kTok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := kTok.(string)
+		if !ok {
+			return fmt.Errorf("expected JSON object key string")
+		}
+		nextPath := make([]string, len(curPath)+1)
+		copy(nextPath, curPath)
+		nextPath[len(curPath)] = key
+
+		switch {
+		case jsonPathsEqual(nextPath, itemPath):
+			tok, tErr := dec.Token()
+			if tErr != nil {
+				return tErr
+			}
+			if tok == nil {
+				continue
+			}
+			d, isDelim := tok.(json.Delim)
+			if !isDelim {
+				continue
+			}
+			switch d {
+			case '[':
+				for dec.More() {
+					var elem interface{}
+					if dErr := dec.Decode(&elem); dErr != nil {
+						return dErr
+					}
+					onItem(elem)
+				}
+				if _, cErr := dec.Token(); cErr != nil {
+					return cErr
+				}
+			case '{':
+				m, mErr := decodeRestOfJSONObject(dec)
+				if mErr != nil {
+					return mErr
+				}
+				onItem(m)
+			default:
+				return fmt.Errorf("unexpected JSON delimiter %q at items pointer", d)
+			}
+		case len(cursorPath) > 0 && jsonPathsEqual(nextPath, cursorPath):
+			var v interface{}
+			if dErr := dec.Decode(&v); dErr != nil {
+				return dErr
+			}
+			if v != nil {
+				onCursor(strings.TrimSpace(StringifyJSONValue(v)))
+			}
+		case len(pagePath) > 0 && jsonPathsEqual(nextPath, pagePath):
+			var v interface{}
+			if dErr := dec.Decode(&v); dErr != nil {
+				return dErr
+			}
+			if v != nil {
+				onPage(strings.TrimSpace(StringifyJSONValue(v)))
+			}
+		case jsonPathIsStrictPrefix(nextPath, itemPath) ||
+			jsonPathIsStrictPrefix(nextPath, cursorPath) ||
+			jsonPathIsStrictPrefix(nextPath, pagePath):
+			tok, tErr := dec.Token()
+			if tErr != nil {
+				return tErr
+			}
+			if tok == nil {
+				continue
+			}
+			if d, isDelim := tok.(json.Delim); isDelim {
+				if d == '{' {
+					if rErr := streamJSONObjectFields(dec, nextPath, itemPath, cursorPath, pagePath, onItem, onCursor, onPage); rErr != nil {
+						return rErr
+					}
+				} else if d == '[' {
+					if sErr := skipJSONCompositeRest(dec, d); sErr != nil {
+						return sErr
+					}
+				}
+			}
+		default:
+			if sErr := skipJSONValue(dec); sErr != nil {
+				return sErr
+			}
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MapCLIOutputStream streams raw JSON (top-level array, object-wrapped plain ItemsPointer with optional
+// cursors, or NDJSON) into NormalizedItems while capping each item body at maxBodyBytes.
+func MapCLIOutputStream(r io.Reader, spec JSONMapSpec, maxBodyBytes int) ([]NormalizedItem, string, string, error) {
+	dec := json.NewDecoder(r)
+	dec.UseNumber()
+
+	var (
+		out        []NormalizedItem
+		nextCursor string
+		nextPage   string
+	)
+	appendNDJSON := func(obj interface{}) {
+		if spec.ItemID != "" {
+			if v, ok := EvalJSONPointer(obj, spec.ItemID); !ok || strings.TrimSpace(StringifyJSONValue(v)) == "" {
+				return
+			}
+		}
+		out = append(out, mapSingleRawItem(obj, spec, maxBodyBytes)...)
+	}
+
+	if strings.EqualFold(strings.TrimSpace(spec.Format), "ndjson") {
+		for {
+			var obj interface{}
+			err := dec.Decode(&obj)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return nil, "", "", fmt.Errorf("invalid NDJSON line: %w", err)
+			}
+			appendNDJSON(obj)
+		}
+		return out, "", "", nil
+	}
+
+	tok, err := dec.Token()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, "", "", nil
+		}
+		return nil, "", "", fmt.Errorf("decode JSON stream: %w", err)
+	}
+	if tok == nil {
+		return nil, "", "", nil
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return nil, "", "", nil
+	}
+
+	switch d {
+	case '[':
+		if spec.ItemsPointer != "" {
+			if sErr := skipJSONCompositeRest(dec, d); sErr != nil {
+				return nil, "", "", sErr
+			}
+			return nil, "", "", nil
+		}
+		for dec.More() {
+			var elem interface{}
+			if dErr := dec.Decode(&elem); dErr != nil {
+				return nil, "", "", fmt.Errorf("decode JSON array item: %w", dErr)
+			}
+			out = append(out, mapSingleRawItem(elem, spec, maxBodyBytes)...)
+		}
+		if _, cErr := dec.Token(); cErr != nil {
+			return nil, "", "", cErr
+		}
+		return out, "", "", nil
+
+	case '{':
+		if spec.ItemsPointer != "" {
+			itemPath, ok := parsePlainJSONPointer(spec.ItemsPointer)
+			if !ok {
+				return nil, "", "", fmt.Errorf("unsupported streaming items_pointer %q", spec.ItemsPointer)
+			}
+			var cursorPath, pagePath []string
+			if spec.NextCursorPointer != "" {
+				cursorPath, _ = parsePlainJSONPointer(spec.NextCursorPointer)
+			}
+			if spec.NextPagePointer != "" {
+				pagePath, _ = parsePlainJSONPointer(spec.NextPagePointer)
+			}
+			err := streamJSONObjectFields(dec, nil, itemPath, cursorPath, pagePath,
+				func(elem interface{}) {
+					out = append(out, mapSingleRawItem(elem, spec, maxBodyBytes)...)
+				},
+				func(cur string) { nextCursor = cur },
+				func(pg string) { nextPage = pg },
+			)
+			if err != nil {
+				return nil, "", "", err
+			}
+			return out, nextCursor, nextPage, nil
+		}
+
+		firstObj, fErr := decodeRestOfJSONObject(dec)
+		if fErr != nil {
+			return nil, "", "", fErr
+		}
+		var secondObj interface{}
+		sErr := dec.Decode(&secondObj)
+		if errors.Is(sErr, io.EOF) {
+			return mapSingleRawItem(firstObj, spec, maxBodyBytes), "", "", nil
+		}
+		if sErr != nil {
+			return nil, "", "", fmt.Errorf("invalid NDJSON line: %w", sErr)
+		}
+		appendNDJSON(firstObj)
+		appendNDJSON(secondObj)
+		for {
+			var obj interface{}
+			nErr := dec.Decode(&obj)
+			if errors.Is(nErr, io.EOF) {
+				break
+			}
+			if nErr != nil {
+				return nil, "", "", fmt.Errorf("invalid NDJSON line: %w", nErr)
+			}
+			appendNDJSON(obj)
+		}
+		return out, "", "", nil
+
+	default:
+		return nil, "", "", fmt.Errorf("unexpected JSON root delimiter %q", d)
+	}
+}
+
 // MapCLIOutput maps raw JSON (object/array) or NDJSON bytes into NormalizedItems + pagination cursors using JSONMapSpec.
 func MapCLIOutput(raw []byte, spec JSONMapSpec) ([]NormalizedItem, string, string, error) {
+	return MapCLIOutputWithLimit(raw, spec, JSONMapThreadPerItemBodyMax)
+}
+
+// MapCLIOutputWithLimit maps raw JSON (object/array) or NDJSON bytes into NormalizedItems while capping
+// each item and child-item body at maxBodyBytes (<= 0 disables truncation).
+func MapCLIOutputWithLimit(raw []byte, spec JSONMapSpec, maxBodyBytes int) ([]NormalizedItem, string, string, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("[]")) {
 		return nil, "", "", nil
@@ -456,136 +960,9 @@ func MapCLIOutput(raw []byte, spec JSONMapSpec) ([]NormalizedItem, string, strin
 		}
 	}
 
-	readStr := func(obj interface{}, fieldKey, ptr string) string {
-		if ptr == "" {
-			return ""
-		}
-		v, ok := EvalJSONPointer(obj, ptr)
-		if !ok {
-			return ""
-		}
-		s := StringifyJSONValue(v)
-		if tfs := spec.Transforms[fieldKey]; len(tfs) > 0 {
-			s = applyTransforms(s, tfs)
-		}
-		return strings.TrimSpace(s)
-	}
-
 	var out []NormalizedItem
 	for _, elem := range rawItems {
-		if !matchesPredicates(elem, spec.Predicates) {
-			continue
-		}
-		itemID := readStr(elem, "item_id", spec.ItemID)
-		if itemID == "" && spec.ChildItems != nil && spec.ChildItems.FallbackItemID != "" {
-			itemID = readStr(elem, "item_id", spec.ChildItems.FallbackItemID)
-		}
-		if itemID == "" {
-			continue
-		}
-		threadKey := readStr(elem, "thread_key", spec.ThreadKey)
-		if threadKey == "" {
-			threadKey = itemID
-		}
-		item := NormalizedItem{
-			ItemID:        itemID,
-			ThreadKey:     threadKey,
-			Timestamp:     readStr(elem, "timestamp", spec.Timestamp),
-			Sender:        readStr(elem, "sender", spec.Sender),
-			SubjectOrRoom: readStr(elem, "subject_or_room", spec.SubjectOrRoom),
-			Permalink:     readStr(elem, "permalink", spec.Permalink),
-			Body:          readStr(elem, "body", spec.Body),
-		}
-		if spec.Participants != "" {
-			if v, ok := EvalJSONPointer(elem, spec.Participants); ok {
-				item.AuthenticatedParticipants = stringSliceFromJSONVal(v)
-			}
-		}
-		if spec.Mentions != "" {
-			if v, ok := EvalJSONPointer(elem, spec.Mentions); ok {
-				item.Mentions = stringSliceFromJSONVal(v)
-				item.IsMention = len(item.Mentions) > 0
-			}
-		}
-		if spec.IsDirect != "" {
-			if v, ok := EvalJSONPointer(elem, spec.IsDirect); ok {
-				item.IsDirect = boolFromJSONVal(v)
-			}
-		}
-		if spec.IsAutomated != "" {
-			if v, ok := EvalJSONPointer(elem, spec.IsAutomated); ok {
-				item.IsAutomated = boolFromJSONVal(v)
-			}
-		}
-		if spec.HasSchedule != "" {
-			if v, ok := EvalJSONPointer(elem, spec.HasSchedule); ok {
-				item.HasSchedule = boolFromJSONVal(v)
-			}
-		}
-		if len(spec.MetaPointers) > 0 {
-			for mk, mPtr := range spec.MetaPointers {
-				mk = strings.TrimSpace(mk)
-				if mk == "" {
-					continue
-				}
-				if v, ok := EvalJSONPointer(elem, mPtr); ok {
-					ms := strings.TrimSpace(StringifyJSONValue(v))
-					if tfs := spec.Transforms["meta."+mk]; len(tfs) > 0 {
-						ms = applyTransforms(ms, tfs)
-					}
-					if ms != "" {
-						if item.Meta == nil {
-							item.Meta = make(map[string]string, len(spec.MetaPointers))
-						}
-						item.Meta[mk] = ms
-					}
-				}
-			}
-		}
-		out = append(out, item)
-		if spec.ChildItems != nil && spec.ChildItems.Pointer != "" {
-			if cv, ok := EvalJSONPointer(elem, spec.ChildItems.Pointer); ok {
-				if arr, isArr := cv.([]interface{}); isArr {
-					cidPtr := spec.ChildItems.ItemID
-					if cidPtr == "" {
-						cidPtr = "/id"
-					}
-					for _, ch := range arr {
-						cidRaw := ""
-						if v, ok := EvalJSONPointer(ch, cidPtr); ok {
-							cidRaw = strings.TrimSpace(StringifyJSONValue(v))
-						}
-						cid := BoundIdentifier(cidRaw, 128)
-						if cid == "" {
-							continue
-						}
-						child := NormalizedItem{
-							ItemID:                    cid,
-							ThreadKey:                 item.ThreadKey,
-							SubjectOrRoom:             item.SubjectOrRoom,
-							Permalink:                 item.Permalink,
-							AuthenticatedParticipants: append([]string(nil), item.AuthenticatedParticipants...),
-						}
-						if spec.ChildItems.Timestamp != "" {
-							if v, ok := EvalJSONPointer(ch, spec.ChildItems.Timestamp); ok {
-								child.Timestamp = applyTransforms(strings.TrimSpace(StringifyJSONValue(v)), spec.Transforms["timestamp"])
-							}
-						}
-						if spec.ChildItems.Sender != "" {
-							if v, ok := EvalJSONPointer(ch, spec.ChildItems.Sender); ok {
-								child.Sender = strings.TrimSpace(StringifyJSONValue(v))
-							}
-						}
-						if spec.ChildItems.Body != "" {
-							if v, ok := EvalJSONPointer(ch, spec.ChildItems.Body); ok {
-								child.Body = strings.TrimSpace(StringifyJSONValue(v))
-							}
-						}
-						out = append(out, child)
-					}
-				}
-			}
-		}
+		out = append(out, mapSingleRawItem(elem, spec, maxBodyBytes)...)
 	}
 	return out, nextCursor, nextPage, nil
 }

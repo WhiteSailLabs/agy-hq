@@ -357,14 +357,15 @@ func (p *ExternalProvider) invoke(ctx context.Context, op string, payload interf
 		return nil, fmt.Errorf("workspace provider %s: marshal %s request: %w", p.fqid, op, err)
 	}
 	stdout, _, runErr := connector.RunSubprocess(ctx, connector.SubprocessSpec{
-		Binary:     execPath,
-		Args:       append([]string(nil), p.spec.Command[1:]...),
-		WorkDir:    p.packDir,
-		EnvAllow:   append([]string(nil), p.spec.EnvAllow...),
-		StdinBytes: append(stdin, '\n'),
-		Timeout:    p.timeout(),
+		Binary:         execPath,
+		Args:           append([]string(nil), p.spec.Command[1:]...),
+		WorkDir:        p.packDir,
+		EnvAllow:       append([]string(nil), p.spec.EnvAllow...),
+		StdinBytes:     append(stdin, '\n'),
+		Timeout:        p.timeout(),
+		MaxStdoutBytes: maxBytes,
 	})
-	if len(stdout) > maxBytes {
+	if errors.Is(runErr, connector.ErrSubprocessStdoutExceeded) || len(stdout) > maxBytes {
 		return nil, fmt.Errorf("workspace provider %s %s response exceeded %d-byte limit", p.fqid, op, maxBytes)
 	}
 	if runErr != nil {

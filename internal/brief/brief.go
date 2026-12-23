@@ -26,11 +26,12 @@ import (
 )
 
 const (
-	BriefExtensionSchemaVersion = 1
-	DefaultOverallTimeout       = 15 * time.Second
-	MaxOverallTimeout           = 60 * time.Second
-	DefaultSourceTimeout        = 8 * time.Second
-	MaxChecklistBytes           = 16 * 1024
+	BriefExtensionSchemaVersion  = 1
+	DefaultOverallTimeout        = 15 * time.Second
+	MaxOverallTimeout            = 60 * time.Second
+	DefaultSourceTimeout         = 8 * time.Second
+	MaxChecklistBytes            = 16 * 1024
+	MaxBriefExtensionStdoutBytes = 2 * 1024 * 1024 // 2 MiB
 )
 
 var (
@@ -813,6 +814,7 @@ func Collect(parentCtx context.Context, vaultDir string, opts CollectOptions) (P
 				EnvAllow:          spec.EnvAllow,
 				AllowDesktopScope: allowDesktop,
 				Timeout:           perTimeout,
+				MaxStdoutBytes:    MaxBriefExtensionStdoutBytes,
 			})
 			if runErr != nil {
 				return extErrOutcome(spec.ID, ef.sourceID, spec.Section, "offline", runErr.Error(), "", quarantined)

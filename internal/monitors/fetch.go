@@ -19,6 +19,8 @@ import (
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
+const MaxMonitorProviderStdoutBytes = 256 * 1024 // 256 KiB
+
 func sanitizeField(s string, maxRunes int) string {
 	return outbox.SanitizeAntiCue(strings.TrimSpace(s), maxRunes)
 }
@@ -362,15 +364,16 @@ func FetchPackProvider(ctx context.Context, vaultDir string, src SourceSpec, now
 	}
 
 	stdout, stderr, err := connector.RunSubprocess(ctx, connector.SubprocessSpec{
-		Binary:     verifiedBin,
-		Args:       matched.Spec.Command[1:],
-		WorkDir:    matched.PackPath,
-		EnvAllow:   matched.Spec.EnvAllow,
-		StdinBytes: append(reqBytes, '\n'),
-		Timeout:    timeout,
+		Binary:         verifiedBin,
+		Args:           matched.Spec.Command[1:],
+		WorkDir:        matched.PackPath,
+		EnvAllow:       matched.Spec.EnvAllow,
+		StdinBytes:     append(reqBytes, '\n'),
+		Timeout:        timeout,
+		MaxStdoutBytes: MaxMonitorProviderStdoutBytes,
 	})
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("monitors: provider %q failed: %v (%s)", fqid, err, sanitizeField(stderr, 160))
+		return Snapshot{}, fmt.Errorf("monitors: provider %q failed: %w (%s)", fqid, err, sanitizeField(stderr, 160))
 	}
 
 	var resp struct {

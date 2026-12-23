@@ -807,3 +807,161 @@ func TestDispatchPartialAckReapEmitsOnlyWorkerErrorNoDoubleCount(t *testing.T) {
 		t.Fatalf("expected proactive.funnel.worker_ok == 0 on partial-ack failed reap (no double-count), got %d", gotOK)
 	}
 }
+
+func TestDispatchWatchPrestageOutageMaxAgeAllFourSites(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	pastCap := now.Add(watcher.OutageDeferredMaxAge + time.Minute)
+	origPrestage := RegisteredWatchPrestage
+	origTimeout := batchPrestageTimeout
+	t.Cleanup(func() {
+		RegisteredWatchPrestage = origPrestage
+		batchPrestageTimeout = origTimeout
+	})
+
+	newVaultWithEvent := func(t *testing.T, threadKey, itemID string) string {
+		t.Helper()
+		v := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(v, "memory"), 0o700)
+		enableHostPresetBridge(t, v)
+		_, _, err := events.EnqueueBatch(v, []events.Event{{
+			Source:   "connector:gmail",
+			ScopeKey: "watch:gmail:work",
+			Skill:    "inbox-triage",
+			Title:    "Outage Event " + threadKey,
+			Prompt:   "Read " + threadKey,
+			Metadata: map[string]string{"connector": "gmail", "account": "work", "thread_key": threadKey, "item_id": itemID},
+		}}, now)
+		if err != nil {
+			t.Fatalf("EnqueueBatch(%s): %v", threadKey, err)
+		}
+		return v
+	}
+
+	// Site 1: Shared pre-stage timeout budget exhausted (events_dispatch.go).
+	t.Run("shared_budget_exhausted", func(t *testing.T) {
+		v := newVaultWithEvent(t, "th-budget", "m-budget")
+		batchPrestageTimeout = -time.Second // already expired
+		RegisteredWatchPrestage = func(_ context.Context, _ string, _ events.LeasedBatch, _ time.Time) watcher.BatchPrestageReport {
+			t.Fatalf("prestage should not be invoked once shared deadline has passed")
+			return watcher.BatchPrestageReport{}
+		}
+		if _, err := DispatchPendingEvents(v, now.Add(time.Minute), false); err != nil {
+			t.Fatalf("DispatchPendingEvents(<7d): %v", err)
+		}
+		pend, _ := events.ListPendingWatcherEvents(v, "gmail", "work")
+		if len(pend) != 1 || pend[0].AttemptCount != 0 {
+			t.Fatalf("expected pending with AttemptCount=0 before 7d, got %+v", pend)
+		}
+		if _, err := DispatchPendingEvents(v, pastCap, false); err != nil {
+			t.Fatalf("DispatchPendingEvents(>7d): %v", err)
+		}
+		pend, _ = events.ListPendingWatcherEvents(v, "gmail", "work")
+		if len(pend) != 0 {
+			t.Fatalf("expected shared-budget event dropped past OutageDeferredMaxAge, got %+v", pend)
+		}
+		batchPrestageTimeout = origTimeout
+	})
+
+	// Site 2: Partial split connector-wide outage rule (SplitReleaseRule MaxAge).
+	t.Run("partial_split_outage", func(t *testing.T) {
+		v := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(v, "memory"), 0o700)
+		enableHostPresetBridge(t, v)
+		_, _, err := events.EnqueueBatch(v, []events.Event{
+			{
+				Source: "connector:gmail", ScopeKey: "watch:gmail:work", Skill: "inbox-triage",
+				Title: "Staged Mail", Prompt: "Read th-ok",
+				Metadata: map[string]string{"connector": "gmail", "account": "work", "thread_key": "th-ok", "item_id": "m-ok"},
+			},
+			{
+				Source: "connector:gmail", ScopeKey: "watch:gmail:work", Skill: "inbox-triage",
+				Title: "Outage Mail", Prompt: "Read th-miss",
+				Metadata: map[string]string{"connector": "gmail", "account": "work", "thread_key": "th-miss", "item_id": "m-miss"},
+			},
+		}, now)
+		if err != nil {
+			t.Fatalf("EnqueueBatch: %v", err)
+		}
+		RegisteredWatchPrestage = func(_ context.Context, _ string, _ events.LeasedBatch, ts time.Time) watcher.BatchPrestageReport {
+			return watcher.BatchPrestageReport{
+				Status:            watcher.PrestageStatusPartial,
+				TotalThreads:      2,
+				StagedThreads:     1,
+				MissingThreads:    []string{"gmail:work:th-miss"},
+				MissingErrorCodes: map[string]string{"gmail:work:th-miss": "transient"},
+				ErrorCode:         "transient",
+				ErrorSummary:      "upstream timeout",
+				StagedAt:          ts.UTC().Format(time.RFC3339),
+			}
+		}
+		if _, err := DispatchPendingEvents(v, pastCap, false); err != nil {
+			t.Fatalf("DispatchPendingEvents(partial >7d): %v", err)
+		}
+		pend, _ := events.ListPendingWatcherEvents(v, "gmail", "work")
+		for _, ev := range pend {
+			if ev.Metadata["thread_key"] == "th-miss" {
+				t.Fatalf("expected partial-split outage event dropped past 7d, still pending: %+v", ev)
+			}
+		}
+	})
+
+	// Site 3: Partial split resulted in empty kept batch (len(keptBatch.Events) == 0).
+	t.Run("partial_split_empty_kept", func(t *testing.T) {
+		v := newVaultWithEvent(t, "th-empty-kept", "m-ek")
+		RegisteredWatchPrestage = func(_ context.Context, _ string, _ events.LeasedBatch, ts time.Time) watcher.BatchPrestageReport {
+			return watcher.BatchPrestageReport{
+				Status:            watcher.PrestageStatusPartial,
+				TotalThreads:      1,
+				StagedThreads:     1,
+				MissingThreads:    []string{"gmail:work:th-empty-kept"},
+				MissingErrorCodes: map[string]string{"gmail:work:th-empty-kept": "transient"},
+				ErrorCode:         "transient",
+				ErrorSummary:      "split edge",
+				StagedAt:          ts.UTC().Format(time.RFC3339),
+			}
+		}
+		if _, err := DispatchPendingEvents(v, now.Add(time.Minute), false); err != nil {
+			t.Fatalf("DispatchPendingEvents(<7d): %v", err)
+		}
+		pend, _ := events.ListPendingWatcherEvents(v, "gmail", "work")
+		if len(pend) != 1 || pend[0].AttemptCount != 0 {
+			t.Fatalf("expected pending with AttemptCount=0 before 7d, got %+v", pend)
+		}
+		if _, err := DispatchPendingEvents(v, pastCap, false); err != nil {
+			t.Fatalf("DispatchPendingEvents(>7d): %v", err)
+		}
+		pend, _ = events.ListPendingWatcherEvents(v, "gmail", "work")
+		if len(pend) != 0 {
+			t.Fatalf("expected partial-split-failed event dropped past 7d, got %+v", pend)
+		}
+	})
+
+	// Site 4: Full PrestageStatusUnavailable non-permanent outage.
+	t.Run("full_unavailable_outage", func(t *testing.T) {
+		v := newVaultWithEvent(t, "th-unavail", "m-unavail")
+		RegisteredWatchPrestage = func(_ context.Context, _ string, _ events.LeasedBatch, ts time.Time) watcher.BatchPrestageReport {
+			return watcher.BatchPrestageReport{
+				Status:         watcher.PrestageStatusUnavailable,
+				TotalThreads:   1,
+				MissingThreads: []string{"gmail:work:th-unavail"},
+				ErrorCode:      "transient",
+				ErrorSummary:   "service unavailable",
+				StagedAt:       ts.UTC().Format(time.RFC3339),
+			}
+		}
+		if _, err := DispatchPendingEvents(v, now.Add(time.Minute), false); err != nil {
+			t.Fatalf("DispatchPendingEvents(<7d): %v", err)
+		}
+		pend, _ := events.ListPendingWatcherEvents(v, "gmail", "work")
+		if len(pend) != 1 || pend[0].AttemptCount != 0 {
+			t.Fatalf("expected pending with AttemptCount=0 before 7d, got %+v", pend)
+		}
+		if _, err := DispatchPendingEvents(v, pastCap, false); err != nil {
+			t.Fatalf("DispatchPendingEvents(>7d): %v", err)
+		}
+		pend, _ = events.ListPendingWatcherEvents(v, "gmail", "work")
+		if len(pend) != 0 {
+			t.Fatalf("expected full unavailable outage event dropped past 7d, got %+v", pend)
+		}
+	})
+}

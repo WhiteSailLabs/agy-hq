@@ -657,3 +657,113 @@ func TestStageTotalByteCapEvictionAndBudgetExceeded(t *testing.T) {
 		t.Fatalf("expected ErrStageBudgetExceeded, got %v", err)
 	}
 }
+
+func TestTruncationUnionAndLiveFence(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 22, 18, 30, 0, 0, time.UTC)
+
+	// 1. Early-return path (len(raw) <= MaxStagedThreadBytes) must preserve upstream BodyTruncated count.
+	upstreamOnly := connector.QuarantinedThread{
+		Connector:  "gmail",
+		Account:    "work",
+		ThreadKey:  "th-upstream",
+		HeadItemID: "m2",
+		Messages: []connector.QuarantinedMessage{
+			{ItemID: "m1", Sender: "a@example.com", Body: "trimmed upstream", BodyTruncated: true},
+			{ItemID: "m2", Sender: "b@example.com", Body: "intact newest", BodyTruncated: false},
+		},
+	}
+	env1, err := watcher.SaveStagedThread(vaultDir, "gmail", "work", "th-upstream", upstreamOnly, now, now, "daemon_dispatch")
+	if err != nil {
+		t.Fatalf("SaveStagedThread(upstreamOnly): %v", err)
+	}
+	if !env1.BodyTruncated || env1.TruncatedMessages != 1 {
+		t.Fatalf("expected upstream truncation preserved on <=256KiB thread, got %+v", env1)
+	}
+
+	// 2. Union counting: message 0 is ALREADY upstream-truncated AND gets halved by stage trimmer -> count must be 1 (not 2!).
+	unionQT := connector.QuarantinedThread{
+		Connector:  "gmail",
+		Account:    "work",
+		ThreadKey:  "th-union",
+		HeadItemID: "m2",
+		Messages: []connector.QuarantinedMessage{
+			{ItemID: "m1", Sender: "a@example.com", Timestamp: now.Add(-time.Hour).Format(time.RFC3339), Body: strings.Repeat("X", 280*1024), BodyTruncated: true},
+			{ItemID: "m2", Sender: "b@example.com", Timestamp: now.Format(time.RFC3339), Body: "newest intact", BodyTruncated: false},
+		},
+	}
+	env2, err := watcher.SaveStagedThread(vaultDir, "gmail", "work", "th-union", unionQT, now, now, "daemon_dispatch")
+	if err != nil {
+		t.Fatalf("SaveStagedThread(unionQT): %v", err)
+	}
+	if !env2.BodyTruncated || env2.TruncatedMessages != 1 {
+		t.Fatalf("expected exact union TruncatedMessages=1 (no double-count), got %+v", env2)
+	}
+
+	// 3. Live-fallback ReadItems (no staged file) renders Truncated: true when stream decoded truncated messages.
+	vLive := t.TempDir()
+	writeFakeStageConnector(t, vLive, "livetrunc", `cat <<'EOF'
+{"protocol_version":"v1","ok":true,"thread":{"connector":"livetrunc","account":"acct1","thread_key":"th-live","head_item_id":"m1","subject_or_room":"Streamed Big","messages":[{"item_id":"m1","sender":"alice@example.com","body":"partial body","body_truncated":true}]}}
+EOF`, nil)
+	fenced, threads, err := watcher.ReadItems(context.Background(), vLive, "livetrunc", "acct1", []string{"th-live"}, "", "conv-live-trunc")
+	if err != nil {
+		t.Fatalf("ReadItems(live truncated): %v", err)
+	}
+	if len(threads) != 1 || threads[0].TruncatedMessageCount() != 1 {
+		t.Fatalf("expected 1 truncated message from live read, got %+v", threads)
+	}
+	if !strings.Contains(fenced, "Truncated: true (1 message body/bodies trimmed during stream decode)") {
+		t.Fatalf("expected live-fallback Truncated: true banner in fence, got:\n%s", fenced)
+	}
+}
+
+func TestStagePayloadTooLargeClassificationAndPrecheckCooldown(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 22, 19, 0, 0, 0, time.UTC)
+
+	// Fake connector returning payload_too_large on both poll and read_quarantined.
+	writeFakeStageConnector(t, vaultDir, "oversize", `cat <<'EOF'
+{"protocol_version":"v1","ok":false,"error":{"code":"payload_too_large","message":"subprocess stdout exceeded 67108864-byte limit"}}
+EOF`, nil)
+
+	// 1. PrestageBatch must classify payload_too_large as "permanent" (PermanentOnly=true) so it counts attempts and splits/drops cleanly.
+	batch := events.LeasedBatch{
+		ScopeKey: "watch:oversize:acct1",
+		Events: []events.Event{
+			{
+				ID:        "ev-big-1",
+				Source:    "connector:oversize",
+				CreatedAt: now.Format(time.RFC3339),
+				Metadata:  map[string]string{"connector": "oversize", "account": "acct1", "thread_key": "th-giant", "item_id": "m-giant"},
+			},
+		},
+	}
+	rep := watcher.PrestageBatch(context.Background(), vaultDir, batch, now)
+	if rep.Status != watcher.PrestageStatusUnavailable || rep.ErrorCode != "permanent" || !rep.PermanentOnly {
+		t.Fatalf("expected payload_too_large to classify as permanent in PrestageBatch, got %+v", rep)
+	}
+
+	// 2. RunPrecheck must cool down payload_too_large WITHOUT setting PausedConfigHash (never bricks the account).
+	summary, err := watcher.RunPrecheck(context.Background(), vaultDir, watcher.PrecheckOptions{
+		ConnectorFilter:   "oversize",
+		Now:               now,
+		AllowDesktopScope: true,
+	})
+	if err != nil {
+		t.Fatalf("RunPrecheck: %v", err)
+	}
+	if len(summary.Results) != 1 || summary.Results[0].ErrorCode != "payload_too_large" || summary.Results[0].CooldownUntil == "" {
+		t.Fatalf("expected payload_too_large cooldown result in RunPrecheck, got %+v", summary.Results)
+	}
+	st, err := watcher.LoadState(context.Background(), vaultDir)
+	if err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+	acc := st.Accounts["oversize:acct1"]
+	if acc.PausedConfigHash != "" {
+		t.Fatalf("payload_too_large must NOT set PausedConfigHash, got %q", acc.PausedConfigHash)
+	}
+	if acc.CooldownCode != "payload_too_large" || acc.CooldownUntil == "" {
+		t.Fatalf("expected exponential cooldown recorded with CooldownCode=payload_too_large, got %+v", acc)
+	}
+}

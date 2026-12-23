@@ -32,20 +32,21 @@ type RawMIMEPart struct {
 
 // RawMailMessage represents a raw Gmail API / plugin CLI / mock email message payload.
 type RawMailMessage struct {
-	ID           string      `json:"id"`
-	ThreadID     string      `json:"threadId"`
-	Snippet      string      `json:"snippet"`
-	InternalDate string      `json:"internalDate"`
-	From         string      `json:"from"`
-	To           string      `json:"to"`
-	Cc           string      `json:"cc"`
-	Subject      string      `json:"subject"`
-	Date         string      `json:"date"`
-	PlainBody    string      `json:"plainBody"`
-	HTMLBody     string      `json:"htmlBody"`
-	AuthResults  string      `json:"authResults"`
-	LabelIDs     []string    `json:"labelIds"`
-	Payload      RawMIMEPart `json:"payload"`
+	ID            string      `json:"id"`
+	ThreadID      string      `json:"threadId"`
+	Snippet       string      `json:"snippet"`
+	InternalDate  string      `json:"internalDate"`
+	From          string      `json:"from"`
+	To            string      `json:"to"`
+	Cc            string      `json:"cc"`
+	Subject       string      `json:"subject"`
+	Date          string      `json:"date"`
+	PlainBody     string      `json:"plainBody"`
+	HTMLBody      string      `json:"htmlBody"`
+	AuthResults   string      `json:"authResults"`
+	LabelIDs      []string    `json:"labelIds"`
+	Payload       RawMIMEPart `json:"payload"`
+	BodyTruncated bool        `json:"-"`
 }
 
 // RawAttachmentMeta describes an attachment discovered while walking a RawMIMEPart tree.
@@ -58,20 +59,21 @@ type RawAttachmentMeta struct {
 
 // ParsedRawMail holds normalized headers, bodies, timestamp, and attachments extracted from a RawMailMessage.
 type ParsedRawMail struct {
-	ID          string
-	ThreadID    string
-	From        string
-	To          string
-	Cc          string
-	Subject     string
-	Date        string
-	Timestamp   string
-	Snippet     string
-	AuthResults string
-	Labels      []string
-	PlainBody   string
-	HTMLBody    string
-	Attachments []RawAttachmentMeta
+	ID            string
+	ThreadID      string
+	From          string
+	To            string
+	Cc            string
+	Subject       string
+	Date          string
+	Timestamp     string
+	Snippet       string
+	AuthResults   string
+	Labels        []string
+	PlainBody     string
+	HTMLBody      string
+	Attachments   []RawAttachmentMeta
+	BodyTruncated bool
 }
 
 // DecodeBase64URL decodes a base64url string (trying unpadded then padded encodings), returning "" on error.
@@ -170,19 +172,20 @@ func ParseRawMail(rm RawMailMessage) ParsedRawMail {
 		}
 	}
 	return ParsedRawMail{
-		ID:          id,
-		ThreadID:    threadID,
-		From:        from,
-		To:          to,
-		Cc:          cc,
-		Subject:     subject,
-		Date:        date,
-		Timestamp:   ts,
-		Snippet:     html.UnescapeString(rm.Snippet),
-		AuthResults: authRes,
-		Labels:      rm.LabelIDs,
-		PlainBody:   plainB,
-		HTMLBody:    htmlB,
-		Attachments: atts,
+		ID:            id,
+		ThreadID:      threadID,
+		From:          from,
+		To:            to,
+		Cc:            cc,
+		Subject:       subject,
+		Date:          date,
+		Timestamp:     ts,
+		Snippet:       html.UnescapeString(rm.Snippet),
+		AuthResults:   authRes,
+		Labels:        rm.LabelIDs,
+		PlainBody:     plainB,
+		HTMLBody:      htmlB,
+		Attachments:   atts,
+		BodyTruncated: rm.BodyTruncated,
 	}
 }

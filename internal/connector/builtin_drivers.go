@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/mail"
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 )
 
 // OfferApplyEnvelope is the immutable JSON payload stored in `<vault>/approvals/payloads/<id>.json`
@@ -149,8 +152,12 @@ func classifyErrCode(err error) string {
 	if err == nil {
 		return ""
 	}
-	if pe, ok := err.(*ProtocolError); ok && pe.Code != "" {
+	var pe *ProtocolError
+	if errors.As(err, &pe) && pe != nil && pe.Code != "" {
 		return pe.Code
+	}
+	if errors.Is(err, ErrPayloadTooLarge) {
+		return "payload_too_large"
 	}
 	lower := strings.ToLower(err.Error())
 	for _, kw := range []string{"429", "too many requests", "resource_exhausted", "rate limit", "rate_limit", "secondary rate"} {
@@ -544,22 +551,22 @@ func hasStderrWarning(stderr string) bool {
 	return false
 }
 
-func execResolvedCLIVerbFull(ctx context.Context, vaultDir string, rc ResolvedConnector, account, verb string, scalarParams map[string]string, prefixedKeys map[string]bool, listParams map[string][]string, payloadBytes []byte, allowDesktopScope bool) ([]byte, string, error) {
+func prepareCLIVerbSubprocess(vaultDir string, rc ResolvedConnector, account, verb string, scalarParams map[string]string, prefixedKeys map[string]bool, listParams map[string][]string, payloadBytes []byte, allowDesktopScope bool, maxStdoutBytes int) (SubprocessSpec, error) {
 	if rc.EffectiveRequiresDesktopSession(vaultDir, account) && !allowDesktopScope {
-		return nil, "", &ProtocolError{
+		return SubprocessSpec{}, &ProtocolError{
 			Code:    "auth_expired",
 			Message: "paused (no active desktop conversation)",
 		}
 	}
 	if rc.Manifest.Transport.CLI == nil {
-		return nil, "", &ProtocolError{
+		return SubprocessSpec{}, &ProtocolError{
 			Code:    "permanent",
 			Message: fmt.Sprintf("connector %q does not configure transport.cli", rc.ID),
 		}
 	}
 	tmpl, ok := rc.Manifest.Transport.CLI.Verbs[verb]
 	if !ok || len(tmpl) == 0 {
-		return nil, "", &ProtocolError{
+		return SubprocessSpec{}, &ProtocolError{
 			Code:    "permanent",
 			Message: fmt.Sprintf("connector %q does not declare CLI verb %q", rc.ID, verb),
 		}
@@ -574,7 +581,7 @@ func execResolvedCLIVerbFull(ctx context.Context, vaultDir string, rc ResolvedCo
 		}
 	}
 	if err != nil {
-		return nil, "", err
+		return SubprocessSpec{}, err
 	}
 	payloadArg := ""
 	if payloadBytes != nil {
@@ -582,7 +589,7 @@ func execResolvedCLIVerbFull(ctx context.Context, vaultDir string, rc ResolvedCo
 	}
 	argv, err := ExpandVerbArgvWithPrefixed(tmpl, scalarParams, listParams, payloadArg, prefixedKeys)
 	if err != nil {
-		return nil, "", &ProtocolError{Code: "permanent", Message: err.Error()}
+		return SubprocessSpec{}, &ProtocolError{Code: "permanent", Message: err.Error()}
 	}
 	_, accCfg, _ := resolveAccountInstance(rc, account)
 	extraEnv := make(map[string]string)
@@ -599,7 +606,7 @@ func execResolvedCLIVerbFull(ctx context.Context, vaultDir string, rc ResolvedCo
 	if strings.TrimSpace(accCfg.AgyAccount) != "" {
 		extraEnv["AGY_ACCOUNT"] = strings.TrimSpace(accCfg.AgyAccount)
 	}
-	stdout, stderr, runErr := RunSubprocess(ctx, SubprocessSpec{
+	return SubprocessSpec{
 		Binary:            binPath,
 		Args:              argv,
 		EnvAllow:          rc.Manifest.EnvAllow,
@@ -607,11 +614,53 @@ func execResolvedCLIVerbFull(ctx context.Context, vaultDir string, rc ResolvedCo
 		AllowDesktopScope: allowDesktopScope,
 		PayloadBytes:      payloadBytes,
 		Timeout:           DefaultSubprocessTimeout,
-	})
+		MaxStdoutBytes:    maxStdoutBytes,
+	}, nil
+}
+
+func recordConnectorPayloadBytes(vaultDir, connID, op, mode string, n int64) {
+	if vaultDir == "" || n <= 0 {
+		return
+	}
+	metrics.Gauge(vaultDir, "connector.payload.bytes", float64(n), "bytes",
+		metrics.Attr("connector", connID),
+		metrics.Attr("op", op),
+		metrics.Attr("mode", mode),
+	)
+}
+
+func execResolvedCLIVerbFull(ctx context.Context, vaultDir string, rc ResolvedConnector, account, verb string, scalarParams map[string]string, prefixedKeys map[string]bool, listParams map[string][]string, payloadBytes []byte, allowDesktopScope bool) ([]byte, string, error) {
+	return execResolvedCLIVerbFullWithLimit(ctx, vaultDir, rc, account, verb, scalarParams, prefixedKeys, listParams, payloadBytes, allowDesktopScope, MaxSubprocessStdoutBytes)
+}
+
+func execResolvedCLIVerbFullWithLimit(ctx context.Context, vaultDir string, rc ResolvedConnector, account, verb string, scalarParams map[string]string, prefixedKeys map[string]bool, listParams map[string][]string, payloadBytes []byte, allowDesktopScope bool, maxStdoutBytes int) ([]byte, string, error) {
+	spec, err := prepareCLIVerbSubprocess(vaultDir, rc, account, verb, scalarParams, prefixedKeys, listParams, payloadBytes, allowDesktopScope, maxStdoutBytes)
+	if err != nil {
+		return nil, "", err
+	}
+	stdout, stderr, runErr := RunSubprocess(ctx, spec)
+	recordConnectorPayloadBytes(vaultDir, rc.ID, verb, "buffered", int64(len(stdout)))
 	if runErr != nil {
-		return nil, stderr, &ProtocolError{Code: classifyErrCode(runErr), Message: runErr.Error()}
+		return nil, stderr, &ProtocolError{Code: classifyErrCode(runErr), Message: runErr.Error(), Cause: runErr}
 	}
 	return stdout, stderr, nil
+}
+
+func execResolvedCLIVerbStream(ctx context.Context, vaultDir string, rc ResolvedConnector, account, verb string, scalarParams map[string]string, prefixedKeys map[string]bool, listParams map[string][]string, payloadBytes []byte, allowDesktopScope bool, maxWireBytes int, consume func(io.Reader) error) (string, error) {
+	spec, err := prepareCLIVerbSubprocess(vaultDir, rc, account, verb, scalarParams, prefixedKeys, listParams, payloadBytes, allowDesktopScope, maxWireBytes)
+	if err != nil {
+		return "", err
+	}
+	bytesRead, stderr, runErr := RunSubprocessStream(ctx, spec, consume)
+	recordConnectorPayloadBytes(vaultDir, rc.ID, verb, "stream", bytesRead)
+	if runErr != nil {
+		var pe *ProtocolError
+		if errors.As(runErr, &pe) && pe != nil {
+			return stderr, pe
+		}
+		return stderr, &ProtocolError{Code: classifyErrCode(runErr), Message: runErr.Error(), Cause: runErr}
+	}
+	return stderr, nil
 }
 
 // Execute dispatches a `ProtocolRequest` to either an external `hq-connector-protocol/v1` command
@@ -684,13 +733,14 @@ func execExternalProtocolDriver(ctx context.Context, vaultDir string, rc Resolve
 		StdinBytes:        append(reqBytes, '\n'),
 		Timeout:           DefaultSubprocessTimeout,
 	})
+	recordConnectorPayloadBytes(vaultDir, rc.ID, req.Op, "external", int64(len(stdout)))
 	if runErr != nil && len(bytes.TrimSpace(stdout)) == 0 {
-		return ProtocolResponse{}, &ProtocolError{Code: classifyErrCode(runErr), Message: runErr.Error()}
+		return ProtocolResponse{}, &ProtocolError{Code: classifyErrCode(runErr), Message: runErr.Error(), Cause: runErr}
 	}
 	var resp ProtocolResponse
 	if jErr := json.Unmarshal(stdout, &resp); jErr != nil {
 		if runErr != nil {
-			return ProtocolResponse{}, &ProtocolError{Code: classifyErrCode(runErr), Message: runErr.Error()}
+			return ProtocolResponse{}, &ProtocolError{Code: classifyErrCode(runErr), Message: runErr.Error(), Cause: runErr}
 		}
 		return ProtocolResponse{}, &ProtocolError{Code: "permanent", Message: "invalid protocol/v1 stdout JSON: " + jErr.Error()}
 	}
@@ -759,12 +809,11 @@ func evalJSONMapConnector(ctx context.Context, vaultDir string, rc ResolvedConne
 		}
 	}
 
-	stdout, stderr, err := execResolvedCLIVerbFull(ctx, vaultDir, rc, req.Account, verb, params, prefixedKeys, nil, nil, allowDesktopScope)
-	if err != nil {
-		return ProtocolResponse{}, err
-	}
-
 	if req.Op == "query" {
+		stdout, _, err := execResolvedCLIVerbFull(ctx, vaultDir, rc, req.Account, verb, params, prefixedKeys, nil, nil, allowDesktopScope)
+		if err != nil {
+			return ProtocolResponse{}, err
+		}
 		var qData map[string]interface{}
 		if json.Unmarshal(stdout, &qData) != nil {
 			var arr []interface{}
@@ -787,10 +836,48 @@ func evalJSONMapConnector(ctx context.Context, vaultDir string, rc ResolvedConne
 	if jm.ItemID == "" {
 		jm.ItemID = "/id"
 	}
-	items, nextCur, nextPage, mErr := MapCLIOutput(stdout, jm)
-	if mErr != nil {
-		return ProtocolResponse{}, &ProtocolError{Code: "permanent", Message: mErr.Error()}
+
+	maxBodyBytes := JSONMapListPerItemBodyMax
+	if req.Op == "read_quarantined" || req.Op == "inspect_thread" {
+		maxBodyBytes = JSONMapThreadPerItemBodyMax
 	}
+
+	var (
+		items    []NormalizedItem
+		nextCur  string
+		nextPage string
+		stderr   string
+		err      error
+	)
+	if canStreamJSONMap(jm) {
+		stderr, err = execResolvedCLIVerbStream(ctx, vaultDir, rc, req.Account, verb, params, prefixedKeys, nil, nil, allowDesktopScope, MaxJSONMapStreamBytes, func(r io.Reader) error {
+			var mErr error
+			items, nextCur, nextPage, mErr = MapCLIOutputStream(r, jm, maxBodyBytes)
+			if mErr != nil {
+				return &ProtocolError{Code: "permanent", Message: mErr.Error(), Cause: mErr}
+			}
+			return nil
+		})
+		if err != nil {
+			return ProtocolResponse{}, err
+		}
+	} else {
+		bufLimit := MaxSubprocessStdoutBytes
+		if jm.ChildItems != nil {
+			bufLimit = MaxJSONMapSingleObjectBytes
+		}
+		var stdout []byte
+		stdout, stderr, err = execResolvedCLIVerbFullWithLimit(ctx, vaultDir, rc, req.Account, verb, params, prefixedKeys, nil, nil, allowDesktopScope, bufLimit)
+		if err != nil {
+			return ProtocolResponse{}, err
+		}
+		var mErr error
+		items, nextCur, nextPage, mErr = MapCLIOutputWithLimit(stdout, jm, maxBodyBytes)
+		if mErr != nil {
+			return ProtocolResponse{}, &ProtocolError{Code: "permanent", Message: mErr.Error(), Cause: mErr}
+		}
+	}
+
 	resp := ProtocolResponse{
 		ProtocolVersion: ProtocolVersionV1,
 		OK:              true,
@@ -845,10 +932,11 @@ func evalJSONMapConnector(ctx context.Context, vaultDir string, rc ResolvedConne
 				qt.SubjectOrRoom = it.SubjectOrRoom
 			}
 			qt.Messages = append(qt.Messages, QuarantinedMessage{
-				ItemID:    it.ItemID,
-				Sender:    it.Sender,
-				Timestamp: it.Timestamp,
-				Body:      it.Body,
+				ItemID:        it.ItemID,
+				Sender:        it.Sender,
+				Timestamp:     it.Timestamp,
+				Body:          it.Body,
+				BodyTruncated: it.BodyTruncated,
 			})
 		}
 		resp.Thread = qt
@@ -1024,8 +1112,17 @@ func RefreshableOAuthToken(tokenPath string) (string, error) {
 			AccessToken string `json:"access_token"`
 			ExpiresIn   int    `json:"expires_in"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&refreshed); err != nil {
+		// RFC-0036 P0-2: An oversized OAuth refresh response is an account-wide server/proxy outage,
+		// NOT a per-item permanent failure, so return "transient" without wrapping ErrPayloadTooLarge.
+		tracker := NewLimitTrackingReader(resp.Body, MaxOAuthRefreshRespBytes, nil)
+		if err := json.NewDecoder(tracker).Decode(&refreshed); err != nil {
+			if tracker.Exceeded() {
+				return "", &ProtocolError{Code: "transient", Message: fmt.Sprintf("OAuth token refresh response exceeded %d-byte limit", MaxOAuthRefreshRespBytes)}
+			}
 			return "", &ProtocolError{Code: "transient", Message: fmt.Sprintf("decode OAuth refresh response: %v", err)}
+		}
+		if tracker.Exceeded() {
+			return "", &ProtocolError{Code: "transient", Message: fmt.Sprintf("OAuth token refresh response exceeded %d-byte limit", MaxOAuthRefreshRespBytes)}
 		}
 		if newTok := strings.TrimSpace(refreshed.AccessToken); newTok != "" {
 			return newTok, nil
@@ -1146,13 +1243,17 @@ func loadGmailRawMessages(ctx context.Context, vaultDir string, rc ResolvedConne
 			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 				return gmailLoadResult{}, &ProtocolError{Code: "transient", Message: fmt.Sprintf("Gmail thread REST HTTP %d", resp.StatusCode)}
 			}
-			var th struct {
-				Messages []RawMailMessage `json:"messages"`
+			tracker := NewLimitTrackingReader(resp.Body, MaxGmailStreamBytes, nil)
+			msgs, _, dErr := DecodeGmailMessagesStream(tracker, GmailThreadPerMsgBodyMaxBytes, GmailThreadTotalBodyBudgetBytes)
+			recordConnectorPayloadBytes(vaultDir, rc.ID, "thread", "rest_stream", tracker.BytesRead())
+			if tracker.Exceeded() {
+				limitErr := &HTTPResponseLimitError{Op: "Gmail thread", LimitBytes: MaxGmailStreamBytes}
+				return gmailLoadResult{}, &ProtocolError{Code: "payload_too_large", Message: limitErr.Error(), Cause: limitErr}
 			}
-			if err := json.NewDecoder(resp.Body).Decode(&th); err != nil {
-				return gmailLoadResult{}, err
+			if dErr != nil {
+				return gmailLoadResult{}, dErr
 			}
-			return gmailLoadResult{messages: th.Messages}, nil
+			return gmailLoadResult{messages: msgs}, nil
 		}
 
 		q := url.Values{}
@@ -1185,8 +1286,15 @@ func loadGmailRawMessages(ctx context.Context, vaultDir string, rc ResolvedConne
 			} `json:"messages"`
 			NextPageToken string `json:"nextPageToken"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&listResp); err != nil {
-			return gmailLoadResult{}, err
+		listTracker := NewLimitTrackingReader(resp.Body, MaxGmailListRESTBytes, nil)
+		listDecErr := json.NewDecoder(listTracker).Decode(&listResp)
+		recordConnectorPayloadBytes(vaultDir, rc.ID, "list", "rest", listTracker.BytesRead())
+		if listTracker.Exceeded() {
+			limitErr := &HTTPResponseLimitError{Op: "Gmail list", LimitBytes: MaxGmailListRESTBytes}
+			return gmailLoadResult{}, &ProtocolError{Code: "payload_too_large", Message: limitErr.Error(), Cause: limitErr}
+		}
+		if listDecErr != nil {
+			return gmailLoadResult{}, listDecErr
 		}
 		var msgs []RawMailMessage
 		var failedCount int
@@ -1219,9 +1327,16 @@ func loadGmailRawMessages(ctx context.Context, vaultDir string, rc ResolvedConne
 				}
 				continue
 			}
-			var full RawMailMessage
-			dErr := json.NewDecoder(mResp.Body).Decode(&full)
+			msgTracker := NewLimitTrackingReader(mResp.Body, MaxGmailMessageRESTBytes, nil)
+			full, dErr := DecodeSingleGmailMessageStream(msgTracker, GmailListPerMsgBodyMaxBytes)
 			_ = mResp.Body.Close()
+			recordConnectorPayloadBytes(vaultDir, rc.ID, "message", "rest_stream", msgTracker.BytesRead())
+			if msgTracker.Exceeded() {
+				failedCount++
+				limitErr := &HTTPResponseLimitError{Op: "Gmail message " + stub.ID, LimitBytes: MaxGmailMessageRESTBytes}
+				lastFetchErr = &ProtocolError{Code: "payload_too_large", Message: limitErr.Error(), Cause: limitErr}
+				continue
+			}
 			if dErr != nil {
 				failedCount++
 				lastFetchErr = fmt.Errorf("decode Gmail message %s: %w", stub.ID, dErr)
@@ -1234,8 +1349,9 @@ func loadGmailRawMessages(ctx context.Context, vaultDir string, rc ResolvedConne
 		if failedCount > 0 {
 			if len(msgs) == 0 {
 				return gmailLoadResult{}, &ProtocolError{
-					Code:    "transient",
+					Code:    classifyErrCode(lastFetchErr),
 					Message: fmt.Sprintf("Gmail message fetch failed for all %d message(s): %v", failedCount, lastFetchErr),
+					Cause:   lastFetchErr,
 				}
 			}
 			return gmailLoadResult{
@@ -1248,12 +1364,17 @@ func loadGmailRawMessages(ctx context.Context, vaultDir string, rc ResolvedConne
 		return gmailLoadResult{messages: msgs, nextPageToken: listResp.NextPageToken}, nil
 	}
 
-	// 3. Unified CLI transport (`transport.cli`)
+	// 3. Unified CLI transport (`transport.cli`) — stream stdout up to MaxGmailStreamBytes (64 MiB)
+	// while retaining only the 9 required headers and bounded UTF-8 bodies.
 	verb := "search"
 	params := map[string]string{}
+	perMsgCap := GmailListPerMsgBodyMaxBytes
+	totalBudget := GmailListTotalBodyBudgetBytes
 	if op == "thread" {
 		verb = "get_thread"
 		params["thread_key"] = threadKey
+		perMsgCap = GmailThreadPerMsgBodyMaxBytes
+		totalBudget = GmailThreadTotalBodyBudgetBytes
 	} else {
 		if query == "" {
 			query = "label:INBOX is:unread"
@@ -1266,22 +1387,22 @@ func loadGmailRawMessages(ctx context.Context, vaultDir string, rc ResolvedConne
 			params["page_token"] = pageToken
 		}
 	}
-	stdout, err := execResolvedCLIVerb(ctx, vaultDir, rc, alias, verb, params, nil, nil, allowDesktopScope)
+	var (
+		msgs          []RawMailMessage
+		nextPageToken string
+	)
+	_, err := execResolvedCLIVerbStream(ctx, vaultDir, rc, alias, verb, params, nil, nil, nil, allowDesktopScope, MaxGmailStreamBytes, func(r io.Reader) error {
+		var dErr error
+		msgs, nextPageToken, dErr = DecodeGmailMessagesStream(r, perMsgCap, totalBudget)
+		if dErr != nil {
+			return fmt.Errorf("decode Gmail CLI JSON: %w", dErr)
+		}
+		return nil
+	})
 	if err != nil {
 		return gmailLoadResult{}, err
 	}
-	var arr []RawMailMessage
-	if json.Unmarshal(stdout, &arr) == nil {
-		return gmailLoadResult{messages: arr}, nil
-	}
-	var wrap struct {
-		Messages      []RawMailMessage `json:"messages"`
-		NextPageToken string           `json:"nextPageToken"`
-	}
-	if err := json.Unmarshal(stdout, &wrap); err != nil {
-		return gmailLoadResult{}, fmt.Errorf("decode Gmail CLI JSON: %w", err)
-	}
-	return gmailLoadResult{messages: wrap.Messages, nextPageToken: wrap.NextPageToken}, nil
+	return gmailLoadResult{messages: msgs, nextPageToken: nextPageToken}, nil
 }
 
 func classifyGmailAutomationAndUrgency(rm RawMailMessage, lowerSender, lowerSubj, body string) (isBulkAutomated, hasSecurity, hasSchedule bool) {
@@ -1438,6 +1559,7 @@ func evalBuiltinGmail(ctx context.Context, vaultDir string, rc ResolvedConnector
 				AuthenticatedParticipants: authParts,
 				SubjectOrRoom:             subj,
 				Body:                      body,
+				BodyTruncated:             rm.BodyTruncated,
 				IsDirect:                  isDirect,
 				IsAutomated:               isAuto,
 				HasSecurityOverride:       hasSec,
@@ -1507,6 +1629,7 @@ func evalBuiltinGmail(ctx context.Context, vaultDir string, rc ResolvedConnector
 				Cc:               cc,
 				Timestamp:        ts,
 				Body:             body,
+				BodyTruncated:    rm.BodyTruncated,
 				DKIMOrSPFAligned: aligned,
 			})
 			if seenAfter {
@@ -1817,10 +1940,11 @@ func buildGCalQuarantinedThread(connID, account, wantKey string, events []Normal
 			}
 		}
 		qt.Messages = append(qt.Messages, QuarantinedMessage{
-			ItemID:    it.ItemID,
-			Sender:    it.Sender,
-			Timestamp: it.Timestamp,
-			Body:      body,
+			ItemID:        it.ItemID,
+			Sender:        it.Sender,
+			Timestamp:     it.Timestamp,
+			Body:          body,
+			BodyTruncated: it.BodyTruncated,
 		})
 		if it.Sender != "" {
 			qt.AuthenticatedParticipants = append(qt.AuthenticatedParticipants, it.Sender)

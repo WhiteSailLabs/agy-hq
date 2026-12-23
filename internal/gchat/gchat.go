@@ -1816,8 +1816,15 @@ func listSpacesViaOAuth(cfg AccountConfig, query string, maxResults int) ([]Spac
 			LastActiveTime string `json:"lastActiveTime"`
 		} `json:"spaces"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	tracker := connector.NewLimitTrackingReader(resp.Body, connector.MaxGChatRESTBytes, nil)
+	if err := json.NewDecoder(tracker).Decode(&payload); err != nil {
+		if tracker.Exceeded() {
+			return nil, &connector.HTTPResponseLimitError{Op: "gchat spaces.list", LimitBytes: connector.MaxGChatRESTBytes}
+		}
 		return nil, err
+	}
+	if tracker.Exceeded() {
+		return nil, &connector.HTTPResponseLimitError{Op: "gchat spaces.list", LimitBytes: connector.MaxGChatRESTBytes}
 	}
 	qLower := strings.ToLower(strings.TrimSpace(query))
 	var out []SpaceSummary
@@ -1881,8 +1888,15 @@ func searchMessagesViaOAuth(cfg AccountConfig, spaceID, query string, maxResults
 			} `json:"thread"`
 		} `json:"messages"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	tracker := connector.NewLimitTrackingReader(resp.Body, connector.MaxGChatRESTBytes, nil)
+	if err := json.NewDecoder(tracker).Decode(&payload); err != nil {
+		if tracker.Exceeded() {
+			return nil, &connector.HTTPResponseLimitError{Op: "gchat messages.list", LimitBytes: connector.MaxGChatRESTBytes}
+		}
 		return nil, err
+	}
+	if tracker.Exceeded() {
+		return nil, &connector.HTTPResponseLimitError{Op: "gchat messages.list", LimitBytes: connector.MaxGChatRESTBytes}
 	}
 	var out []MessageSummary
 	for _, m := range payload.Messages {
@@ -1962,7 +1976,14 @@ func sendDraftViaOAuth(cfg AccountConfig, spec DraftSpec) (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
-	respBytes, _ := io.ReadAll(resp.Body)
+	tracker := connector.NewLimitTrackingReader(resp.Body, connector.MaxGChatWriteRespBytes, nil)
+	respBytes, readErr := io.ReadAll(tracker)
+	if tracker.Exceeded() {
+		return "", &connector.HTTPResponseLimitError{Op: "gchat messages.create", LimitBytes: connector.MaxGChatWriteRespBytes}
+	}
+	if readErr != nil {
+		return "", readErr
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("chat.googleapis.com messages.create HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
 	}
@@ -1988,7 +2009,14 @@ func sendDraftViaWebhook(cfg AccountConfig, spec DraftSpec) (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
-	respBytes, _ := io.ReadAll(resp.Body)
+	tracker := connector.NewLimitTrackingReader(resp.Body, connector.MaxGChatWriteRespBytes, nil)
+	respBytes, readErr := io.ReadAll(tracker)
+	if tracker.Exceeded() {
+		return "", &connector.HTTPResponseLimitError{Op: "gchat webhook", LimitBytes: connector.MaxGChatWriteRespBytes}
+	}
+	if readErr != nil {
+		return "", readErr
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("gchat webhook HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
 	}

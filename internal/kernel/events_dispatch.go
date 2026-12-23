@@ -35,6 +35,8 @@ var (
 	ErrDeliveryRejected = errors.New("delivery rejected")
 	// ErrDeliveryAmbiguous indicates post-write timeout/EOF where LS may have already queued the message.
 	ErrDeliveryAmbiguous = errors.New("delivery outcome ambiguous")
+	// batchPrestageTimeout is overridable in package-internal tests to verify shared-budget exhaustion deterministically.
+	batchPrestageTimeout = watcher.BatchPrestageTimeout
 )
 
 func isPreWriteDialError(err error) bool {
@@ -760,10 +762,10 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 				watchStagePromptNote = "\n\nWatch Stage: staged ([dry-run]; run canonical `hq watch read` — never request BypassSandbox)."
 			} else {
 				if prestageDeadline.IsZero() {
-					prestageDeadline = time.Now().Add(watcher.BatchPrestageTimeout)
+					prestageDeadline = time.Now().Add(batchPrestageTimeout)
 				}
 				if !time.Now().Before(prestageDeadline) {
-					newlyDropped, _ := events.DeferBatchWithDelay(vaultDir, ids, "watch pre-stage shared timeout budget exhausted", watcher.OutageDeferDelay, false, 0, now)
+					newlyDropped, _ := events.DeferBatchWithDelay(vaultDir, ids, "watch pre-stage shared timeout budget exhausted", watcher.OutageDeferDelay, false, watcher.OutageDeferredMaxAge, now)
 					emitDroppedEventAlerts(vaultDir, newlyDropped, now)
 					actions = append(actions, fmt.Sprintf("%s (deferred: watch pre-stage budget exhausted)", label))
 					continue
@@ -833,6 +835,8 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 								Reason:       fmt.Sprintf("watch pre-stage %s: %s", code, rep.ErrorSummary),
 								Delay:        watcher.OutageDeferDelay,
 								CountAttempt: false,
+								MaxAge:       watcher.OutageDeferredMaxAge,
+								MaxAgeReason: fmt.Sprintf("watch pre-stage %s unavailable for >7d", code),
 							}
 						default:
 							releaseRules[ev.ID] = events.SplitReleaseRule{
@@ -844,7 +848,7 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 					keptBatch, splitDropped, splitErr := events.SplitLeasedBatch(vaultDir, batch, releaseRules, now)
 					emitDroppedEventAlerts(vaultDir, splitDropped, now)
 					if splitErr != nil || len(keptBatch.Events) == 0 {
-						newlyDropped, _ := events.DeferBatchWithDelay(vaultDir, ids, fmt.Sprintf("watch pre-stage partial split failed: %v", splitErr), watcher.OutageDeferDelay, false, 0, now)
+						newlyDropped, _ := events.DeferBatchWithDelay(vaultDir, ids, fmt.Sprintf("watch pre-stage partial split failed: %v", splitErr), watcher.OutageDeferDelay, false, watcher.OutageDeferredMaxAge, now)
 						emitDroppedEventAlerts(vaultDir, newlyDropped, now)
 						actions = append(actions, fmt.Sprintf("%s (deferred: watch pre-stage partial split failed)", label))
 						continue
@@ -895,7 +899,7 @@ func DispatchPendingEvents(vaultDir string, now time.Time, dryRun bool) ([]strin
 							newlyDropped, _ := events.DeferBatchOnSpawnError(vaultDir, ids, reason, false, now)
 							emitDroppedEventAlerts(vaultDir, newlyDropped, now)
 						} else {
-							newlyDropped, _ := events.DeferBatchWithDelay(vaultDir, ids, reason, watcher.OutageDeferDelay, false, 0, now)
+							newlyDropped, _ := events.DeferBatchWithDelay(vaultDir, ids, reason, watcher.OutageDeferDelay, false, watcher.OutageDeferredMaxAge, now)
 							emitDroppedEventAlerts(vaultDir, newlyDropped, now)
 							for _, grp := range groupWatcherBatchAccounts(batch.Events, rep.MissingErrorCodes, code) {
 								_, _, _ = outbox.Add(vaultDir, outbox.OutboxItem{

@@ -3,6 +3,7 @@ package delegates
 import (
 	"context"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"time"
@@ -17,7 +18,10 @@ import (
 	"github.com/zjshen14/agy-hq/internal/workspace"
 )
 
-const MaxPinnedCommandStdoutBytes = 64 * 1024 // 64 KiB
+const (
+	MaxPinnedCommandStdoutBytes        = 64 * 1024        // 64 KiB captured prefix
+	MaxPinnedCommandRunawayStdoutBytes = 16 * 1024 * 1024 // 16 MiB runaway wire cap
+)
 
 // ProjectedChangeView is the minimal change projection exposed to authorized scoped delegates.
 type ProjectedChangeView struct {
@@ -259,17 +263,26 @@ func execVerifiedPinnedCommand(ctx context.Context, vaultDir string, spec Comman
 	if timeout > time.Duration(MaxCommandTimeoutMs)*time.Millisecond {
 		timeout = time.Duration(MaxCommandTimeoutMs) * time.Millisecond
 	}
-	stdout, stderr, err := connector.RunSubprocess(ctx, connector.SubprocessSpec{
-		Binary:   execBin,
-		Args:     args,
-		EnvAllow: spec.EnvAllow,
-		Timeout:  timeout,
+	var stdout []byte
+	_, stderr, err := connector.RunSubprocessStream(ctx, connector.SubprocessSpec{
+		Binary:         execBin,
+		Args:           args,
+		EnvAllow:       spec.EnvAllow,
+		Timeout:        timeout,
+		MaxStdoutBytes: MaxPinnedCommandRunawayStdoutBytes,
+	}, func(r io.Reader) error {
+		buf, rErr := io.ReadAll(io.LimitReader(r, MaxPinnedCommandStdoutBytes+1))
+		if rErr != nil {
+			return rErr
+		}
+		if len(buf) > MaxPinnedCommandStdoutBytes {
+			buf = append(buf[:MaxPinnedCommandStdoutBytes], []byte("\n...[truncated to 64 KiB]")...)
+		}
+		stdout = buf
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("command failed: %w (stderr: %s)", err, connector.SanitizeStderr(stderr))
-	}
-	if len(stdout) > MaxPinnedCommandStdoutBytes {
-		stdout = append(stdout[:MaxPinnedCommandStdoutBytes], []byte("\n...[truncated to 64 KiB]")...)
 	}
 	return stdout, nil
 }

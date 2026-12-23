@@ -3,6 +3,7 @@ package delegates
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -112,15 +113,19 @@ func InvokeTransport(ctx context.Context, vaultDir, sourceSpec string, req Trans
 
 	fd3Payload := loadTransportPrivateConfigFD3(vaultDir, tr.PackID, tr.Spec.ID)
 	stdout, stderr, err := connector.RunSubprocess(ctx, connector.SubprocessSpec{
-		Binary:       execBin,
-		Args:         tr.Spec.Command[1:],
-		WorkDir:      tr.PackPath,
-		EnvAllow:     tr.Spec.EnvAllow,
-		StdinBytes:   append(stdinBytes, '\n'),
-		PayloadBytes: fd3Payload,
-		Timeout:      timeout,
+		Binary:         execBin,
+		Args:           tr.Spec.Command[1:],
+		WorkDir:        tr.PackPath,
+		EnvAllow:       tr.Spec.EnvAllow,
+		StdinBytes:     append(stdinBytes, '\n'),
+		PayloadBytes:   fd3Payload,
+		Timeout:        timeout,
+		MaxStdoutBytes: MaxTransportStdoutBytes,
 	})
 	if err != nil {
+		if errors.Is(err, connector.ErrSubprocessStdoutExceeded) {
+			return TransportResponse{}, fmt.Errorf("delegate transport %q op=%s stdout exceeded %d bytes: %w", tr.FQID, req.Op, MaxTransportStdoutBytes, err)
+		}
 		return TransportResponse{}, fmt.Errorf("delegate transport %q op=%s failed: %w (stderr: %s)", tr.FQID, req.Op, err, connector.SanitizeStderr(stderr))
 	}
 	if len(stdout) > MaxTransportStdoutBytes {

@@ -40,6 +40,7 @@ const (
 	DefaultStagedThreadTTL      = 72 * time.Hour   // 3 days (covers weekends + circuit holds)
 	StagedThreadReuseWindow     = 30 * time.Minute // skip refetch across retries/piggyback if fresher
 	DesktopDeferredMaxAge       = 7 * 24 * time.Hour
+	OutageDeferredMaxAge        = 7 * 24 * time.Hour
 	TaintedLiveFallbackTimeout  = 5 * time.Second
 	DefaultStagedQueryTTL       = 20 * time.Minute
 	DefaultFreebusyLookahead    = 7 * 24 * time.Hour
@@ -410,12 +411,18 @@ func trimThreadToMaxBytes(qt connector.QuarantinedThread, maxBytes int) (connect
 		return connector.QuarantinedThread{}, nil, false, 0, err
 	}
 	if len(raw) <= maxBytes {
-		return cp, raw, false, 0, nil
+		preTrunc := cp.TruncatedMessageCount()
+		return cp, raw, preTrunc > 0, preTrunc, nil
 	}
 
 	msgTrunc := make([]bool, len(cp.Messages))
+	for i, m := range cp.Messages {
+		if m.BodyTruncated {
+			msgTrunc[i] = true
+		}
+	}
 	droppedMsgs := 0
-	bodyTruncated := false
+	bodyTruncated := cp.TruncatedMessageCount() > 0
 
 	for len(raw) > maxBytes {
 		// Pick oldest message (index < len-1) above minTruncateBodyBytes, breaking equal-timestamp ties by longest body.
@@ -443,6 +450,7 @@ func trimThreadToMaxBytes(qt connector.QuarantinedThread, maxBytes int) (connect
 		if pickIdx >= 0 {
 			if next, ok := halveBodyUTF8(cp.Messages[pickIdx].Body); ok {
 				cp.Messages[pickIdx].Body = next
+				cp.Messages[pickIdx].BodyTruncated = true
 				msgTrunc[pickIdx] = true
 				bodyTruncated = true
 				raw, err = marshalNoEscapeHTML(cp)
@@ -457,6 +465,7 @@ func trimThreadToMaxBytes(qt connector.QuarantinedThread, maxBytes int) (connect
 		lastIdx := len(cp.Messages) - 1
 		if next, ok := halveBodyUTF8(cp.Messages[lastIdx].Body); ok {
 			cp.Messages[lastIdx].Body = next
+			cp.Messages[lastIdx].BodyTruncated = true
 			msgTrunc[lastIdx] = true
 			bodyTruncated = true
 			raw, err = marshalNoEscapeHTML(cp)
@@ -488,7 +497,7 @@ func trimThreadToMaxBytes(qt connector.QuarantinedThread, maxBytes int) (connect
 			truncCount++
 		}
 	}
-	return cp, raw, bodyTruncated, truncCount, nil
+	return cp, raw, bodyTruncated || truncCount > 0, truncCount, nil
 }
 
 func encodeThreadGzipB64(rawJSON []byte) (string, error) {
@@ -1391,7 +1400,7 @@ func classifyStageError(err error, requiresDesktop bool) (code string, summary s
 		code = "schema_required"
 	case errors.Is(err, ErrStageBudgetExceeded):
 		code = "budget"
-	case errors.Is(err, ErrThreadExceedsStageCap):
+	case errors.Is(err, ErrThreadExceedsStageCap) || errors.Is(err, connector.ErrPayloadTooLarge):
 		code = "permanent"
 	case errors.Is(err, context.DeadlineExceeded) || strings.Contains(low, "deadline exceeded") || strings.Contains(low, "timed out"):
 		code = "timeout"
@@ -1408,6 +1417,8 @@ func classifyStageError(err error, requiresDesktop bool) (code string, summary s
 				switch strings.ToLower(strings.TrimSpace(pe.Code)) {
 				case "auth_expired", "transient", "permanent":
 					code = strings.ToLower(strings.TrimSpace(pe.Code))
+				case "payload_too_large":
+					code = "permanent"
 				default:
 					code = "transient"
 				}

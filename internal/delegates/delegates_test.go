@@ -843,3 +843,46 @@ func main() {
 		t.Fatalf("expected finalized delegate_action event %s to reach StatusDone, got %+v (%v)", spawnRes.EventID, evFinal, i2Err)
 	}
 }
+
+func TestExecVerifiedPinnedCommandStreamsLargePrefix(t *testing.T) {
+	vaultDir := t.TempDir()
+	binDir := filepath.Join(vaultDir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	binPath := compileTestBinary(t, filepath.Join(binDir, "big-out"), `package main
+import (
+	"os"
+	"strings"
+)
+func main() {
+	_, _ = os.Stdout.WriteString(strings.Repeat("A", 128*1024))
+}
+`)
+	if _, err := ConfigurePolicy(vaultDir, []byte(`{
+		"schema_version": 1,
+		"defaults": {"sources": ["transport:acme/test"]},
+		"commands": {
+			"big-out": {"command": ["`+filepath.ToSlash(binPath)+`"], "timeout_ms": 5000}
+		},
+		"policies": [{
+			"id": "p1",
+			"match": {"callers": ["alice@example.com"]},
+			"grants": {"commands": ["big-out"]},
+			"egress": {"mode": "stage_approval"}
+		}]
+	}`), "", "", true); err != nil {
+		t.Fatalf("ConfigurePolicy: %v", err)
+	}
+	cfg, _, _, err := LoadConfig(vaultDir)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	out, err := execVerifiedPinnedCommand(context.Background(), vaultDir, cfg.Commands["big-out"], nil)
+	if err != nil {
+		t.Fatalf("expected streaming pinned command >64KiB to return truncated prefix, got err=%v", err)
+	}
+	if !strings.HasSuffix(string(out), "\n...[truncated to 64 KiB]") || len(out) != MaxPinnedCommandStdoutBytes+len("\n...[truncated to 64 KiB]") {
+		t.Fatalf("unexpected truncated output len=%d suffix=%q", len(out), string(out[len(out)-30:]))
+	}
+}
