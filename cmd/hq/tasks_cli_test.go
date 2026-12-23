@@ -475,3 +475,13 @@ func TestRFC0046ArchiveCLICallerTrustAndResolveCascade(t *testing.T) {
 		t.Fatalf("expected keep-target kept active with --keep-task, got %q", statusBySlug["keep-target"])
 	}
 }
+
+func TestResolveTaskScopeResolvesDotRepoPath(t *testing.T) {
+	got := resolveTaskScope("", ".", "demo-slug")
+	if got == "" || got == "." || got == ".." {
+		t.Fatalf("expected resolveTaskScope('.', ...) to resolve real directory basename, got %q", got)
+	}
+	if gotGit := resolveTaskScope("", "/tmp/example-repo.git", "demo-slug"); gotGit != "example-repo" {
+		t.Fatalf("expected example-repo, got %q", gotGit)
+	}
+}

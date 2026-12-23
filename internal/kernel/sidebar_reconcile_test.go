@@ -379,3 +379,111 @@ func TestRFC0046ReconcileCardTaskLinksPath3(t *testing.T) {
 		t.Fatalf("expected idempotent second pass Changed=false, got rep=%+v err=%v", rep2, err)
 	}
 }
+
+func TestReconcileSidebarReverseTitleAndScopeSync(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 23, 3, 0, 0, 0, time.UTC)
+	oldUpdated := now.Add(-20 * 24 * time.Hour).Format(time.RFC3339)
+
+	const (
+		cidRenamedBracket = "aaaa1111-1111-4111-8111-111111111101"
+		cidRenamedPlain   = "aaaa1111-1111-4111-8111-111111111102"
+		cidLowerBracket   = "aaaa1111-1111-4111-8111-111111111103"
+		cidReader         = "aaaa1111-1111-4111-8111-111111111104"
+		cidPlaceholder    = "aaaa1111-1111-4111-8111-111111111105"
+		cidRoleSpoof      = "aaaa1111-1111-4111-8111-111111111106"
+		cidSame           = "aaaa1111-1111-4111-8111-111111111107"
+	)
+
+	for _, tk := range []ActiveTask{
+		{TaskSlug: "t-dot-scope", Title: "[Task:core] Old Creation Title", Scope: ".", Kind: "task", ConversationID: cidRenamedBracket, Status: "active", CreatedAt: oldUpdated, LastUpdatedAt: oldUpdated},
+		{TaskSlug: "takeover-99aa", Title: "[Task:billing] Old Billing Thread (takeover)", Scope: "billing", Kind: "task", ConversationID: cidRenamedPlain, Status: "active", CreatedAt: oldUpdated, LastUpdatedAt: oldUpdated},
+		{TaskSlug: "t-lower-bracket", Title: "[Task:legacy] Old Legacy Name", Scope: "legacy", Kind: "task", ConversationID: cidLowerBracket, Status: "active", CreatedAt: oldUpdated, LastUpdatedAt: oldUpdated},
+		{TaskSlug: "reader-ob-1", Title: "[Task:prepared] Review ob-1", Scope: "prepared", Kind: "task", ReaderFor: "ob-1", ConversationID: cidReader, Status: "active", CreatedAt: oldUpdated, LastUpdatedAt: oldUpdated},
+		{TaskSlug: "t-placeholder", Title: "[Task:core] Real Existing Name", Scope: "core", Kind: "task", ConversationID: cidPlaceholder, Status: "active", CreatedAt: oldUpdated, LastUpdatedAt: oldUpdated},
+		{TaskSlug: "t-role-spoof", Title: "[Task:core] Keep This Title", Scope: "core", Kind: "task", ConversationID: cidRoleSpoof, Status: "active", CreatedAt: oldUpdated, LastUpdatedAt: oldUpdated},
+		{TaskSlug: "t-same", Title: "[Task:core] Already In Sync", Scope: "core", Kind: "task", ConversationID: cidSame, Status: "active", CreatedAt: oldUpdated, LastUpdatedAt: oldUpdated},
+	} {
+		if err := RegisterTask(vaultDir, tk); err != nil {
+			t.Fatalf("RegisterTask(%s): %v", tk.TaskSlug, err)
+		}
+	}
+
+	// Verify EffectiveScope ignores "." / ".." even before reconciliation.
+	if got := (ActiveTask{TaskSlug: "t-dot-scope", Scope: ".", Title: "[Task:core] Old Creation Title"}).EffectiveScope(); got != "core" {
+		t.Fatalf("expected EffectiveScope to ignore '.', got %q", got)
+	}
+
+	mock := newMockLSServer(t, "csrf-title-sync")
+	defer mock.srv.Close()
+	mock.trajectories[cidRenamedBracket] = LSTrajectorySummary{
+		Status:      "CASCADE_RUN_STATUS_IDLE",
+		Annotations: LSConversationAnnotations{Title: "[Task:core] Bug Fixes + Improvements"},
+	}
+	mock.trajectories[cidRenamedPlain] = LSTrajectorySummary{
+		Status:  "CASCADE_RUN_STATUS_IDLE",
+		Summary: "Checkout Timeout Fix",
+	}
+	mock.trajectories[cidLowerBracket] = LSTrajectorySummary{
+		Status:      "CASCADE_RUN_STATUS_IDLE",
+		Annotations: LSConversationAnnotations{Title: "[task:platform] Ops Cleanup"},
+	}
+	mock.trajectories[cidReader] = LSTrajectorySummary{
+		Status:      "CASCADE_RUN_STATUS_IDLE",
+		Annotations: LSConversationAnnotations{Title: "[Task:core] Renamed Reader Should Ignore"},
+	}
+	mock.trajectories[cidPlaceholder] = LSTrajectorySummary{
+		Status:      "CASCADE_RUN_STATUS_IDLE",
+		Annotations: LSConversationAnnotations{Title: "New Conversation"},
+	}
+	mock.trajectories[cidRoleSpoof] = LSTrajectorySummary{
+		Status:      "CASCADE_RUN_STATUS_IDLE",
+		Annotations: LSConversationAnnotations{Title: "[Auto] Hijacked Worker"},
+	}
+	mock.trajectories[cidSame] = LSTrajectorySummary{
+		Status:      "CASCADE_RUN_STATUS_IDLE",
+		Annotations: LSConversationAnnotations{Title: "[Task:core] Already In Sync"},
+	}
+
+	cfg := SidebarSyncConfig{BaseURL: mock.srv.URL, CSRFToken: "csrf-title-sync"}
+	rep, err := ReconcileSidebarArchives(vaultDir, cfg, now)
+	if err != nil {
+		t.Fatalf("ReconcileSidebarArchives: %v", err)
+	}
+	if !rep.Changed() || len(rep.RenamedSlugs) != 3 {
+		t.Fatalf("expected 3 renamed slugs, got %+v", rep)
+	}
+	if len(rep.ArchivedSlugs) != 0 || len(rep.CompletedSlugs) != 0 {
+		t.Fatalf("expected zero archive/complete transitions, got %+v", rep)
+	}
+
+	tasks, _ := ListTasks(vaultDir)
+	bySlug := map[string]ActiveTask{}
+	for _, tk := range tasks {
+		bySlug[tk.TaskSlug] = tk
+	}
+	if got := bySlug["t-dot-scope"]; got.Title != "[Task:core] Bug Fixes + Improvements" || got.Scope != "core" || got.LastUpdatedAt != oldUpdated {
+		t.Fatalf("t-dot-scope mismatch (LastUpdatedAt must stay %s): %+v", oldUpdated, got)
+	}
+	if got := bySlug["takeover-99aa"]; got.Title != "[Task:billing] Checkout Timeout Fix" || got.Scope != "billing" || got.LastUpdatedAt != oldUpdated {
+		t.Fatalf("takeover-99aa mismatch: %+v", got)
+	}
+	if got := bySlug["t-lower-bracket"]; got.Title != "[Task:platform] Ops Cleanup" || got.Scope != "platform" || got.LastUpdatedAt != oldUpdated {
+		t.Fatalf("t-lower-bracket mismatch: %+v", got)
+	}
+	if got := bySlug["reader-ob-1"]; got.Title != "[Task:prepared] Review ob-1" || got.Scope != "prepared" {
+		t.Fatalf("quarantined reader must never be renamed: %+v", got)
+	}
+	if got := bySlug["t-placeholder"]; got.Title != "[Task:core] Real Existing Name" {
+		t.Fatalf("placeholder title must not clobber existing title: %+v", got)
+	}
+	if got := bySlug["t-role-spoof"]; got.Title != "[Task:core] Keep This Title" {
+		t.Fatalf("role-prefixed title must not overwrite interactive task: %+v", got)
+	}
+
+	// Second pass must be strictly idempotent (zero changes).
+	rep2, err := ReconcileSidebarArchives(vaultDir, cfg, now.Add(time.Minute))
+	if err != nil || rep2.Changed() || len(rep2.RenamedSlugs) != 0 {
+		t.Fatalf("expected idempotent second pass, got rep=%+v err=%v", rep2, err)
+	}
+}

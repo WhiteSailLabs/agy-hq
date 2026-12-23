@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -12,9 +13,10 @@ import (
 
 const reverseSidebarReopenGrace = 30 * time.Second
 
-// SidebarReconcileReport summarizes one positive-only Reverse Sidebar Archive Sync pass (RFC-0046 §5.5).
+// SidebarReconcileReport summarizes one positive-only Reverse Sidebar Archive & Title Sync pass (RFC-0046 §5.5).
 type SidebarReconcileReport struct {
 	CheckedTasks      int               `json:"checkedTasks"`
+	RenamedSlugs      []string          `json:"renamedSlugs,omitempty"`
 	CompletedSlugs    []string          `json:"completedSlugs,omitempty"`
 	ArchivedSlugs     []string          `json:"archivedSlugs,omitempty"`
 	ClosedCardIDs     []string          `json:"closedCardIds,omitempty"`
@@ -22,9 +24,9 @@ type SidebarReconcileReport struct {
 	SkippedReasons    map[string]string `json:"skippedReasons,omitempty"`
 }
 
-// Changed reports whether any task status or card link changed during this reconcile pass.
+// Changed reports whether any task title/scope, status, or card link changed during this reconcile pass.
 func (r SidebarReconcileReport) Changed() bool {
-	return len(r.CompletedSlugs) > 0 || len(r.ArchivedSlugs) > 0 || len(r.ClosedCardIDs) > 0 || len(r.RePromotedCardIDs) > 0
+	return len(r.RenamedSlugs) > 0 || len(r.CompletedSlugs) > 0 || len(r.ArchivedSlugs) > 0 || len(r.ClosedCardIDs) > 0 || len(r.RePromotedCardIDs) > 0
 }
 
 // CardTaskReconcileReport summarizes one Path 3 external corroboration / SIGN approval back-propagation
@@ -51,6 +53,96 @@ func isFrontDeskTaskOrSummary(cid, fdID, vaultTitle string, sum LSTrajectorySumm
 		}
 	}
 	return false
+}
+
+func isPlaceholderSidebarTitle(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "new conversation", "untitled", "untitled conversation", "untitled task":
+		return true
+	}
+	return false
+}
+
+func extractTaskBracketScope(title string) string {
+	s := strings.TrimSpace(title)
+	if !strings.HasPrefix(strings.ToLower(s), "[task:") {
+		return ""
+	}
+	rest := s[len("[task:"):]
+	idx := strings.Index(rest, "]")
+	if idx <= 0 {
+		return ""
+	}
+	scope := strings.TrimSpace(rest[:idx])
+	if scope == "" || scope == "." || scope == ".." {
+		return ""
+	}
+	return scope
+}
+
+func firstCleanSidebarTitleLine(raw string) string {
+	s := CleanSystemMessageEnvelope(raw)
+	for _, line := range strings.Split(s, "\n") {
+		l := strings.Join(strings.Fields(strings.ReplaceAll(strings.TrimSpace(line), "|", "-")), " ")
+		if l != "" {
+			return l
+		}
+	}
+	return ""
+}
+
+// reconcileSidebarTitleAndScope mirrors human sidebar renames (and any updated [Task:<scope>]
+// prefix or invalid "." scope) from a live trajectory summary into Vault task metadata without
+// modifying LastUpdatedAt or task lifecycle state.
+func reconcileSidebarTitleAndScope(tk ActiveTask, sum LSTrajectorySummary) (string, string, bool) {
+	if strings.TrimSpace(tk.ReaderFor) != "" {
+		return "", "", false
+	}
+	rawLive := strings.TrimSpace(sum.Annotations.Title)
+	if rawLive == "" {
+		rawLive = strings.TrimSpace(sum.Summary)
+	}
+	if rawLive == "" {
+		return "", "", false
+	}
+	cleaned := firstCleanSidebarTitleLine(rawLive)
+	if isPlaceholderSidebarTitle(cleaned) {
+		return "", "", false
+	}
+	low := strings.ToLower(cleaned)
+	if strings.HasPrefix(low, "[hq]") || strings.HasPrefix(low, "[auto]") || strings.HasPrefix(low, "[subagent:") {
+		return "", "", false
+	}
+
+	hasExplicitTaskBracket := strings.HasPrefix(low, "[task:")
+	var normTitle string
+	if hasExplicitTaskBracket {
+		closeIdx := strings.Index(cleaned, "]")
+		if closeIdx <= len("[task:") || isPlaceholderSidebarTitle(cleaned[closeIdx+1:]) {
+			return "", "", false
+		}
+		// Canonicalize lowercase "[task:" so SanitizeTaskTitle never double-prefixes it.
+		canonical := "[Task:" + cleaned[len("[task:"):]
+		normTitle = SanitizeTaskTitle(canonical, tk.TaskSlug)
+	} else {
+		effScope := tk.EffectiveScope()
+		normTitle = SanitizeTaskTitle(fmt.Sprintf("[Task:%s] %s", effScope, cleaned), tk.TaskSlug)
+	}
+
+	curScope := strings.TrimSpace(tk.Scope)
+	normScope := curScope
+	if bracketScope := extractTaskBracketScope(normTitle); bracketScope != "" {
+		if hasExplicitTaskBracket || curScope == "" || curScope == "." || curScope == ".." {
+			normScope = bracketScope
+		}
+	} else if curScope == "" || curScope == "." || curScope == ".." {
+		normScope = tk.EffectiveScope()
+	}
+
+	if normTitle == tk.Title && normScope == tk.Scope {
+		return "", "", false
+	}
+	return normTitle, normScope, true
 }
 
 func passesReverseSidebarTimestampGuard(sum LSTrajectorySummary, taskUpdated, now time.Time) (bool, string) {
@@ -131,7 +223,7 @@ func ReconcileSidebarArchives(vaultDir string, cfg SidebarSyncConfig, now time.T
 		return rep, nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	summaries, rpcErr := client.ResolveTopLevelTrajectories(ctx, candidateIDs)
 	if rpcErr != nil {
@@ -146,6 +238,11 @@ func ReconcileSidebarArchives(vaultDir string, cfg SidebarSyncConfig, now time.T
 		rep.SkippedReasons[slug] = reason
 	}
 
+	type titleUpdate struct {
+		slug     string
+		newTitle string
+		newScope string
+	}
 	type verifiedTarget struct {
 		slug  string
 		cid   string
@@ -153,22 +250,37 @@ func ReconcileSidebarArchives(vaultDir string, cfg SidebarSyncConfig, now time.T
 		clean bool
 	}
 	wsComp := &workspaceCompaction{vaultDir: vaultDir, now: now}
+	var titleUpdates []titleUpdate
 	var verified []verifiedTarget
 	for _, tk := range candidates {
 		cid := normalizeUUID(tk.ConversationID)
 		sum, hasSum := summaries[cid]
 		// Guard 1: Positive-only detection (never infer deletion from missing/unloaded !hasSum).
-		if !hasSum || !sum.Annotations.Archived {
+		if !hasSum {
+			continue
+		}
+		// Guard 3: Never touch Front Desk (checked against Vault + LS summary titles).
+		if isFrontDeskTaskOrSummary(cid, fdID, tk.Title, sum) {
+			if sum.Annotations.Archived {
+				recordSkip(tk.TaskSlug, "front_desk")
+			}
+			continue
+		}
+		// Reverse Sidebar Title & Scope Sync: pull live sidebar renames into Vault metadata
+		// without bumping LastUpdatedAt (preserving idle/dormant/reopen timestamps).
+		if newTitle, newScope, changed := reconcileSidebarTitleAndScope(tk, sum); changed {
+			titleUpdates = append(titleUpdates, titleUpdate{
+				slug:     tk.TaskSlug,
+				newTitle: newTitle,
+				newScope: newScope,
+			})
+		}
+		if !sum.Annotations.Archived {
 			continue
 		}
 		// Guard 2: Never archive a task actively streaming/running a turn.
 		if isTrajectoryBusy(sum) {
 			recordSkip(tk.TaskSlug, "busy")
-			continue
-		}
-		// Guard 3: Never touch Front Desk (checked against Vault + LS summary titles).
-		if isFrontDeskTaskOrSummary(cid, fdID, tk.Title, sum) {
-			recordSkip(tk.TaskSlug, "front_desk")
 			continue
 		}
 		// Guard 4: Respect pending DesiredArchived == false unarchive queue entries.
@@ -189,11 +301,11 @@ func ReconcileSidebarArchives(vaultDir string, cfg SidebarSyncConfig, now time.T
 			clean: clean,
 		})
 	}
-	if len(verified) == 0 {
+	if len(verified) == 0 && len(titleUpdates) == 0 {
 		return rep, nil
 	}
 
-	// Commit task transitions (and Branch B idle link settlements) atomically under RankTasks = 75,
+	// Commit sidebar title/scope sync and archive transitions atomically under RankTasks = 75,
 	// re-verifying TOCTOU guards against live in-lock state. Never deletes worktrees or workspaces.
 	nowStr := now.UTC().Format(time.RFC3339)
 	var branchATasks []ActiveTask
@@ -202,13 +314,43 @@ func ReconcileSidebarArchives(vaultDir string, cfg SidebarSyncConfig, now time.T
 		if lErr != nil {
 			return lErr
 		}
-		tl, tlErr := loadTaskLinksUnlocked(vaultDir)
-		if tlErr != nil {
-			return tlErr
+		var tl TaskLinks
+		if len(verified) > 0 {
+			var tlErr error
+			tl, tlErr = loadTaskLinksUnlocked(vaultDir)
+			if tlErr != nil {
+				return tlErr
+			}
 		}
 
 		tasksDirty := false
 		linksDirty := false
+		for _, tu := range titleUpdates {
+			idx := -1
+			for i := range curTasks {
+				if curTasks[i].TaskSlug == tu.slug {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				continue
+			}
+			tk := &curTasks[idx]
+			st := strings.ToLower(strings.TrimSpace(tk.Status))
+			if (st != "active" && st != "idle") || tk.SidebarArchived || strings.TrimSpace(tk.ReaderFor) != "" {
+				continue
+			}
+			if tk.Title == tu.newTitle && tk.Scope == tu.newScope {
+				continue
+			}
+			tk.Title = tu.newTitle
+			if tu.newScope != "" {
+				tk.Scope = tu.newScope
+			}
+			tasksDirty = true
+			rep.RenamedSlugs = append(rep.RenamedSlugs, tk.TaskSlug)
+		}
 		for _, vt := range verified {
 			idx := -1
 			for i := range curTasks {

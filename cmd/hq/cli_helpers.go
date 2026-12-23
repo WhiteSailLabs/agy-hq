@@ -359,7 +359,16 @@ func resolveTaskScope(scopeOverride, repoSpec, taskName string) string {
 	if scopeOverride != "" {
 		scope = scopeOverride
 	} else if repoSpec != "" {
-		scope = filepath.Base(strings.TrimSuffix(repoSpec, ".git"))
+		trimmed := strings.TrimSuffix(strings.TrimSpace(repoSpec), ".git")
+		base := filepath.Base(trimmed)
+		if base == "." || base == ".." || base == string(filepath.Separator) {
+			if abs, err := filepath.Abs(trimmed); err == nil {
+				base = filepath.Base(abs)
+			}
+		}
+		if base != "" && base != "." && base != ".." && base != string(filepath.Separator) {
+			scope = base
+		}
 	} else if parts := strings.SplitN(taskName, "-", 2); len(parts) > 0 && parts[0] != "" {
 		scope = parts[0]
 	}

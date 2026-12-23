@@ -337,6 +337,13 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 			}
 			_, _ = kernel.RunHeartbeatWithOptions(vaultDir, time.Now(), *dryRun, kernel.HeartbeatOptions{SkipWorkspaceMaintenance: true})
 			triggerWorkspaceMaintenance(time.Now())
+			if !*dryRun {
+				go func(runAt time.Time) {
+					if sbRep, sbErr := kernel.ReconcileSidebarArchives(vaultDir, kernel.SidebarSyncConfig{}, runAt); sbErr == nil && sbRep.Changed() {
+						_ = webui.SyncMarkdownConsole(vaultDir)
+					}
+				}(time.Now())
+			}
 			lastRadarRefresh = time.Now()
 			triggerRadarRefresh(lastRadarRefresh)
 			_, _ = channels.SyncAndFlush(context.Background(), vaultDir, time.Now(), *dryRun)

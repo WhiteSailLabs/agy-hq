@@ -148,7 +148,7 @@ func (t ActiveTask) EffectiveKind() string {
 
 // EffectiveScope extracts the task/subagent domain scope (e.g. "brand", "agy-hq", "NVDA").
 func (t ActiveTask) EffectiveScope() string {
-	if s := strings.TrimSpace(t.Scope); s != "" {
+	if s := strings.TrimSpace(t.Scope); s != "" && s != "." && s != ".." {
 		return s
 	}
 	for _, prefix := range []string{"[Task:", "[Subagent:"} {
