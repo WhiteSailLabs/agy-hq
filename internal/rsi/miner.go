@@ -1292,6 +1292,16 @@ func mineTranscriptSteps(
 		}
 	}
 
+	if !tainted {
+		forEachCleanExitLoop(steps, 8, 3, func(s transcript.Step, sig string, wasted int) {
+			skill := inferSkillForStep(s.ToolName, s.CmdLine, s.TargetPath, s.Content, turnFiles, defaultSkill, vaultSkills)
+			observedFPs[computeFingerprint(FrictionWorkflowBloat, skill, s.ToolName, sig)] = true
+			upsert(FrictionWorkflowBloat, FaultWorkerACIOrSkill, skill, s.ToolName, sig,
+				"Repeated successful command with unchanged output", "Bound retries or wait for a state change.", "auto_mined", wasted,
+				je.ConversationID, parentConv, je.ModelName, je.Timestamp, false)
+		})
+	}
+
 	for i, s := range steps {
 		if s.IsDenial {
 			tool := s.ToolName
@@ -1406,4 +1416,65 @@ func inferSkillForStep(toolName, cmdLine, targetPath, content string, turnFiles 
 		return defaultSkill
 	}
 	return "general"
+}
+
+// forEachCleanExitLoop counts completed commands, never the planner's copy.
+// A changed result or target starts a fresh run. Keep the full output for
+// comparison only: fingerprint normalization could hide changing counters.
+func forEachCleanExitLoop(steps []transcript.Step, window, minimum int, emit func(transcript.Step, string, int)) {
+	var previous transcript.Step
+	var signature, output string
+	var positions []int
+	wasted := 0
+	flush := func() {
+		if wasted > 0 {
+			emit(previous, signature, wasted)
+		}
+		positions = positions[:0]
+		wasted = 0
+	}
+	for i, s := range steps {
+		if s.Type == "PLANNER_RESPONSE" {
+			for _, call := range s.ToolCalls {
+				if call.Name != "run_command" {
+					flush()
+					break
+				}
+			}
+			continue
+		}
+		if s.Type == "USER_INPUT" || s.ToolName != "run_command" || s.IsError || s.IsDenial || s.Transient ||
+			strings.TrimSpace(s.CmdLine) == "" || isDevTDDOrBenignNoMatch(s.CmdLine, s.Content) || transcript.HasCommandExitNonZeroLine(s.Content) {
+			flush()
+			continue
+		}
+		result := transcript.StripTimestampPrefix(s.Content)
+		clean := false
+		for line := range strings.SplitSeq(result, "\n") {
+			if strings.TrimSuffix(strings.TrimSpace(line), ".") == "Command exited with code 0" {
+				clean = true
+				break
+			}
+		}
+		if !clean {
+			flush()
+			continue
+		}
+		key := "exit-zero-loop:" + computeFingerprint(FrictionWorkflowBloat, "", s.ToolName, s.CmdLine)
+		if key != signature || s.TargetPath != previous.TargetPath || result != output {
+			flush()
+		}
+		previous, signature, output = s, key, result
+		for len(positions) > 0 && i-positions[0] >= window {
+			positions = positions[1:]
+		}
+		if len(positions) < minimum-1 && wasted > 0 {
+			flush()
+		}
+		positions = append(positions, i)
+		if len(positions) >= minimum {
+			wasted = max(wasted+1, minimum-1)
+		}
+	}
+	flush()
 }
