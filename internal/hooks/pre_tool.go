@@ -441,9 +441,8 @@ func HandlePreToolUse(r io.Reader, w io.Writer, vaultDir string) error {
 // state was mutated during the hook (so `hq hook pre-tool` only refreshes live console state on rare mutations
 // rather than every read/command/edit tool call).
 func HandlePreToolUseWithSync(r io.Reader, w io.Writer, vaultDir string) (bool, error) {
-	mutatedConsole := false
-	err := handlePreToolUse(r, w, vaultDir, &mutatedConsole)
-	return mutatedConsole, err
+	outcome, err := HandlePreToolUseWithOutcome(r, w, vaultDir)
+	return outcome.NeedsSync, err
 }
 
 func handlePreToolUse(r io.Reader, w io.Writer, vaultDir string, mutatedConsole *bool) error {

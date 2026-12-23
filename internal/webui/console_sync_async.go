@@ -3,6 +3,7 @@ package webui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/events"
+	"github.com/zjshen14/agy-hq/internal/findings"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
@@ -432,6 +434,21 @@ func observeAPIMux(vaultDir string, next http.Handler) http.Handler {
 				metrics.Attr("status", statusStr),
 				metrics.Attr("outcome", outcome),
 			)
+		}
+		if sw.status >= 500 || isDroppedMutationOutcome(r.Method, sw.status, outcome) {
+			sev := findings.SeverityWarn
+			if sw.status >= 500 {
+				sev = findings.SeverityCritical
+			}
+			_, _ = findings.Record(vaultDir, findings.RecordInput{
+				Producer:  findings.ProducerHost,
+				Category:  findings.CategoryWebUIError,
+				Severity:  sev,
+				Component: route,
+				RuleID:    outcome,
+				Source:    "desktop_console",
+				Summary:   fmt.Sprintf("Console %s %s failed (HTTP %d, outcome=%s)", r.Method, r.URL.Path, sw.status, outcome),
+			})
 		}
 	})
 }

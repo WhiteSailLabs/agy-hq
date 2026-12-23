@@ -109,7 +109,7 @@ func renderNeedsMeState(st *DashboardState) {
 	}
 }
 
-type vaultStateFingerprint [33]int64
+type vaultStateFingerprint [34]int64
 
 func computeVaultStateFingerprint(vaultDir string) vaultStateFingerprint {
 	var fp vaultStateFingerprint
@@ -160,6 +160,7 @@ func computeVaultStateFingerprint(vaultDir string) vaultStateFingerprint {
 		fp[24] ^= mst.ModTime().UnixNano() ^ (mst.Size() << 7)
 	}
 	statAt(32, filepath.Join(mem, "events_archive.jsonl"))
+	statAt(33, filepath.Join(mem, "findings", "findings.jsonl"))
 	return fp
 }
 
@@ -207,14 +208,18 @@ func findFailedProposalExecution(vaultDir, id string) (string, bool) {
 }
 
 func handleApproveProposalPost(vaultDir string, p postActionPayload) csrfPostResult {
+	return handleApproveProposalPostWithSource(vaultDir, p, "desktop_console")
+}
+
+func handleApproveProposalPostWithSource(vaultDir string, p postActionPayload, source string) csrfPostResult {
 	return finishApproveProposalPost(vaultDir, p.ID, func(id string) (string, error) {
-		return approvals.ApproveFromTrustedDaemon(vaultDir, id, p.SHA256)
+		return approvals.ApproveFromTrustedDaemonWithSource(vaultDir, id, p.SHA256, source)
 	})
 }
 
 func handleEditApproveProposalPost(vaultDir string, p postActionPayload) csrfPostResult {
 	return finishApproveProposalPost(vaultDir, p.ID, func(id string) (string, error) {
-		return approvals.ApproveOfferWithEditedBody(vaultDir, id, p.SHA256, p.Body)
+		return approvals.ApproveOfferWithEditedBodyWithSource(vaultDir, id, p.SHA256, p.Body, "desktop_console")
 	})
 }
 
@@ -347,6 +352,7 @@ func handleRejectProposalPost(vaultDir string, p postActionPayload) csrfPostResu
 		err = approvals.RejectProposalWithOptions(vaultDir, id, approvals.RejectOptions{
 			Reason:         reason,
 			SuppressResume: !p.Resume,
+			Source:         "desktop_console",
 		})
 	}
 	if err != nil {

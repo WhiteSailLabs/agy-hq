@@ -23,6 +23,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/doctor"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/findings"
 	"github.com/zjshen14/agy-hq/internal/gchat"
 	"github.com/zjshen14/agy-hq/internal/hooks"
 	"github.com/zjshen14/agy-hq/internal/kernel"
@@ -84,6 +85,7 @@ type DashboardState struct {
 	Delegates            delegates.DashboardSummary     `json:"delegates,omitempty"`
 	TodayTurns           []hooks.JournalEntry           `json:"todayTurns"`
 	Health               []doctor.CheckResult           `json:"health"`
+	OpenFindings         []findings.Finding             `json:"openFindings,omitempty"`
 	PipelineHealth       kernel.PipelineHealthReport    `json:"pipelineHealth"`
 	RSIEvolution         RSIEvolutionDashboard          `json:"rsiEvolution,omitempty"`
 	ProactiveV3          ProactiveV3State               `json:"proactiveV3,omitempty"`
@@ -620,6 +622,7 @@ func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) http.Handler
 	registerMemoryRoutes(mux, vaultDir, csrfToken)
 	registerVoiceCallRoutes(mux, vaultDir, csrfToken)
 	registerRSIEvolutionRoutes(mux, vaultDir, csrfToken)
+	registerFindingsRoutes(mux, vaultDir, csrfToken)
 	mux.HandleFunc("/api/watch/poll", handleWatchPoll(vaultDir, csrfToken))
 	mux.HandleFunc("/api/prepared/research", handlePreparedResearch(vaultDir, csrfToken))
 	registerCSRFPost(mux, vaultDir, csrfToken, "/api/mobile/revoke-all", false, func(_ postActionPayload) csrfPostResult {
@@ -852,6 +855,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 	schedules := buildScheduleSummaries(vaultDir, tasks, fd, hasFD)
 	bridgeSummaries, _ := channels.ListBridgeSummaries(vaultDir)
 	pipelineHealth := kernel.EvaluatePipelineHealth(vaultDir, now)
+	openFindings, _ := findings.ListOpen(vaultDir, 5)
 	st := DashboardState{
 		VaultDir:       vaultDir,
 		UpdatedAt:      now.Format("15:04:05"),
@@ -874,6 +878,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		Delegates:      delegates.LoadDashboardSummary(vaultDir),
 		TodayTurns:     turns,
 		Health:         health,
+		OpenFindings:   openFindings,
 		PipelineHealth: pipelineHealth,
 		NeedsMe:        buildNeedsMePayload(vaultDir, nmView, wsEntries, pipelineHealth),
 		NeedsMeView:    nmView,

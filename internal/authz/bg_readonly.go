@@ -32,6 +32,8 @@ var backgroundReadOnlyVerbs = []string{
 	"offer stage",
 	// Layer B daemon research broker
 	"research",
+	// Live harness problem self-report (taint-isolated diagnostic sink)
+	"report-problem",
 }
 
 func backgroundReadOnlyVerbsCopy() []string {

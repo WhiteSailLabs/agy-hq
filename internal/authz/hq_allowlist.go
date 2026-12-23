@@ -22,6 +22,7 @@ var WorkAheadPrepAllowedHQVerbs = []string{
 	"outbox add",
 	"propose",
 	"offer stage",
+	"report-problem",
 }
 
 // EvalHQArgvWithAllowlist enforces strict_hq_only against an explicit slice of canonical
@@ -46,6 +47,14 @@ func EvalHQArgvWithAllowlist(profile ProfileKind, allowed []string, argv []strin
 	sub := ""
 	if len(argv) >= 3 && !strings.HasPrefix(argv[2], "-") {
 		sub = argv[2]
+	}
+	if top == "report-problem" {
+		for _, verb := range allowed {
+			if verb == "report-problem" {
+				return nil
+			}
+		}
+		return fmt.Errorf("command `hq report-problem` is forbidden in %s sessions", profile)
 	}
 	if top == "research" {
 		hasResearchGrant := false

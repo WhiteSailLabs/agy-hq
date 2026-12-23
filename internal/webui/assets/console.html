@@ -1217,6 +1217,34 @@
       {{- end}}
     </div>
 
+    <div id="ops-live-findings-section"{{if not .OpenFindings}} hidden{{end}}>
+      <h2>
+        <span>Live Findings</span>
+        <span class="muted h2-sub">Host Invariants &amp; Agent Problem Reports</span>
+      </h2>
+      <div id="ops-live-findings-body">
+        {{- range .OpenFindings}}
+        <div class="card" style="margin-bottom:6px">
+          <div class="meta-row">
+            <div>
+              <span class="badge {{if eq .Severity "critical"}}badge-danger{{else if eq .Status "reopened"}}badge-danger{{else}}badge-warn{{end}}">{{.Status}} · {{.Severity}}</span>
+              <strong>{{.Category}}</strong>{{if .Component}} <code>{{.Component}}</code>{{end}}{{if .RuleID}} <code>{{.RuleID}}</code>{{end}}
+              <span class="muted">×{{.Count}}</span>
+            </div>
+            <div>
+              <button type="button" class="btn btn-secondary btn-sm" data-hq-action="finding-resolve" data-id="{{.ID}}">Mark fixed</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="finding-dismiss" data-id="{{.ID}}">Dismiss</button>
+            </div>
+          </div>
+          <div class="muted" style="margin-top:4px">{{.Summary}}</div>
+          {{- if .AgentNote}}
+          <blockquote class="muted" style="margin:6px 0 0;padding-left:8px;border-left:2px solid var(--hq-border)">Agent note (untrusted): {{.AgentNote}}</blockquote>
+          {{- end}}
+        </div>
+        {{- end}}
+      </div>
+    </div>
+
     <h2>
       <span>Connector Liveness (OBS-1)</span>
       <span class="muted h2-sub">Coverage, Freshness &amp; Silent-Zero Probe</span>
@@ -4216,6 +4244,19 @@ document.addEventListener('click', function(ev) {
     triggerWatchPoll(btn, btn.getAttribute('data-connector') || '');
     return;
   }
+  if (act === 'finding-resolve' || act === 'finding-dismiss') {
+    if (!id) return;
+    const ep = act === 'finding-resolve' ? '/api/findings/resolve' : '/api/findings/dismiss';
+    btn.disabled = true;
+    hqPostJSON(ep, { id: id }).then(({ data }) => {
+      showFlash((data && (data.message || data.error)) || (data && data.ok ? 'Updated finding' : 'Failed to update finding'), !(data && data.ok));
+      refreshState();
+    }).catch(err => {
+      btn.disabled = false;
+      showFlash('Error: ' + (err && err.message ? err.message : 'Finding update failed'), true);
+    });
+    return;
+  }
   if (act === 'rsi-evo-adopt' || act === 'rsi-evo-watch' || act === 'rsi-evo-dismiss' || act === 'rsi-rollback') {
     if (!id) return;
     const epMap = {
@@ -5227,6 +5268,29 @@ function renderAllFromState(state) {
   patchNeedsMe(state);
   if (state.pipelineHealth) {
     renderPipelineHealth(state.pipelineHealth);
+  }
+  const lfSec = document.getElementById('ops-live-findings-section');
+  const lfBody = document.getElementById('ops-live-findings-body');
+  if (lfSec && lfBody) {
+    const lfItems = Array.isArray(state.openFindings) ? state.openFindings : [];
+    lfSec.hidden = lfItems.length === 0;
+    let lfHtml = '';
+    for (const f of lfItems) {
+      const bCls = (f.severity === 'critical' || f.status === 'reopened') ? 'badge-danger' : 'badge-warn';
+      const noteHtml = f.agentNote
+        ? '<blockquote class="muted" style="margin:6px 0 0;padding-left:8px;border-left:2px solid var(--hq-border)">Agent note (untrusted): ' + escapeHTML(f.agentNote) + '</blockquote>'
+        : '';
+      lfHtml += '<div class="card" style="margin-bottom:6px"><div class="meta-row"><div>' +
+        '<span class="badge ' + bCls + '">' + escapeHTML(f.status) + ' · ' + escapeHTML(f.severity) + '</span> ' +
+        '<strong>' + escapeHTML(f.category) + '</strong>' +
+        (f.component ? ' <code>' + escapeHTML(f.component) + '</code>' : '') +
+        (f.ruleId ? ' <code>' + escapeHTML(f.ruleId) + '</code>' : '') +
+        ' <span class="muted">×' + escapeHTML(String(f.count || 1)) + '</span></div>' +
+        '<div><button type="button" class="btn btn-secondary btn-sm" data-hq-action="finding-resolve" data-id="' + escapeHTML(f.id) + '">Mark fixed</button> ' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-hq-action="finding-dismiss" data-id="' + escapeHTML(f.id) + '">Dismiss</button></div></div>' +
+        '<div class="muted" style="margin-top:4px">' + escapeHTML(f.summary) + '</div>' + noteHtml + '</div>';
+    }
+    lfBody.innerHTML = lfHtml;
   }
 
   // 2a. Work: Active Goals

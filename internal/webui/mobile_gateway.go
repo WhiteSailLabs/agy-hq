@@ -699,7 +699,7 @@ func NewMobileGatewayHandler(vaultDir string, opts MobileGatewayOptions) (http.H
 				writeJSONError(w, http.StatusConflict, scErr.Error())
 				return
 			}
-			res := handleApproveProposalPost(vaultDir, postActionPayload{ID: id, SHA256: sha})
+			res := handleApproveProposalPostWithSource(vaultDir, postActionPayload{ID: id, SHA256: sha}, "mobile:"+dev.ID)
 			invalidateStateCache(vaultDir)
 			_ = SyncMarkdownConsole(vaultDir)
 			outcome := "approved"

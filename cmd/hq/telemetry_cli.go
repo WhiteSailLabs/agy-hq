@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -11,11 +10,25 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/events"
+	"github.com/zjshen14/agy-hq/internal/findings"
 	"github.com/zjshen14/agy-hq/internal/hooks"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/webui"
 )
+
+func init() {
+	metrics.OnCapReached = func(vaultDir, tier, dateKey string) {
+		_, _ = findings.Record(vaultDir, findings.RecordInput{
+			Producer:  findings.ProducerHost,
+			Category:  findings.CategoryMetricsCap,
+			Severity:  findings.SeverityWarn,
+			Component: "obs.metrics",
+			RuleID:    tier,
+			Summary:   fmt.Sprintf("Daily %s telemetry cap reached on %s (non-critical metrics shed)", tier, dateKey),
+		})
+	}
+}
 
 var knownCLICommands = map[string]bool{
 	"version": true, "vault-path": true, "plugin": true, "channel": true,
@@ -33,6 +46,7 @@ var knownCLICommands = map[string]bool{
 	"sidecar": true, "delegate": true, "pulse": true, "space": true,
 	"cancel": true, "approvals": true, "tz": true, "monitor": true,
 	"models": true, "mobile": true, "call": true, "completion": true,
+	"report-problem": true, "findings": true,
 }
 
 var (
@@ -106,19 +120,24 @@ func runHookCommandTimed(vaultDir, hookSub string) {
 		rawStdin, _ := io.ReadAll(os.Stdin)
 		var outBuf bytes.Buffer
 		tH := time.Now()
-		needsSync, err := hooks.HandlePreToolUseWithSync(bytes.NewReader(rawStdin), &outBuf, vaultDir)
+		outcome, err := hooks.HandlePreToolUseWithOutcome(bytes.NewReader(rawStdin), &outBuf, vaultDir)
 		span.MarkSince("handler_ms", tH)
 		_, _ = os.Stdout.Write(outBuf.Bytes())
-		if dec := extractHookDecision(outBuf.Bytes()); dec != "" {
-			metrics.Count(vaultDir, "hook.pre_tool.decision", 1, metrics.Attr("decision", dec))
-			span.Attr("decision", dec)
+		if outcome.Decision != "" {
+			span.Attr("decision", outcome.Decision)
+		}
+		if outcome.RuleID != "" {
+			span.Attr("rule_id", outcome.RuleID)
+		}
+		if outcome.Profile != "" {
+			span.Attr("profile", outcome.Profile)
 		}
 		if err != nil {
 			span.End(err)
 			metrics.Flush()
 			dieIfErr("hq hook pre-tool", err)
 		}
-		if needsSync {
+		if outcome.NeedsSync {
 			tSync := time.Now()
 			webui.SyncMarkdownConsoleForHook(vaultDir, 4*time.Second)
 			span.MarkSince("console_sync_ms", tSync)
@@ -144,16 +163,6 @@ func runHookCommandTimed(vaultDir, hookSub string) {
 	default:
 		fatalf("unknown hook subcommand: %s", hookSub)
 	}
-}
-
-func extractHookDecision(raw []byte) string {
-	var parsed struct {
-		Decision string `json:"decision"`
-	}
-	if json.Unmarshal(bytes.TrimSpace(raw), &parsed) == nil && parsed.Decision != "" {
-		return strings.ToLower(strings.TrimSpace(parsed.Decision))
-	}
-	return ""
 }
 
 func parseAttrFilters(raw string) map[string]string {

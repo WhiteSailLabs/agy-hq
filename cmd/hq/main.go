@@ -476,6 +476,10 @@ func main() {
 		runModelsCLI(vaultDir, os.Args[2:])
 	case "mobile":
 		runMobileCLI(vaultDir, os.Args[2:])
+	case "report-problem":
+		runReportProblemCLI(vaultDir, os.Args[2:])
+	case "findings":
+		runFindingsCLI(vaultDir, os.Args[2:])
 
 	case "completion":
 		runCompletionCLI(os.Args[2:])

@@ -18,6 +18,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/findings"
 	"github.com/zjshen14/agy-hq/internal/gchat"
 	"github.com/zjshen14/agy-hq/internal/githooks"
 	"github.com/zjshen14/agy-hq/internal/hooks"
@@ -808,7 +809,44 @@ func RunWithObs(vaultDir string, precomputedObs *obs.DashboardSummary) []CheckRe
 	// 26. Mobile Live Console Gateway Safety Check (RFC-0043 MC-2)
 	results = append(results, runMobileGatewayCheck(vaultDir, now))
 
+	// 27. Live Operational & Agent-Reported Findings (WARN-only so upgrades can always ship fixes)
+	results = append(results, runLiveFindingsCheck(vaultDir))
+
 	return results
+}
+
+func runLiveFindingsCheck(vaultDir string) CheckResult {
+	open, err := findings.ListOpen(vaultDir, 5)
+	if err != nil {
+		return CheckResult{
+			Name:   "Live Findings",
+			Status: "WARN",
+			Detail: fmt.Sprintf("could not read live findings ledger: %v", err),
+		}
+	}
+	if len(open) == 0 {
+		return CheckResult{
+			Name:   "Live Findings",
+			Status: "PASS",
+			Detail: "0 open live findings",
+		}
+	}
+	parts := make([]string, 0, len(open))
+	for _, f := range open {
+		tag := f.Category
+		if f.Component != "" {
+			tag += ":" + f.Component
+		}
+		if f.Status == findings.StatusReopened {
+			tag = "REOPENED " + tag
+		}
+		parts = append(parts, fmt.Sprintf("%s (x%d)", tag, f.Count))
+	}
+	return CheckResult{
+		Name:   "Live Findings",
+		Status: "WARN",
+		Detail: fmt.Sprintf("%d open finding(s): %s — inspect via 'hq findings list' or Ops tab", len(open), strings.Join(parts, " · ")),
+	}
 }
 
 func isWatchPrecheckSchedule(s kernel.ScheduleTrigger, pollTargets []watcher.ConfiguredPollTarget) bool {

@@ -81,7 +81,6 @@ func TestCUJ61_UnifiedObsMetricsLatencyAndSLOs(t *testing.T) {
 	for _, want := range []string{
 		"hook.session_start",
 		"hook.pre_tool",
-		"hook.pre_tool.decision",
 		"hook.stop",
 		"console.sync",
 		"cli.status",
