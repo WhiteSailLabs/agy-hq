@@ -258,6 +258,12 @@ func Migrate(vaultDir, templateDir string) (*MigrationReport, error) {
 		recordStep("sync_starter_skills", fmt.Sprintf("Starter skill templates synced=%d (%s), customized-preserved=%d (%s)", len(synced), strings.Join(synced, ","), len(preserved), strings.Join(preserved, ",")))
 	}
 
+	// 3b. Idempotently ensure morning-brief front_desk_cron carries ignore_idle: true (preserving explicit user override)
+	// so overnight idle_sleep does not suppress the 07:30 digest while out_of_office (IsOOO) suppression remains intact.
+	if ensureMorningBriefIgnoreIdle(vaultDir) {
+		recordStep("morning_brief_ignore_idle", "Enabled ignore_idle: true on morning-brief front_desk_cron (still honors out_of_office)")
+	}
+
 	// 3. Additive top-level key synchronization for config.yaml and triggers.yaml
 	for _, fname := range []string{"config.yaml", "triggers.yaml"} {
 		added := mergeMissingTopLevelYAMLBlocksFromTemplate(
@@ -719,7 +725,18 @@ func upgradeV10SleepConsolidateTrigger(vaultDir string) bool {
 	return store.WriteAtomic(trigPath, []byte(updated), 0o600) == nil
 }
 
+// ensureMorningBriefIgnoreIdle idempotently inserts `ignore_idle: true` into an existing
+// `morning-brief` `front_desk_cron` block in `<vault>/triggers.yaml` when no `ignore_idle:`
+// field is declared yet (preserving an explicit `ignore_idle: false` user opt-out).
+func ensureMorningBriefIgnoreIdle(vaultDir string) bool {
+	return insertMorningBriefTriggerField(vaultDir, "ignore_idle", "true")
+}
+
 func upgradeV12MorningBriefCompactTrigger(vaultDir string) bool {
+	return insertMorningBriefTriggerField(vaultDir, "compact_before_run", "true")
+}
+
+func insertMorningBriefTriggerField(vaultDir, fieldName, fieldVal string) bool {
 	trigPath := filepath.Join(vaultDir, "triggers.yaml")
 	if !isRegularNonSymlinkFile(trigPath) {
 		return false
@@ -749,22 +766,24 @@ func upgradeV12MorningBriefCompactTrigger(vaultDir string) bool {
 		return false
 	}
 
+	prefix := fieldName + ":"
 	block := lines[startIdx:endIdx]
 	hasFrontDeskMode := false
-	hasCompactField := false
+	hasField := false
 	for _, l := range block {
 		t := strings.TrimSpace(l)
 		if t == "mode: front_desk_cron" {
 			hasFrontDeskMode = true
 		}
-		if strings.HasPrefix(t, "compact_before_run:") {
-			hasCompactField = true
+		if strings.HasPrefix(t, prefix) {
+			hasField = true
 		}
 	}
-	if !hasFrontDeskMode || hasCompactField {
+	if !hasFrontDeskMode || hasField {
 		return false
 	}
 
+	lineText := fieldName + ": " + fieldVal
 	var updatedBlock []string
 	inserted := false
 	for _, l := range block {
@@ -772,7 +791,7 @@ func upgradeV12MorningBriefCompactTrigger(vaultDir string) bool {
 		t := strings.TrimSpace(l)
 		if !inserted && strings.HasPrefix(t, "tier:") {
 			indent := l[:len(l)-len(strings.TrimLeft(l, " \t"))]
-			updatedBlock = append(updatedBlock, indent+"compact_before_run: true")
+			updatedBlock = append(updatedBlock, indent+lineText)
 			inserted = true
 		}
 	}
@@ -781,7 +800,7 @@ func upgradeV12MorningBriefCompactTrigger(vaultDir string) bool {
 			t := strings.TrimSpace(l)
 			if t == "mode: front_desk_cron" {
 				indent := l[:len(l)-len(strings.TrimLeft(l, " \t"))]
-				tail := append([]string{indent + "compact_before_run: true"}, updatedBlock[idx+1:]...)
+				tail := append([]string{indent + lineText}, updatedBlock[idx+1:]...)
 				updatedBlock = append(updatedBlock[:idx+1], tail...)
 				break
 			}

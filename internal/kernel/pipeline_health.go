@@ -42,7 +42,7 @@ type DreamLivenessSnapshot struct {
 // PipelineBreach represents a single active OBS-0..OBS-4 pipeline liveness or stall breach.
 type PipelineBreach struct {
 	ID         string `json:"id"`               // OBS-0 | OBS-1 | OBS-2 | OBS-3 | OBS-4
-	Code       string `json:"code"`             // DAEMON_STOPPED | DAEMON_STALLED | UNSCHEDULED | STALE | CURSOR_DRIFT | AUTH_EXPIRED | ERROR | ZERO_FLOW | GATE_KILL | WORKER_CRASH_LOOP | DISPATCH_STALL | DREAM_STALLED | BACKLOG_OVERFLOW
+	Code       string `json:"code"`             // DAEMON_STOPPED | DAEMON_STALLED | UNSCHEDULED | STALE | CURSOR_DRIFT | AUTH_EXPIRED | ERROR | ZERO_FLOW | GATE_KILL | WORKER_CRASH_LOOP | DISPATCH_STALL | CRON_SKIPPED | DREAM_STALLED | BACKLOG_OVERFLOW
 	Severity   string `json:"severity"`         // warn | error
 	Target     string `json:"target,omitempty"` // e.g. "gmail:primary", "sleep-consolidate", "daemon"
 	Title      string `json:"title"`
@@ -969,6 +969,79 @@ func EvaluatePipelineHealth(vaultDir string, now time.Time) PipelineHealthReport
 			Detail:     strings.Join(dispatchStallReasons, "; "),
 			Actionable: "view_ops",
 		})
+	}
+
+	// --- OBS-2d: Unexpected `front_desk_cron` skips (e.g., morning-brief skipped for idle_sleep or missing Front Desk) ---
+	// Intentional `out_of_office` suppression is treated as healthy (zero false positives on holidays / OOO).
+	{
+		cursors := LoadTriggerCursors(vaultDir)
+		for _, s := range schedules {
+			if !s.IsEnabled() || s.EffectiveMode() != "front_desk_cron" {
+				continue
+			}
+			cur, okCur := cursors[s.ID]
+			if !okCur {
+				cur, okCur = cursors[s.FQID()]
+			}
+			if !okCur {
+				cur, okCur = cursors[extension.BareCoreScheduleID(s.ID)]
+			}
+			if !okCur {
+				continue
+			}
+			lastTrigTS, hasLastTrig := parseHealthTime(cur.LastTriggeredAt)
+			if cur.ConsecutiveErrors >= 2 {
+				errSuperseded := false
+				if hasLastTrig {
+					if lastErrTS, okErr := parseHealthTime(cur.LastErrorAt); okErr && lastTrigTS.After(lastErrTS) {
+						errSuperseded = true
+					}
+				}
+				if !errSuperseded {
+					detail := fmt.Sprintf("front_desk_cron %q failed %d consecutive times", s.ID, cur.ConsecutiveErrors)
+					if e := strings.TrimSpace(cur.LastError); e != "" {
+						detail += " (" + e + ")"
+					}
+					report.Breaches = append(report.Breaches, PipelineBreach{
+						ID:         "OBS-2",
+						Code:       "CRON_SKIPPED",
+						Severity:   "warn",
+						Target:     s.ID,
+						Title:      fmt.Sprintf("Scheduled routine %s failing", s.ID),
+						Detail:     detail + ".",
+						Actionable: "view_ops",
+					})
+					continue
+				}
+			}
+			lastCheckedTS, hasChecked := parseHealthTime(cur.LastCheckedAt)
+			if !hasChecked || now.Sub(lastCheckedTS) > obs3DropLookback || lastCheckedTS.After(now.Add(5*time.Minute)) {
+				continue
+			}
+			if hasLastTrig && !lastCheckedTS.After(lastTrigTS) {
+				continue
+			}
+			statusLow := strings.ToLower(strings.TrimSpace(cur.LastStatus))
+			if statusLow == "" || statusLow == "ok" || statusLow == "out_of_office" {
+				continue
+			}
+			skips := cur.ConsecutiveSkips
+			if skips <= 0 {
+				skips = cur.SkipsCount
+			}
+			if skips <= 0 {
+				skips = 1
+			}
+			report.Breaches = append(report.Breaches, PipelineBreach{
+				ID:         "OBS-2",
+				Code:       "CRON_SKIPPED",
+				Severity:   "warn",
+				Target:     s.ID,
+				Title:      fmt.Sprintf("Scheduled routine %s skipped (%s)", s.ID, statusLow),
+				Detail:     fmt.Sprintf("front_desk_cron %q skipped %d time(s) (lastStatus=%s, lastChecked=%s).", s.ID, skips, statusLow, cur.LastCheckedAt),
+				Actionable: "view_ops",
+			})
+		}
 	}
 
 	// --- OBS-3: Memory & Consolidation Liveness (`sleep-consolidate`) ---

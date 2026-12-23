@@ -43,7 +43,7 @@ type ScheduleTrigger struct {
 	DedupMode              string   `json:"dedupMode,omitempty"` // none | exit_zero_nonempty | stdout_sha256
 	Delivery               string   `json:"delivery,omitempty"`  // interrupt | interrupt_on_breach | brief_rollup | ideas_feed | silent_ledger
 	Enabled                *bool    `json:"enabled,omitempty"`
-	IgnoreIdle             bool     `json:"ignoreIdle,omitempty"`      // RFC-0038: keep running during idle sleep / OOO
+	IgnoreIdle             bool     `json:"ignoreIdle,omitempty"`      // RFC-0041 D4=4A: bypass idle_sleep while still honoring out_of_office (IsOOO)
 	DeclaredEnabled        *bool    `json:"declaredEnabled,omitempty"` // Original triggers.yaml state before extensions.json overrides (RFC-0033 §6)
 	HasScheduleOverride    bool     `json:"hasScheduleOverride,omitempty"`
 	ResumedAt              string   `json:"resumedAt,omitempty"` // RFC-0041: post-resume grace anchor copied from ScheduleOverride

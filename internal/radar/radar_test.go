@@ -618,3 +618,60 @@ func TestFormatZone2SectionPipelineHealthWarningAndBudget(t *testing.T) {
 		t.Fatalf("expected healthy Zone-2 with topics to omit ⚠ Pipeline warning, got:\n%s", secHealthy)
 	}
 }
+
+func TestShouldSuppressRoutineSchedule_MorningBriefExemptFromIdleButHonorsOOO(t *testing.T) {
+	vaultDir := t.TempDir()
+	loc, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Evaluate at 07:30 PST after 6h overnight sleep (last human activity 01:30 PST -> >= 4h DefaultIdleAfter).
+	now := time.Date(2026, 12, 23, 7, 30, 0, 0, loc)
+	lastActive := now.Add(-6 * time.Hour)
+	if err := os.MkdirAll(filepath.Join(vaultDir, "memory", "radar"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	presJSON, _ := json.Marshal(PresenceState{
+		LastHumanActivityAt: lastActive.UTC().Format(time.RFC3339),
+	})
+	if err := os.WriteFile(filepath.Join(vaultDir, "memory", "radar", "presence.json"), presJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Overnight idle_sleep: morning-brief (bare & core/) MUST run; generic routine schedule MUST suppress.
+	for _, id := range []string{"morning-brief", "core/morning-brief"} {
+		if sup, reason := ShouldSuppressRoutineSchedule(vaultDir, id, "morning-brief", now); sup || reason != "" {
+			t.Fatalf("expected %s exempt from overnight idle_sleep, got suppressed=%v reason=%q", id, sup, reason)
+		}
+	}
+	if sup, reason := ShouldSuppressRoutineSchedule(vaultDir, "custom-routine", "custom-skill", now); !sup || reason != "idle_sleep" {
+		t.Fatalf("expected custom routine suppressed with idle_sleep, got suppressed=%v reason=%q", sup, reason)
+	}
+	for _, id := range []string{"sleep-consolidate", "core/sleep-consolidate"} {
+		if sup, reason := ShouldSuppressRoutineSchedule(vaultDir, id, "sleep-consolidate", now); sup || reason != "" {
+			t.Fatalf("expected %s exempt from idle_sleep, got suppressed=%v reason=%q", id, sup, reason)
+		}
+	}
+
+	// 2. Active outOfOffice calendar slot (holidays / OOO): morning-brief MUST still suppress with out_of_office!
+	if err := pulse.SaveCalendarCache(context.Background(), vaultDir, []pulse.CalendarSlot{{
+		ID:             "ooo-holiday",
+		EventType:      "outOfOffice",
+		ResponseStatus: "accepted",
+		AllDay:         true,
+		StartAt:        "2026-12-23",
+		EndAt:          "2026-12-26",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(pulse.CalendarCachePath(vaultDir), now, now)
+	for _, id := range []string{"morning-brief", "core/morning-brief"} {
+		if sup, reason := ShouldSuppressRoutineSchedule(vaultDir, id, "morning-brief", now); !sup || reason != "out_of_office" {
+			t.Fatalf("expected %s suppressed during out_of_office, got suppressed=%v reason=%q", id, sup, reason)
+		}
+	}
+	// sleep-consolidate remains exempt even during OOO.
+	if sup, reason := ShouldSuppressRoutineSchedule(vaultDir, "core/sleep-consolidate", "sleep-consolidate", now); sup || reason != "" {
+		t.Fatalf("expected sleep-consolidate still exempt during OOO, got suppressed=%v reason=%q", sup, reason)
+	}
+}

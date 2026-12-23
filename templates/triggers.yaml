@@ -19,6 +19,7 @@ schedules:
     tz_mode: active
     mode: front_desk_cron
     tier: routine
+    ignore_idle: true
     compact_before_run: true
     delivery: interrupt
     skill: morning-brief

@@ -250,10 +250,14 @@ func IsOOO(vaultDir string, now time.Time) (bool, string) {
 }
 
 // ShouldSuppressRoutineSchedule gates scheduled proactive triggers (wired into kernel.RegisteredPresenceSuppressed).
-// Triggers tagged `ignore_idle: true` bypass this callback in the caller; `sleep-consolidate` is always exempt.
+// Per RFC-0041 D4=4A, triggers tagged `ignore_idle: true` bypass ONLY `idle_sleep` in the caller while
+// still honoring `out_of_office` (IsOOO). `sleep-consolidate` is always exempt from both OOO and idle
+// sleep; `morning-brief` is always exempt from overnight `idle_sleep` so the morning digest is prepared
+// before human wake, while still suppressing on `out_of_office` (holidays / OOO).
 func ShouldSuppressRoutineSchedule(vaultDir, schedID, skill string, now time.Time) (bool, string) {
-	if strings.EqualFold(strings.TrimSpace(schedID), "sleep-consolidate") ||
-		strings.EqualFold(strings.TrimSpace(skill), "sleep-consolidate") {
+	bareID := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(schedID)), "core/")
+	skillLow := strings.ToLower(strings.TrimSpace(skill))
+	if bareID == "sleep-consolidate" || skillLow == "sleep-consolidate" {
 		return false, ""
 	}
 	cfg := LoadConfig(vaultDir)
@@ -262,6 +266,9 @@ func ShouldSuppressRoutineSchedule(vaultDir, schedID, skill string, now time.Tim
 	}
 	if ooo, reason := IsOOO(vaultDir, now); ooo {
 		return true, reason
+	}
+	if bareID == "morning-brief" || skillLow == "morning-brief" {
+		return false, ""
 	}
 	pres := LoadPresence(vaultDir)
 	if IsIdle(pres, now, cfg.IdleAfter) {

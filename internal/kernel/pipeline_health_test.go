@@ -1034,3 +1034,89 @@ func TestPipelineHealthOBS2cGraceActiveLeaseQuietAndDesktopDeferred(t *testing.T
 		t.Fatalf("expected DISPATCH_STALL when non-desktop pending watcher items exist past 15m grace, got %+v", rep.Breaches)
 	}
 }
+
+func TestEvaluatePipelineHealth_FrontDeskCronSkipsVsOOO(t *testing.T) {
+	now := time.Date(2026, 12, 23, 17, 0, 0, 0, time.UTC)
+	mkVault := func(cur TriggerCursor) string {
+		v := t.TempDir()
+		writeHealthTestDaemon(t, v, DaemonRuntimeState{
+			PID:               os.Getpid(),
+			StartedAt:         now.Add(-6 * time.Hour).Format(time.RFC3339),
+			LastWakeOrStartAt: now.Add(-6 * time.Hour).Format(time.RFC3339),
+			LastCronTickAt:    now.Add(-1 * time.Minute).Format(time.RFC3339),
+		})
+		writeHealthTestTriggers(t, v, `schedules:
+  - id: morning-brief
+    cron: "CRON_TZ=America/Los_Angeles 30 7 * * 1-5"
+    tz_mode: active
+    mode: front_desk_cron
+    tier: routine
+    ignore_idle: true
+    delivery: interrupt
+    skill: morning-brief
+`)
+		if cur.ID != "" {
+			_ = os.MkdirAll(filepath.Join(v, "memory"), 0o700)
+			if err := saveTriggerCursorsUnlocked(v, map[string]TriggerCursor{cur.ID: cur}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return v
+	}
+
+	// 1. Fresh vault with no morning-brief cursor yet -> healthy (0 breaches).
+	if rep := EvaluatePipelineHealth(mkVault(TriggerCursor{}), now); rep.HasBreaches() {
+		t.Fatalf("expected healthy on fresh vault without cursor, got %+v", rep.Breaches)
+	}
+
+	// 2. Unexpected idle_sleep skip (matching observed Dec 22-23 failure) -> warns OBS-2 CRON_SKIPPED.
+	vIdle := mkVault(TriggerCursor{
+		ID:              "morning-brief",
+		LastCheckedAt:   now.Add(-90 * time.Minute).Format(time.RFC3339),
+		LastTriggeredAt: now.Add(-49 * time.Hour).Format(time.RFC3339),
+		LastStatus:      "idle_sleep",
+		SkipsCount:      2,
+	})
+	repIdle := EvaluatePipelineHealth(vIdle, now)
+	if !hasBreachCode(repIdle, "CRON_SKIPPED") {
+		t.Fatalf("expected CRON_SKIPPED breach on morning-brief idle_sleep skip, got %+v", repIdle)
+	}
+
+	// 3. Unexpected front_desk_unavailable skip -> warns OBS-2 CRON_SKIPPED.
+	vNoFD := mkVault(TriggerCursor{
+		ID:               "morning-brief",
+		LastCheckedAt:    now.Add(-30 * time.Minute).Format(time.RFC3339),
+		LastStatus:       "front_desk_unavailable",
+		SkipsCount:       1,
+		ConsecutiveSkips: 1,
+	})
+	if rep := EvaluatePipelineHealth(vNoFD, now); !hasBreachCode(rep, "CRON_SKIPPED") {
+		t.Fatalf("expected CRON_SKIPPED breach on front_desk_unavailable, got %+v", rep)
+	}
+
+	// 4. Intentional out_of_office suppression -> MUST remain healthy (zero false positives on holidays/OOO).
+	vOOO := mkVault(TriggerCursor{
+		ID:               "morning-brief",
+		LastCheckedAt:    now.Add(-90 * time.Minute).Format(time.RFC3339),
+		LastTriggeredAt:  now.Add(-49 * time.Hour).Format(time.RFC3339),
+		LastStatus:       "out_of_office",
+		SkipsCount:       3,
+		ConsecutiveSkips: 3,
+	})
+	if rep := EvaluatePipelineHealth(vOOO, now); rep.HasBreaches() {
+		t.Fatalf("expected ZERO breaches when morning-brief suppressed for out_of_office, got %+v", rep.Breaches)
+	}
+
+	// 5. Recovery run (LastStatus=ok, LastTriggeredAt == LastCheckedAt) -> auto-clears CRON_SKIPPED.
+	vOK := mkVault(TriggerCursor{
+		ID:               "morning-brief",
+		LastCheckedAt:    now.Add(-30 * time.Minute).Format(time.RFC3339),
+		LastTriggeredAt:  now.Add(-30 * time.Minute).Format(time.RFC3339),
+		LastStatus:       "ok",
+		SkipsCount:       2,
+		ConsecutiveSkips: 0,
+	})
+	if rep := EvaluatePipelineHealth(vOK, now); rep.HasBreaches() {
+		t.Fatalf("expected CRON_SKIPPED auto-cleared after successful run, got %+v", rep.Breaches)
+	}
+}
