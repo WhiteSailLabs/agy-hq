@@ -286,6 +286,7 @@ type Card struct {
 	RouteCandidates      []RouteCandidate              `json:"routeCandidates,omitempty"`
 	InFlight             *InFlightInfo                 `json:"inFlight,omitempty"`
 	ActiveTaskSlug       string                        `json:"activeTaskSlug,omitempty"`
+	ActiveTaskLabel      string                        `json:"activeTaskLabel,omitempty"`
 	ActiveTaskConvID     string                        `json:"activeTaskConvId,omitempty"`
 	ActiveTaskStatus     string                        `json:"activeTaskStatus,omitempty"`
 	ActiveTaskTurns      int                           `json:"activeTaskTurns,omitempty"`

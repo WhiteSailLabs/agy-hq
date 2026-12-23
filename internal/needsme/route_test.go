@@ -506,3 +506,63 @@ func TestPhaseC_UnlinkFiledRulesPR5AndOpenSpace(t *testing.T) {
 		t.Fatalf("Phase C checks failed: ask=%v unlink=%v askSpace=%v waitSpace=%v", foundAsk, foundUnlink, foundAskSpace, foundWaitSpace)
 	}
 }
+
+func TestFormatTaskDisplayNameAndPickerLabels(t *testing.T) {
+	cases := []struct {
+		name     string
+		task     kernel.ActiveTask
+		maxRunes int
+		want     string
+	}{
+		{
+			name:     "strips bracket prefix and takeover suffix",
+			task:     kernel.ActiveTask{TaskSlug: "takeover-5d18159a", Title: "[Task:billing] Wholesale Migration & 26-PR Stack (takeover)"},
+			maxRunes: 52,
+			want:     "Wholesale Migration & 26-PR Stack",
+		},
+		{
+			name:     "strips tier/model suffix",
+			task:     kernel.ActiveTask{TaskSlug: "triage-stage2", Title: "[Task:triage] Queue Triage Automation (deep/model-x-high)"},
+			maxRunes: 52,
+			want:     "Queue Triage Automation",
+		},
+		{
+			name:     "falls back to slug when title empty",
+			task:     kernel.ActiveTask{TaskSlug: "auth-v2-cutover", Title: ""},
+			maxRunes: 32,
+			want:     "auth-v2-cutover",
+		},
+		{
+			name:     "truncates compact button label cleanly",
+			task:     kernel.ActiveTask{TaskSlug: "conv-12345678", Title: "[Task:core] Very Long Human Readable Conversation Title For Testing"},
+			maxRunes: 24,
+			want:     "Very Long Human Readabl…",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FormatTaskDisplayName(tc.task, tc.maxRunes); got != tc.want {
+				t.Fatalf("FormatTaskDisplayName(%q, %d) = %q, want %q", tc.task.Title, tc.maxRunes, got, tc.want)
+			}
+		})
+	}
+
+	vaultDir := t.TempDir()
+	now := time.Date(2026, 12, 22, 23, 0, 0, 0, time.UTC)
+	_ = kernel.RegisterTask(vaultDir, kernel.ActiveTask{
+		TaskSlug:       "takeover-deadbeef",
+		Title:          "[Task:billing] Partner Wholesale Migration (takeover)",
+		Kind:           "task",
+		Scope:          "billing",
+		ConversationID: "conv-wholesale",
+		Status:         "active",
+		LastUpdatedAt:  now.Format(time.RFC3339),
+	})
+	v, err := LoadView(vaultDir, now, ViewOptions{DeriveActions: true})
+	if err != nil {
+		t.Fatalf("LoadView: %v", err)
+	}
+	if len(v.EligibleTasks) != 1 || v.EligibleTasks[0].TaskSlug != "takeover-deadbeef" || v.EligibleTasks[0].Label != "Partner Wholesale Migration" {
+		t.Fatalf("expected human picker label for takeover task, got %+v", v.EligibleTasks)
+	}
+}

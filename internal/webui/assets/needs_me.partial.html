@@ -583,7 +583,7 @@
         <span class="nm-chip nm-chip-danger" data-task-notice="overdue_in_task">Overdue · In task</span>
       {{- end}}
       {{- if $card.ActiveTaskSlug}}
-        <button type="button" class="nm-chip nm-chip-info nm-chip-btn" data-in-task="{{$card.ActiveTaskSlug}}" data-hq-action="open-task" data-conv="{{$card.ActiveTaskConvID}}" title="Open started task {{$card.ActiveTaskSlug}}">In task: {{$card.ActiveTaskSlug}}{{if eq $card.ActiveTaskStatus "idle"}} · idle{{end}}{{if gt $card.ActiveTaskTurns 0}} · {{$card.ActiveTaskTurns}}t{{end}}</button>
+        <button type="button" class="nm-chip nm-chip-info nm-chip-btn" data-in-task="{{$card.ActiveTaskSlug}}" data-hq-action="open-task" data-conv="{{$card.ActiveTaskConvID}}" title="Open started task {{if $card.ActiveTaskLabel}}{{$card.ActiveTaskLabel}} ({{$card.ActiveTaskSlug}}){{else}}{{$card.ActiveTaskSlug}}{{end}}">In task: {{if $card.ActiveTaskLabel}}{{$card.ActiveTaskLabel}}{{else}}{{$card.ActiveTaskSlug}}{{end}}{{if eq $card.ActiveTaskStatus "idle"}} · idle{{end}}{{if gt $card.ActiveTaskTurns 0}} · {{$card.ActiveTaskTurns}}t{{end}}</button>
       {{- end}}
       {{- if $card.InFlight}}
         {{- if eq $card.InFlight.Status "failed"}}

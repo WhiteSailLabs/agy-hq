@@ -280,6 +280,7 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 		cc.Body = scrubPathText(c.Body)
 		cc.WhyNow = scrubPathText(c.WhyNow)
 		cc.MatchSummary = scrubPathText(c.MatchSummary)
+		cc.ActiveTaskLabel = scrubPathText(c.ActiveTaskLabel)
 		cc.MuteKey = scrubPathText(c.MuteKey)
 		cc.AbsorbKey = scrubPathText(c.AbsorbKey)
 		if len(c.SignalLabels) > 0 {
@@ -427,6 +428,19 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 		}
 		nmv.Stale = stale
 	}
+	sanitizeEligibleTasks := func(src []needsme.EligibleTaskOption) []needsme.EligibleTaskOption {
+		if len(src) == 0 {
+			return nil
+		}
+		out := make([]needsme.EligibleTaskOption, len(src))
+		for i, et := range src {
+			ce := et
+			ce.Label = scrubPathText(et.Label)
+			out[i] = ce
+		}
+		return out
+	}
+	nmv.EligibleTasks = sanitizeEligibleTasks(in.NeedsMeView.EligibleTasks)
 	nmv.FiledUpdates = sanitizeFiledUpdates(in.NeedsMeView.FiledUpdates)
 	nmv.TaskLinkedCards = sanitizeTaskLinkedCards(in.NeedsMeView.TaskLinkedCards)
 	nmv.ActionFeed = needsme.BuildActionFeed(nmv.SignGroups, nmv.Decide)
@@ -460,10 +474,20 @@ func SanitizeStateForMobile(in DashboardState, vaultDir string, cfg mobile.Confi
 				} else {
 					cm.Summary = scrubPathText(cm.Summary)
 				}
+				if len(m.Candidates) > 0 {
+					cands := make([]needsme.RouteCandidate, len(m.Candidates))
+					for j, c := range m.Candidates {
+						cc := c
+						cc.Label = scrubPathText(c.Label)
+						cands[j] = cc
+					}
+					cm.Candidates = cands
+				}
 				metaCopy[k] = cm
 			}
 			nmCopy.MetaByID = metaCopy
 		}
+		nmCopy.EligibleTasks = sanitizeEligibleTasks(in.NeedsMe.EligibleTasks)
 		nmCopy.FiledUpdates = sanitizeFiledUpdates(in.NeedsMe.FiledUpdates)
 		nmCopy.TaskLinkedCards = sanitizeTaskLinkedCards(in.NeedsMe.TaskLinkedCards)
 		st.NeedsMe = &nmCopy

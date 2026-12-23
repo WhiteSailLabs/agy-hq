@@ -29,11 +29,14 @@ const (
 )
 
 var (
-	reSoftChangeRef = regexp.MustCompile(`\b(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#\d{1,7}|PR\s*#\d{1,7}|#\d{2,7}|[A-Z]{2,10}-\d{1,7})\b`)
-	reRouteToken    = regexp.MustCompile(`[a-z0-9][a-z0-9._-]{2,31}`)
-	reAnchorURL     = regexp.MustCompile(`^url:[a-z0-9.-]+/.+$`)
-	reAnchorChange  = regexp.MustCompile(`^change:[a-z0-9_.-]+:[A-Za-z0-9_./#-]{2,128}$`)
-	reBareDigits    = regexp.MustCompile(`^[0-9]+$`)
+	reSoftChangeRef           = regexp.MustCompile(`\b(?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#\d{1,7}|PR\s*#\d{1,7}|#\d{2,7}|[A-Z]{2,10}-\d{1,7})\b`)
+	reRouteToken              = regexp.MustCompile(`[a-z0-9][a-z0-9._-]{2,31}`)
+	reAnchorURL               = regexp.MustCompile(`^url:[a-z0-9.-]+/.+$`)
+	reAnchorChange            = regexp.MustCompile(`^change:[a-z0-9_.-]+:[A-Za-z0-9_./#-]{2,128}$`)
+	reBareDigits              = regexp.MustCompile(`^[0-9]+$`)
+	reTaskTitleBracketPrefix  = regexp.MustCompile(`(?i)^\[(?:task|subagent):[^\]]+\]\s*`)
+	reTaskTitleModelSuffix    = regexp.MustCompile(`(?i)\s*\((?:quick|routine|standard|heavy|deep-medium|deep)/[^)]+\)$`)
+	reTaskTitleTakeoverSuffix = regexp.MustCompile(`(?i)\s*\(takeover\)$`)
 )
 
 // RouteTargetDecision records whether a specific eligible taskSlug may receive a routed
@@ -379,6 +382,32 @@ var routeStopwords = map[string]bool{
 
 func isRouteStopword(s string) bool { return routeStopwords[s] }
 
+// FormatTaskDisplayName derives a clean human-readable display name from ActiveTask.Title
+// (stripping leading `[Task:<scope>]` prefixes and trailing `(takeover)` / `(tier/model)` tags),
+// falling back to TaskSlug when Title is empty.
+func FormatTaskDisplayName(tk kernel.ActiveTask, maxRunes int) string {
+	s := strings.TrimSpace(tk.Title)
+	if s != "" {
+		s = reTaskTitleBracketPrefix.ReplaceAllString(s, "")
+		for i := 0; i < 2; i++ {
+			next := reTaskTitleModelSuffix.ReplaceAllString(s, "")
+			next = reTaskTitleTakeoverSuffix.ReplaceAllString(next, "")
+			if next == s {
+				break
+			}
+			s = next
+		}
+		s = strings.Join(strings.Fields(s), " ")
+	}
+	if s == "" {
+		s = strings.TrimSpace(tk.TaskSlug)
+	}
+	if maxRunes > 0 {
+		return store.TruncateRunesWithSuffix(s, maxRunes, "…")
+	}
+	return s
+}
+
 func displayTaskLabel(et *eligibleTask) string {
 	if et == nil {
 		return ""
@@ -386,7 +415,17 @@ func displayTaskLabel(et *eligibleTask) string {
 	if et.isReader || et.tainted {
 		return "review thread"
 	}
-	return store.TruncateRunesWithSuffix(et.slug, 28, "…")
+	return FormatTaskDisplayName(et.task, 32)
+}
+
+func displayTaskPickerLabel(et *eligibleTask) string {
+	if et == nil {
+		return ""
+	}
+	if et.isReader || et.tainted {
+		return "review thread"
+	}
+	return FormatTaskDisplayName(et.task, 52)
 }
 
 // FindReusableThreadReader locates the most recently updated live eligible side reader
@@ -544,7 +583,7 @@ func (idx *routeIndex) softMatches(it outbox.OutboxItem) []RouteCandidate {
 	for _, h := range list {
 		out = append(out, RouteCandidate{
 			TaskSlug:      h.et.slug,
-			Label:         displayTaskLabel(h.et),
+			Label:         displayTaskPickerLabel(h.et),
 			Tier:          "soft",
 			Mode:          "popover_note",
 			Reason:        h.reason,
@@ -814,7 +853,7 @@ func (idx *routeIndex) planItem(
 					hardHits = append(hardHits, anchorHit{et: et, anchor: threadAnchor, reason: "pinned thread (idle >72h)", tier: "hard"})
 				default:
 					decayedSoft = append(decayedSoft, RouteCandidate{
-						TaskSlug: et.slug, Label: displayTaskLabel(et), Tier: "soft", Mode: untaintedMode,
+						TaskSlug: et.slug, Label: displayTaskPickerLabel(et), Tier: "soft", Mode: untaintedMode,
 						Reason: "pinned thread (idle >14d)", Anchor: threadAnchor,
 						IdleSinceAt: et.task.LastUpdatedAt, IdleDecayed: true, LastUpdatedAt: et.task.LastUpdatedAt,
 					})
@@ -839,13 +878,13 @@ func (idx *routeIndex) planItem(
 			hardHits = append(hardHits, anchorHit{et: et, anchor: anchor, reason: reason, tier: "hard"})
 		case "soft":
 			decayedSoft = append(decayedSoft, RouteCandidate{
-				TaskSlug: et.slug, Label: displayTaskLabel(et), Tier: "soft", Mode: untaintedMode,
+				TaskSlug: et.slug, Label: displayTaskPickerLabel(et), Tier: "soft", Mode: untaintedMode,
 				Reason: reason + " (idle >72h)", Anchor: anchor,
 				IdleSinceAt: et.task.LastUpdatedAt, IdleDecayed: true, LastUpdatedAt: et.task.LastUpdatedAt,
 			})
 		default:
 			decayedSoft = append(decayedSoft, RouteCandidate{
-				TaskSlug: et.slug, Label: displayTaskLabel(et), Tier: "soft", Mode: untaintedMode,
+				TaskSlug: et.slug, Label: displayTaskPickerLabel(et), Tier: "soft", Mode: untaintedMode,
 				Reason: reason + " (idle >14d)", Anchor: anchor,
 				IdleSinceAt: et.task.LastUpdatedAt, IdleDecayed: true, LastUpdatedAt: et.task.LastUpdatedAt,
 			})
@@ -938,7 +977,7 @@ func (idx *routeIndex) planItem(
 	var cands []RouteCandidate
 	for _, h := range pinnedHits {
 		cands = append(cands, RouteCandidate{
-			TaskSlug: h.et.slug, Label: displayTaskLabel(h.et), Tier: "pinned", Mode: untaintedMode,
+			TaskSlug: h.et.slug, Label: displayTaskPickerLabel(h.et), Tier: "pinned", Mode: untaintedMode,
 			Reason: h.reason, Anchor: h.anchor, IdleSinceAt: h.et.task.LastUpdatedAt, LastUpdatedAt: h.et.task.LastUpdatedAt,
 		})
 		if d, ok := plan.AllowedTargets[h.et.slug]; ok {
@@ -948,7 +987,7 @@ func (idx *routeIndex) planItem(
 	}
 	for _, h := range hardHits {
 		cands = append(cands, RouteCandidate{
-			TaskSlug: h.et.slug, Label: displayTaskLabel(h.et), Tier: "hard", Mode: untaintedMode,
+			TaskSlug: h.et.slug, Label: displayTaskPickerLabel(h.et), Tier: "hard", Mode: untaintedMode,
 			Reason: h.reason, Anchor: h.anchor, IdleSinceAt: h.et.task.LastUpdatedAt, IdleDecayed: h.et.idleOver72h, LastUpdatedAt: h.et.task.LastUpdatedAt,
 		})
 		if d, ok := plan.AllowedTargets[h.et.slug]; ok {
@@ -1091,7 +1130,7 @@ func (idx *routeIndex) planItem(
 	if !hasVisibleMutate && len(softHits) > 0 {
 		top := softHits[0]
 		plan.Overflow = append(plan.Overflow, CardAction{
-			Verb: "route_to_task", Label: "Send to " + top.Label + "…", Slot: "overflow",
+			Verb: "route_to_task", Label: "Send to " + store.TruncateRunesWithSuffix(top.Label, 32, "…") + "…", Slot: "overflow",
 			Class: "mutate", Origin: "derived", Mode: top.Mode, Tier: "soft",
 			TargetSlug: top.TaskSlug, TargetKey: it.ID,
 		})
@@ -1138,7 +1177,7 @@ func deriveViewRouting(
 	for _, et := range idx.untainted {
 		view.EligibleTasks = append(view.EligibleTasks, EligibleTaskOption{
 			TaskSlug:      et.slug,
-			Label:         displayTaskLabel(et),
+			Label:         displayTaskPickerLabel(et),
 			Scope:         et.task.EffectiveScope(),
 			Status:        et.status,
 			LastUpdatedAt: et.task.LastUpdatedAt,
@@ -1148,7 +1187,7 @@ func deriveViewRouting(
 	for _, et := range idx.readers {
 		view.EligibleTasks = append(view.EligibleTasks, EligibleTaskOption{
 			TaskSlug:      et.slug,
-			Label:         displayTaskLabel(et),
+			Label:         displayTaskPickerLabel(et),
 			Scope:         et.task.EffectiveScope(),
 			Status:        et.status,
 			IsReader:      true,
@@ -1254,8 +1293,11 @@ func deriveViewRouting(
 		for ci := range cards {
 			card := &cards[ci]
 			startedTask := FindActiveSpawnedTask(tasks, tl, card.ID, now)
+			startedLabel := ""
 			if startedTask != nil {
+				startedLabel = FormatTaskDisplayName(*startedTask, 32)
 				card.ActiveTaskSlug = startedTask.TaskSlug
+				card.ActiveTaskLabel = startedLabel
 				card.ActiveTaskConvID = startedTask.ConversationID
 				card.ActiveTaskStatus = startedTask.EffectiveStatus(now)
 				card.ActiveTaskTurns = startedTask.TurnCount
@@ -1313,7 +1355,7 @@ func deriveViewRouting(
 					rebuilt = append(rebuilt, startTaskAction(card.ID, "allow_another", "overflow", "Start another task"))
 					rebuilt = append(rebuilt, ovf...)
 					card.Actions = rebuilt
-					card.MatchSummary = "started task (" + startedTask.TaskSlug + ")"
+					card.MatchSummary = "started task (" + startedLabel + ")"
 					card.MatchedSlug = startedTask.TaskSlug
 				} else {
 					wsSlug := strings.TrimSpace(card.Workspace.WriterTask)
@@ -1413,7 +1455,7 @@ func deriveViewRouting(
 					rebuilt = append(rebuilt, startTaskAction(card.ID, "allow_another", "overflow", "Start another task"))
 					rebuilt = append(rebuilt, ovf...)
 					card.Actions = rebuilt
-					card.MatchSummary = "started task (" + startedTask.TaskSlug + ")"
+					card.MatchSummary = "started task (" + startedLabel + ")"
 					card.MatchedSlug = startedTask.TaskSlug
 				} else if card.TaskNotice == TaskNoticeArchivedNoReply {
 					// Archived unengaged task on wait card: Primary = Done (mark_replied), Secondary = Start task.
@@ -1612,13 +1654,13 @@ func deriveViewRouting(
 					}
 
 				case startedTask != nil && card.TaskNotice == TaskNoticeNewUpdate:
-					// RFC-0046 §4.2 Re-promoted 1:1 card with new inbound reply: Primary = Send update to <slug>, Secondary = Open task.
+					// RFC-0046 §4.2 Re-promoted 1:1 card with new inbound reply: Primary = Send update to <task>, Secondary = Open task.
 					routeMode := "direct"
 					if it.Tainted {
 						routeMode = "popover_note"
 					}
 					primaryAct = CardAction{
-						Verb: "route_to_task", Label: "Send update to " + startedTask.TaskSlug, Slot: "primary",
+						Verb: "route_to_task", Label: "Send update to " + startedLabel, Slot: "primary",
 						Class: "mutate", Origin: "derived", Mode: routeMode, Tier: "pinned",
 						TargetSlug: startedTask.TaskSlug, TargetKey: it.ID,
 					}
@@ -1646,7 +1688,7 @@ func deriveViewRouting(
 					}
 					addOvfUnique(startTaskAction(it.ID, "allow_another", "overflow", "Start another task"))
 					if card.MatchSummary == "" {
-						card.MatchSummary = "started task (" + startedTask.TaskSlug + ")"
+						card.MatchSummary = "started task (" + startedLabel + ")"
 						card.MatchedSlug = startedTask.TaskSlug
 					}
 
@@ -1669,7 +1711,7 @@ func deriveViewRouting(
 						routeMode = "popover_note"
 					}
 					addOvfUnique(CardAction{
-						Verb: "route_to_task", Label: "Send note to " + startedTask.TaskSlug, Slot: "overflow",
+						Verb: "route_to_task", Label: "Send note to " + startedLabel, Slot: "overflow",
 						Class: "mutate", Origin: "derived", Mode: routeMode, Tier: "pinned",
 						TargetSlug: startedTask.TaskSlug, TargetKey: it.ID,
 					})
@@ -1688,7 +1730,7 @@ func deriveViewRouting(
 					}
 					addOvfUnique(startTaskAction(it.ID, "allow_another", "overflow", "Start another task"))
 					if card.MatchSummary == "" {
-						card.MatchSummary = "started task (" + startedTask.TaskSlug + ")"
+						card.MatchSummary = "started task (" + startedLabel + ")"
 						card.MatchedSlug = startedTask.TaskSlug
 					}
 

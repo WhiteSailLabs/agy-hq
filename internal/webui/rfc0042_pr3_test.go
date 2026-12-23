@@ -190,8 +190,8 @@ func TestRFC0042_PR3_StartTaskAirGapReverseTemplatesIdempotencyAndOpenThreadReje
 		t.Fatalf("expected auto-pin for anchor %q, got pins=%+v", anchor, tl.Pins)
 	}
 	st := loadState(vaultDir, "")
-	if !strings.Contains(st.NeedsMeHTML, "In task: "+pinSlug(tl.Pins[anchor])) || !strings.Contains(st.NeedsMeHTML, ">Open task</button>") {
-		t.Fatalf("expected rendered In task badge and Open task primary button in NeedsMeHTML")
+	if !strings.Contains(st.NeedsMeHTML, `data-in-task="`+pinSlug(tl.Pins[anchor])+`"`) || !strings.Contains(st.NeedsMeHTML, "In task: Review PR and verify issue") || !strings.Contains(st.NeedsMeHTML, ">Open task</button>") {
+		t.Fatalf("expected rendered In task badge (human title + slug data attr) and Open task primary button in NeedsMeHTML")
 	}
 
 	// 5. Sequential double-click without allowAnother -> 409 already_started (zero duplicate spawn!).

@@ -2728,8 +2728,28 @@ function discardWarnBannerHTML(discardProposalIds) {
   return '<div class="nm-discard-warn" data-discard-warn="1">⚠ Discards ' + (n === 1 ? 'pending draft' : ('all ' + n + ' pending drafts')) + ' upon submit (only after success).</div>';
 }
 
-async function submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, forceResend, refIndices, discardProposalIds) {
+function taskLabelForSlug(slug, fallbackLabel) {
+  if (fallbackLabel && String(fallbackLabel).trim()) return String(fallbackLabel).trim();
+  const s = String(slug || '').trim();
+  if (!s) return '';
+  const nm = (latestState && latestState.needsMe) || {};
+  const elig = Array.isArray(nm.eligibleTasks) ? nm.eligibleTasks : [];
+  for (let i = 0; i < elig.length; i++) {
+    if (elig[i] && elig[i].taskSlug === s && elig[i].label) return elig[i].label;
+  }
+  const tasks = (latestState && Array.isArray(latestState.tasks)) ? latestState.tasks : [];
+  for (let i = 0; i < tasks.length; i++) {
+    if (tasks[i] && tasks[i].taskSlug === s && tasks[i].title) {
+      const cleaned = String(tasks[i].title).replace(/^\[(?:task|subagent):[^\]]+\]\s*/i, '').replace(/\s*\(takeover\)$/i, '').trim();
+      if (cleaned) return cleaned;
+    }
+  }
+  return s;
+}
+
+async function submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, forceResend, refIndices, discardProposalIds, taskLabel) {
   const discards = Array.isArray(discardProposalIds) ? discardProposalIds.filter(Boolean) : [];
+  const dispLabel = taskLabelForSlug(taskSlug, taskLabel);
   try {
     const payload = {
       id: id,
@@ -2748,13 +2768,13 @@ async function submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, 
     const r = await postRouteJSON(payload);
     const d = r.data || {};
     if (r.status === 422 && d.code === 'note_required') {
-      openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discards, forceResend);
+      openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discards, forceResend, dispLabel);
       return;
     }
     if ((r.status === 409 || r.status === 503) && d.code === 'unknown_delivery') {
       await refreshState();
-      hqInlineConfirm(anchorBtn, 'Previous delivery to ' + taskSlug + ' had an unknown outcome. Check the target task before sending again.', 'Send again', () => {
-        submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, true, refIndices, discards);
+      hqInlineConfirm(anchorBtn, 'Previous delivery to ' + dispLabel + ' had an unknown outcome. Check the target task before sending again.', 'Send again', () => {
+        submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, true, refIndices, discards, dispLabel);
       });
       return;
     }
@@ -2772,11 +2792,11 @@ async function submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, 
     if (cardEl) unpinCard(cardEl);
     closeInlinePopover();
     if (d.alreadyRouted) {
-      showFlash('Already sent to ' + taskSlug, false);
+      showFlash('Already sent to ' + dispLabel, false);
       await refreshState();
       return;
     }
-    const msg = d.message || (d.cardKept ? ('Sent to ' + taskSlug + ' (card kept open — new update)') : ('Sent to ' + taskSlug));
+    const msg = d.message || (d.cardKept ? ('Sent to ' + dispLabel + ' (card kept open — new update)') : ('Sent to ' + dispLabel));
     await refreshState();
     if (!d.cardKept) {
       showUndoToast(
@@ -2804,14 +2824,16 @@ const HQ_START_INTENT_CHIPS = [
   { label: 'Plan fix', text: 'Investigate the selected issue in the workspace and propose an implementation plan before making edits.' }
 ];
 
-function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discardProposalIds, forceResend) {
+function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discardProposalIds, forceResend, taskLabel) {
   const discards = Array.isArray(discardProposalIds) ? discardProposalIds.filter(Boolean) : [];
+  const dispLabel = taskLabelForSlug(taskSlug, taskLabel);
+  const shortLabel = dispLabel.length > 36 ? (dispLabel.slice(0, 35) + '…') : dispLabel;
   const meta = getNeedsMeMeta(id);
   const summary = String(meta.summary || '').trim();
   const refs = Array.isArray(meta.startTaskRefs) ? meta.startTaskRefs : [];
   const rev = Number(itemRev) || Number(meta.itemRev) || 1;
   mountInlinePopover(anchorBtn, (pop) => {
-    const hdr = '<div><strong>Send note to <code>' + escapeHTML(taskSlug) + '</code></strong></div>' + discardWarnBannerHTML(discards);
+    const hdr = '<div title="Task slug: ' + escapeHTML(taskSlug) + '"><strong>Send note to ' + escapeHTML(dispLabel) + '</strong></div>' + discardWarnBannerHTML(discards);
     const refBox = summary
       ? ('<div class="nm-route-unverified"><div><strong>' + (meta.tainted ? 'Unverified external summary (not sent)' : 'Card summary (not sent)') + '</strong></div><div>' + escapeHTML(summary) + '</div></div>')
       : '';
@@ -2826,13 +2848,13 @@ function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discardPro
       '</div>';
     // Strictly empty textarea — never prefill from untrusted item content (RFC-0040 RT-1).
     pop.innerHTML = hdr + refBox + intentHtml +
-      '<textarea maxlength="500" data-route-note="1" placeholder="Write or pick a quick intent to send to ' + escapeHTML(taskSlug) + '…"></textarea>' +
+      '<textarea maxlength="500" data-route-note="1" placeholder="Write or pick a quick intent to send to ' + escapeHTML(shortLabel) + '…"></textarea>' +
       '<div class="nm-route-hint"><span>Only your note + checked whitelisted refs are sent. Queued strictly WhenIdle.</span><span data-route-count="1">0/500</span></div>' +
       refsHtml +
       '<div class="pop-actions">' +
       (meta.tainted ? '<button type="button" class="btn btn-ghost btn-sm" data-route-side="1">Safe reader</button>' : '') +
       '<button type="button" class="btn btn-secondary btn-sm" data-route-cancel="1">Cancel</button>' +
-      '<button type="button" class="btn btn-primary-nm btn-sm" data-route-send="1">Send to ' + escapeHTML(taskSlug) + '</button>' +
+      '<button type="button" class="btn btn-primary-nm btn-sm" data-route-send="1">Send to ' + escapeHTML(shortLabel) + '</button>' +
       '</div>';
     const ta = pop.querySelector('[data-route-note]');
     const cnt = pop.querySelector('[data-route-count]');
@@ -2867,7 +2889,7 @@ function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discardPro
           e.preventDefault();
           const v = ta.value.trim();
           if (!v) { showFlash('Write a short note before sending.', true); ta.focus(); return; }
-          submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, Boolean(forceResend), collectRefs(), discards);
+          submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, Boolean(forceResend), collectRefs(), discards, dispLabel);
         }
       });
     }
@@ -2877,7 +2899,7 @@ function openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discardPro
     pop.querySelector('[data-route-send]').addEventListener('click', () => {
       const v = ta ? ta.value.trim() : '';
       if (!v) { showFlash('Write a short note before sending.', true); if (ta) ta.focus(); return; }
-      submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, Boolean(forceResend), collectRefs(), discards);
+      submitRouteRequest(anchorBtn, id, rev, taskSlug, verb, v, Boolean(forceResend), collectRefs(), discards, dispLabel);
     });
   });
 }
@@ -2909,13 +2931,15 @@ async function openRoutePickerPopover(anchorBtn, id, itemRev, discardProposalIds
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'nm-menu-item nm-route-opt';
-      b.innerHTML = '<span><strong>' + escapeHTML(label || slug) + '</strong>' + (sub ? (' <span class="muted">· ' + escapeHTML(sub) + '</span>') : '') + '</span>' +
+      const disp = label || slug;
+      b.title = disp !== slug ? (disp + ' (' + slug + ')') : slug;
+      b.innerHTML = '<span><strong>' + escapeHTML(disp) + '</strong>' + (sub ? (' <span class="muted">· ' + escapeHTML(sub) + '</span>') : '') + '</span>' +
         (tier ? ('<span class="badge ' + ((tier === 'pinned' || tier === 'hard') ? 'badge-info' : 'badge-warn') + '">' + escapeHTML(tier) + '</span>') : '');
       b.addEventListener('click', () => {
         if (mode === 'direct') {
-          submitRouteRequest(anchorBtn, id, rev, slug, 'route_pick', '', false, [], discards);
+          submitRouteRequest(anchorBtn, id, rev, slug, 'route_pick', '', false, [], discards, disp);
         } else {
-          openRouteNotePopover(anchorBtn, id, rev, slug, 'route_pick', discards);
+          openRouteNotePopover(anchorBtn, id, rev, slug, 'route_pick', discards, false, disp);
         }
       });
       return b;

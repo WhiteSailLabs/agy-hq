@@ -153,6 +153,7 @@ func partitionCardTaskStates(
 					return
 				}
 				c.ActiveTaskSlug = startedTask.TaskSlug
+				c.ActiveTaskLabel = FormatTaskDisplayName(*startedTask, 32)
 				c.ActiveTaskConvID = startedTask.ConversationID
 				c.ActiveTaskStatus = startedTask.EffectiveStatus(now)
 				c.ActiveTaskTurns = startedTask.TurnCount
@@ -219,6 +220,10 @@ func cardTaskDigestSeed(card Card) string {
 	var b strings.Builder
 	if slug := strings.TrimSpace(card.ActiveTaskSlug); slug != "" {
 		b.WriteString(slug)
+		if lbl := strings.TrimSpace(card.ActiveTaskLabel); lbl != "" && lbl != slug {
+			b.WriteByte('|')
+			b.WriteString(lbl)
+		}
 		b.WriteByte('|')
 		b.WriteString(card.ActiveTaskStatus)
 		b.WriteByte('|')
