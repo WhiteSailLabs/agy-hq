@@ -564,10 +564,11 @@ func turnErrorCount(rec vault.JournalRecord) int {
 }
 
 func conversationGrossTokens(obsIdx *obs.ObsIndex, convID string) int64 {
-	if obsIdx == nil || convID == "" {
+	normCID := strings.ToLower(strings.TrimSpace(convID))
+	if obsIdx == nil || normCID == "" {
 		return 0
 	}
-	if cm, ok := obsIdx.Conversations[convID]; ok {
+	if cm, ok := obsIdx.Conversations[normCID]; ok {
 		if cm.Self.GrossTokens > 0 {
 			return cm.Self.GrossTokens
 		}
