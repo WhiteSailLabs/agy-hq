@@ -1925,6 +1925,14 @@ func EvaluateCommandForSession(pol PolicyConfig, checkLine string, isAutoOrTaint
 	if stripped && strings.TrimSpace(evalLine) == "" {
 		return EvalDecision{Gated: false}
 	}
+	if !isAutoOrTainted {
+		if filtered, ok := filterInteractiveAgentAPIMessageSegments(evalLine); ok {
+			evalLine = filtered
+			if strings.TrimSpace(evalLine) == "" {
+				return EvalDecision{Gated: false}
+			}
+		}
+	}
 	normLine := normalizeCommandForRuleMatch(evalLine)
 	for i := range pol.Rules {
 		r := &pol.Rules[i]

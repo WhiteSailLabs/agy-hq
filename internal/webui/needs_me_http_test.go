@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -198,5 +199,59 @@ func TestProposalDecisionReconcilesReadyAutoTasks(t *testing.T) {
 	}
 	if st := statusOf("auto-app"); st != "archived" {
 		t.Fatalf("expected auto-app archived immediately after approve, got %q", st)
+	}
+}
+
+func TestHandleApproveProposalPost_FailedExecutionNotAlreadyApprovedOnStaleRetry(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Now().UTC()
+
+	// 1. Live execution failure returns HTTP 500 and is NOT treated as alreadyApproved on stale retry.
+	pFail, err := approvals.CreateWithOptions(vaultDir, approvals.CreateOptions{
+		ActionType:  "connector_offer",
+		Summary:     "Failing send",
+		CommandArgv: []string{"/bin/sh", "-c", "echo 'empty value for required parameter to' >&2; exit 1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res1 := handleApproveProposalPost(vaultDir, postActionPayload{ID: pFail.ID, SHA256: pFail.SHA256})
+	if res1.OK || res1.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on failed execution, got %+v", res1)
+	}
+	if isProposalAlreadyApproved(vaultDir, pFail.ID) {
+		t.Fatalf("failed execution must NEVER satisfy isProposalAlreadyApproved")
+	}
+	resStale := handleApproveProposalPost(vaultDir, postActionPayload{ID: pFail.ID, SHA256: pFail.SHA256})
+	if resStale.OK || resStale.StatusCode != http.StatusConflict {
+		t.Fatalf("stale retry of failed proposal must return 409 Conflict (never 200), got %+v", resStale)
+	}
+
+	// 2. Legacy intervention record with Decision="approved" and non-empty Error MUST ALSO return 409 (never 200).
+	legacyID := "prop-1798046664-legacyfail01"
+	legacySHA := strings.Repeat("a", 64)
+	rec := approvals.InterventionRecord{
+		Timestamp: now.Format(time.RFC3339),
+		Decision:  "approved",
+		Error:     "exit status 1",
+		Output:    `empty value for required parameter "to"`,
+		Proposal:  approvals.Proposal{ID: legacyID, SHA256: legacySHA, Status: "approved"},
+	}
+	b, _ := json.Marshal(rec)
+	logPath := filepath.Join(vaultDir, "memory", "interventions.jsonl")
+	_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write(append(b, '\n'))
+	_ = f.Close()
+
+	if isProposalAlreadyApproved(vaultDir, legacyID) {
+		t.Fatalf("legacy approved record with non-empty Error must NEVER satisfy isProposalAlreadyApproved")
+	}
+	resLegacy := handleApproveProposalPost(vaultDir, postActionPayload{ID: legacyID, SHA256: legacySHA})
+	if resLegacy.OK || resLegacy.StatusCode != http.StatusConflict {
+		t.Fatalf("stale retry of legacy failed proposal must return 409 Conflict, got %+v", resLegacy)
 	}
 }

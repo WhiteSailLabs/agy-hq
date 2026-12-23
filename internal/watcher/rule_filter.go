@@ -529,7 +529,7 @@ func loadCorroborationSnapshot(vaultDir string, now time.Time) *corroborationSna
 	if recs, err := approvals.LoadInterventions(vaultDir); err == nil && len(recs) > 0 {
 		for i := len(recs) - 1; i >= 0; i-- {
 			rec := recs[i]
-			if rec.Decision != "approved" {
+			if rec.Decision != "approved" || strings.TrimSpace(rec.Error) != "" {
 				continue
 			}
 			c := strings.ToLower(strings.TrimSpace(rec.Proposal.TargetConnector))
@@ -732,7 +732,7 @@ func checkInterventionCorroboration(vaultDir, conn, acct, normTK string, proposa
 	propSet := sliceSet(proposalIDs)
 	for i := len(recs) - 1; i >= 0; i-- {
 		rec := recs[i]
-		if rec.Decision != "approved" {
+		if rec.Decision != "approved" || strings.TrimSpace(rec.Error) != "" {
 			continue
 		}
 		if !strings.EqualFold(strings.TrimSpace(rec.Proposal.TargetConnector), conn) {

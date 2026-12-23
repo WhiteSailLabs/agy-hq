@@ -892,7 +892,16 @@ func executeClaimedProposal(vaultDir string, prop Proposal, verifiedPayload []by
 
 	var cmd *exec.Cmd
 	var pipeReader *os.File
-	if len(prop.CommandArgv) > 0 && strings.TrimSpace(prop.CommandArgv[0]) != "" {
+	if binTok, apiArgs, unsetVars, isAgentAPI := parseStrictAgentAPIProposal(prop); isAgentAPI {
+		var rawAddr, csrfTok, agentAPIExe string
+		hasLS := false
+		if RegisteredLSEnvProvider != nil {
+			rawAddr, csrfTok, agentAPIExe, hasLS = RegisteredLSEnvProvider(vaultDir)
+		}
+		binPath := resolveAgentAPIExecPath(binTok, agentAPIExe)
+		cmd = exec.CommandContext(execCtx, binPath, apiArgs...)
+		cmd.Env = buildAgentAPIApprovalEnv(vaultDir, unsetVars, rawAddr, csrfTok, agentAPIExe, hasLS)
+	} else if len(prop.CommandArgv) > 0 && strings.TrimSpace(prop.CommandArgv[0]) != "" {
 		argv := append([]string(nil), prop.CommandArgv...)
 		if needsPayloadPipe {
 			pr, pw, pErr := os.Pipe()
@@ -913,13 +922,14 @@ func executeClaimedProposal(vaultDir string, prop Proposal, verifiedPayload []by
 		if pipeReader != nil {
 			cmd.ExtraFiles = []*os.File{pipeReader}
 		}
+		cmd.Env = SanitizedApprovalEnv(vaultDir)
 	} else {
 		cmd = exec.CommandContext(execCtx, "sh", "-c", prop.Command)
+		cmd.Env = SanitizedApprovalEnv(vaultDir)
 	}
 	if prop.WorkDir != "" {
 		cmd.Dir = prop.WorkDir
 	}
-	cmd.Env = SanitizedApprovalEnv(vaultDir)
 	if shouldMintWorkspaceExecCap(prop) {
 		execID, execTok, execCapPath, capErr := mintWorkspaceExecCap(vaultDir, prop, defaultApprovalExecTimeout+30*time.Second)
 		if capErr != nil {
@@ -942,10 +952,16 @@ func executeClaimedProposal(vaultDir string, prop Proposal, verifiedPayload []by
 	cleanupForwardTempDir(prop)
 	output := string(outBytes)
 
-	prop.Status = "approved"
+	decision := "approved"
+	if execErr != nil {
+		prop.Status = "failed"
+		decision = "execution_failed"
+	} else {
+		prop.Status = "approved"
+	}
 	rec := InterventionRecord{
 		Timestamp: now.Format(time.RFC3339),
-		Decision:  "approved",
+		Decision:  decision,
 		Proposal:  prop,
 		Output:    output,
 	}
@@ -955,7 +971,7 @@ func executeClaimedProposal(vaultDir string, prop Proposal, verifiedPayload []by
 	appendIntervention(vaultDir, rec)
 
 	if prop.ResumeOnDecide && strings.TrimSpace(prop.ConversationID) != "" {
-		enqueueApprovalDecisionEvent(vaultDir, prop, "approved", output, execErr, now)
+		enqueueApprovalDecisionEvent(vaultDir, prop, decision, output, execErr, now)
 	}
 	return output, execErr
 }
@@ -1078,8 +1094,12 @@ func enqueueApprovalDecisionEvent(vaultDir string, prop Proposal, decision, deta
 		snippet = string(runes[:600]) + "..."
 	}
 	var prompt strings.Builder
-	if decision == "approved" {
-		prompt.WriteString(fmt.Sprintf("[Deferred Proposal Approved & Executed: `%s` (%s)]\n", prop.ID, prop.ActionType))
+	if decision == "approved" || decision == "execution_failed" {
+		if decision == "execution_failed" {
+			prompt.WriteString(fmt.Sprintf("[Deferred Proposal Approved but Execution Failed: `%s` (%s)]\n", prop.ID, prop.ActionType))
+		} else {
+			prompt.WriteString(fmt.Sprintf("[Deferred Proposal Approved & Executed: `%s` (%s)]\n", prop.ID, prop.ActionType))
+		}
 		prompt.WriteString(fmt.Sprintf("- Summary: %s\n", prop.Summary))
 		if execErr != nil {
 			prompt.WriteString(fmt.Sprintf("- Execution Error: %v\n", execErr))
@@ -1108,8 +1128,11 @@ func enqueueApprovalDecisionEvent(vaultDir string, prop Proposal, decision, deta
 	}
 
 	decisionLabel := "Rejected"
-	if decision == "approved" {
+	switch decision {
+	case "approved":
 		decisionLabel = "Approved"
+	case "execution_failed":
+		decisionLabel = "Execution Failed"
 	}
 	_, _, _ = events.Enqueue(vaultDir, events.Event{
 		Source:    "approval_decided",

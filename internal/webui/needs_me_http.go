@@ -169,11 +169,41 @@ func isProposalAlreadyApproved(vaultDir, id string) bool {
 		return false
 	}
 	for i := len(recs) - 1; i >= 0; i-- {
-		if strings.TrimSpace(recs[i].Proposal.ID) == id && recs[i].Decision == "approved" {
+		if strings.TrimSpace(recs[i].Proposal.ID) == id &&
+			strings.EqualFold(strings.TrimSpace(recs[i].Decision), "approved") &&
+			strings.TrimSpace(recs[i].Error) == "" {
 			return true
 		}
 	}
 	return false
+}
+
+func findFailedProposalExecution(vaultDir, id string) (string, bool) {
+	recs, err := approvals.LoadInterventions(vaultDir)
+	if err != nil {
+		return "", false
+	}
+	for i := len(recs) - 1; i >= 0; i-- {
+		if strings.TrimSpace(recs[i].Proposal.ID) != id {
+			continue
+		}
+		dec := strings.ToLower(strings.TrimSpace(recs[i].Decision))
+		if dec == "execution_failed" || dec == "failed" || (dec == "approved" && strings.TrimSpace(recs[i].Error) != "") {
+			detail := strings.TrimSpace(recs[i].Error)
+			if out := strings.TrimSpace(recs[i].Output); out != "" {
+				if len(out) > 200 {
+					out = out[:200] + "..."
+				}
+				if detail != "" {
+					detail += ": " + out
+				} else {
+					detail = out
+				}
+			}
+			return detail, true
+		}
+	}
+	return "", false
 }
 
 func handleApproveProposalPost(vaultDir string, p postActionPayload) csrfPostResult {
@@ -214,14 +244,30 @@ func finishApproveProposalPost(vaultDir, rawID string, run func(id string) (stri
 		msg := fmt.Sprintf("Error approving %s: %v", id, err)
 		return csrfPostResult{OK: false, StatusCode: http.StatusBadRequest, Message: msg, ErrMsg: err.Error(), Extra: map[string]interface{}{"output": out}}
 	}
-	if (errors.Is(err, approvals.ErrApprovalNotFound) || errors.Is(err, approvals.ErrApprovalConflict)) && isProposalAlreadyApproved(vaultDir, id) {
-		_, _ = outbox.ReconcileSettledProposals(vaultDir, time.Now())
-		return csrfPostResult{
-			OK:             true,
-			StatusCode:     http.StatusOK,
-			Message:        fmt.Sprintf("Proposal %s was already approved", id),
-			SyncOnConflict: true,
-			Extra:          map[string]interface{}{"alreadyApproved": true, "output": out},
+	if errors.Is(err, approvals.ErrApprovalNotFound) || errors.Is(err, approvals.ErrApprovalConflict) {
+		if isProposalAlreadyApproved(vaultDir, id) {
+			_, _ = outbox.ReconcileSettledProposals(vaultDir, time.Now())
+			return csrfPostResult{
+				OK:             true,
+				StatusCode:     http.StatusOK,
+				Message:        fmt.Sprintf("Proposal %s was already approved", id),
+				SyncOnConflict: true,
+				Extra:          map[string]interface{}{"alreadyApproved": true, "output": out},
+			}
+		}
+		if failDetail, failed := findFailedProposalExecution(vaultDir, id); failed {
+			errText := fmt.Sprintf("proposal %s previously failed execution", id)
+			if failDetail != "" {
+				errText += " (" + failDetail + ")"
+			}
+			return csrfPostResult{
+				OK:             false,
+				StatusCode:     http.StatusConflict,
+				Message:        errText,
+				ErrMsg:         errText,
+				SyncOnConflict: true,
+				Extra:          map[string]interface{}{"conflict": true, "executionFailed": true, "output": out},
+			}
 		}
 	}
 	status := http.StatusConflict
@@ -235,13 +281,15 @@ func finishApproveProposalPost(vaultDir, rawID string, run func(id string) (stri
 	extra := map[string]interface{}{"output": out}
 	if status == http.StatusConflict {
 		extra["conflict"] = true
+	} else {
+		extra["executionFailed"] = true
 	}
 	return csrfPostResult{
 		OK:             false,
 		StatusCode:     status,
 		Message:        msg,
 		ErrMsg:         err.Error(),
-		SyncOnConflict: status == http.StatusConflict,
+		SyncOnConflict: true,
 		Extra:          extra,
 	}
 }

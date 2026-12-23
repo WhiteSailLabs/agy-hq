@@ -88,8 +88,14 @@ func authorizeSelfTaintRead(
 		if tk, ok := kernel.FindTaskByConversationID(vaultDir, convID); ok && tk.EffectiveKind() == "task" {
 			return nil, "", errors.New("--brief-reader-token cannot be consumed by a registered task conversation")
 		}
-		if _, _, _, found := kernel.FindTaskAttemptAnywhere(vaultDir, convID); found {
-			return nil, "", errors.New("--brief-reader-token cannot be consumed by an existing task or auto attempt")
+		if attempt, loc, superseded, found := kernel.FindTaskAttemptAnywhere(vaultDir, convID); found {
+			// Permit fresh, active, non-superseded subagent children spawned from Front Desk
+			// (registered in tasks.json with Kind="subagent" by HandleSessionStart / SpawnSubagent),
+			// while continuing to reject superseded attempts, auto workers, task conversations,
+			// cold-archived records, and fenced sessions.
+			if superseded || loc == "cold" || attempt.EffectiveKind() != "subagent" || strings.TrimSpace(attempt.FencedAt) != "" {
+				return nil, "", errors.New("--brief-reader-token cannot be consumed by an existing task or auto attempt")
+			}
 		}
 		rec, cErr := taint.ConsumeBriefReaderToken(vaultDir, rawBriefTok, convID, conn, acct, requestedKeys, now)
 		if cErr != nil {

@@ -331,6 +331,9 @@ func findDecidedHeadIntervention(vaultDir, connID, acct, threadKey, stageThreadK
 		if dec != "approved" && dec != "rejected" {
 			continue
 		}
+		if dec == "approved" && strings.TrimSpace(iv.Error) != "" {
+			continue
+		}
 		if iv.Proposal.Metadata == nil {
 			continue
 		}
@@ -546,6 +549,9 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 	inspectionSource := ""
 	stageThreadKey := threadKey
 	var authParticipants []string
+	latestCounterpartySender := ""
+	threadSubject := ""
+	ownerEmail := strings.ToLower(strings.TrimSpace(accCfg.Email))
 	if threadKey != "" && rc.Manifest.Capabilities.InspectThread != nil && rc.Manifest.Capabilities.InspectThread.Enabled {
 		usedStaged := false
 		if isTainted {
@@ -615,6 +621,8 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 					if headID != "" && !lockNeedsLive {
 						expectedHeadItemID = headID
 						authParticipants = sqt.AuthenticatedParticipants
+						threadSubject = strings.TrimSpace(sqt.SubjectOrRoom)
+						latestCounterpartySender = latestCounterpartyFromStaged(sqt.Messages, ownerEmail)
 						inspectionSource = "staged"
 						usedStaged = true
 					}
@@ -637,6 +645,17 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 			}
 			expectedHeadItemID = strings.TrimSpace(insp.HeadItemID)
 			authParticipants = insp.AuthenticatedParticipants
+			latestCounterpartySender = strings.TrimSpace(insp.LatestCounterpartySender)
+			for i := len(insp.NewerItems) - 1; i >= 0; i-- {
+				if threadSubject == "" && strings.TrimSpace(insp.NewerItems[i].SubjectOrRoom) != "" {
+					threadSubject = strings.TrimSpace(insp.NewerItems[i].SubjectOrRoom)
+				}
+				if latestCounterpartySender == "" {
+					if s := strings.TrimSpace(insp.NewerItems[i].Sender); s != "" && (ownerEmail == "" || !strings.EqualFold(s, ownerEmail)) {
+						latestCounterpartySender = s
+					}
+				}
+			}
 			inspectionSource = "live"
 		}
 	}
@@ -665,7 +684,9 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 	enforceLock := rc.EffectiveParticipantLock(vaultDir)
 	authEmailSet := make(map[string]bool)
 	authChannelSet := make(map[string]bool)
-	if ownerEmail := strings.ToLower(strings.TrimSpace(accCfg.Email)); ownerEmail != "" {
+	var nonOwnerAuthEmails []string
+	seenNonOwner := make(map[string]bool)
+	if ownerEmail != "" {
 		authEmailSet[ownerEmail] = true
 	}
 	for _, ap := range authParticipants {
@@ -677,7 +698,34 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 		if parsed, pErr := connector.ParseRFC5322Emails(apTrim); pErr == nil {
 			for _, em := range parsed {
 				authEmailSet[em] = true
+				if em != ownerEmail && !seenNonOwner[em] {
+					seenNonOwner[em] = true
+					nonOwnerAuthEmails = append(nonOwnerAuthEmails, em)
+				}
 			}
+		}
+	}
+
+	// Safely auto-resolve missing reply recipients and subject from authenticated thread state
+	// without ever silently auto-filling automated/no-reply/no-bounce senders.
+	if strings.EqualFold(strings.TrimSpace(oaSpec.RecipientParams["to"]), "email") && strings.TrimSpace(canonicalParams["to"]) == "" {
+		resolvedTo, noReplyCand := resolveSafeReplyEmailRecipient(latestCounterpartySender, ownerEmail, nonOwnerAuthEmails, authEmailSet, enforceLock)
+		if noReplyCand != "" {
+			return approvals.Proposal{}, fmt.Errorf("cannot auto-resolve --to for automated/no-reply sender %q on %s thread %s; pass an explicit authenticated human --to=<email> or use the native ticket/issue tool instead", noReplyCand, rc.ID, threadKey)
+		}
+		if resolvedTo != "" {
+			canonicalParams["to"] = resolvedTo
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(oaSpec.RecipientParams["space"]), "channel") && strings.TrimSpace(canonicalParams["space"]) == "" {
+		if sp := resolveSafeChannelSpace(threadKey, authParticipants); sp != "" {
+			canonicalParams["space"] = sp
+		}
+	}
+	if strings.TrimSpace(canonicalParams["subject"]) == "" && threadSubject != "" &&
+		(strings.EqualFold(strings.TrimSpace(rc.Manifest.ChannelKind), "email") || strings.EqualFold(strings.TrimSpace(rc.ID), "gmail")) {
+		if derivedSubj := connector.SanitizeReplySubject(threadSubject); derivedSubj != "" {
+			canonicalParams["subject"] = derivedSubj
 		}
 	}
 
@@ -692,6 +740,13 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 			addrs, pErr := connector.ParseRFC5322Emails(rawVal)
 			if pErr != nil {
 				return approvals.Proposal{}, fmt.Errorf("invalid recipient in --%s: %w", paramKey, pErr)
+			}
+			if paramKey == "to" {
+				for _, addr := range addrs {
+					if connector.IsAutomatedNoReplyEmail(addr) {
+						return approvals.Proposal{}, fmt.Errorf("refusing to stage email offer to automated/no-reply recipient %q on %s thread %s", addr, rc.ID, threadKey)
+					}
+				}
 			}
 			if enforceLock && (requiresReply || isTainted) {
 				for _, addr := range addrs {
@@ -718,6 +773,11 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 	verb := strings.TrimSpace(oaSpec.Verb)
 	if verb == "" {
 		verb = action
+	}
+	// Validate every required {{param}} placeholder on the resolved CLI verb at stage time
+	// so incomplete offers (e.g., missing --to or --subject) fail immediately instead of HTTP 500 at Send.
+	if vErr := connector.ValidateOfferVerbParams(rc, action, verb, canonicalParams); vErr != nil {
+		return approvals.Proposal{}, fmt.Errorf("offer %s:%s (%s) missing or invalid required parameter: %w", rc.ID, acct, verb, vErr)
 	}
 
 	envelope := connector.OfferApplyEnvelope{
@@ -821,4 +881,94 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 		OriginSkill:      originSkill,
 		Metadata:         meta,
 	})
+}
+
+func latestCounterpartyFromStaged(msgs []connector.QuarantinedMessage, ownerEmail string) string {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		s := strings.TrimSpace(msgs[i].Sender)
+		if s == "" {
+			continue
+		}
+		if parsed, err := connector.ParseRFC5322Emails(s); err == nil && len(parsed) > 0 {
+			for _, em := range parsed {
+				if ownerEmail == "" || !strings.EqualFold(em, ownerEmail) {
+					return em
+				}
+			}
+		} else if ownerEmail == "" || !strings.EqualFold(s, ownerEmail) {
+			return s
+		}
+	}
+	return ""
+}
+
+// resolveSafeReplyEmailRecipient resolves an unambiguous, authenticated non-owner human email
+// recipient when --to was omitted. If the sole/latest sender is an automated no-reply/no-bounce
+// address, it returns ("", noReplyCand) so StageOffer refuses cleanly instead of auto-filling it.
+func resolveSafeReplyEmailRecipient(latestCounterparty, ownerEmail string, nonOwnerAuthEmails []string, authEmailSet map[string]bool, enforceLock bool) (resolved, noReplyCandidate string) {
+	checkCand := func(raw string) (string, string) {
+		parsed, err := connector.ParseRFC5322Emails(raw)
+		if err != nil || len(parsed) == 0 {
+			return "", ""
+		}
+		for _, em := range parsed {
+			if ownerEmail != "" && strings.EqualFold(em, ownerEmail) {
+				continue
+			}
+			if connector.IsAutomatedNoReplyEmail(em) {
+				return "", em
+			}
+			if !enforceLock || authEmailSet[em] {
+				return em, ""
+			}
+		}
+		return "", ""
+	}
+	if strings.TrimSpace(latestCounterparty) != "" {
+		if okEm, nr := checkCand(latestCounterparty); okEm != "" || nr != "" {
+			return okEm, nr
+		}
+	}
+	var humanAuth []string
+	var firstNoReply string
+	for _, em := range nonOwnerAuthEmails {
+		if connector.IsAutomatedNoReplyEmail(em) {
+			if firstNoReply == "" {
+				firstNoReply = em
+			}
+			continue
+		}
+		humanAuth = append(humanAuth, em)
+	}
+	if len(humanAuth) == 1 {
+		return humanAuth[0], ""
+	}
+	if len(humanAuth) == 0 && firstNoReply != "" {
+		return "", firstNoReply
+	}
+	return "", ""
+}
+
+func resolveSafeChannelSpace(threadKey string, authParticipants []string) string {
+	tk := strings.TrimSpace(threadKey)
+	if strings.HasPrefix(tk, "spaces/") {
+		parts := strings.Split(tk, "/")
+		if len(parts) >= 2 && strings.TrimSpace(parts[1]) != "" {
+			return parts[0] + "/" + parts[1]
+		}
+	}
+	var spaceCands []string
+	for _, ap := range authParticipants {
+		ap = strings.TrimSpace(ap)
+		if strings.HasPrefix(ap, "spaces/") {
+			parts := strings.Split(ap, "/")
+			if len(parts) >= 2 && strings.TrimSpace(parts[1]) != "" {
+				spaceCands = append(spaceCands, parts[0]+"/"+parts[1])
+			}
+		}
+	}
+	if len(spaceCands) == 1 {
+		return spaceCands[0]
+	}
+	return ""
 }

@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
 	"github.com/zjshen14/agy-hq/internal/outbox"
@@ -712,5 +713,167 @@ func TestConsoleBrowserE2E_RouteReopenResendStaleRaceAndLaterRefs(t *testing.T) 
 		if !strings.Contains(mText, want) {
 			t.Fatalf("browser E2E missing expected observability record %s", want)
 		}
+	}
+}
+
+// TestConsoleBrowserE2E_FailedApprovalKeepsDonorOpenAndStaleRetryConflicts drives real headless
+// Chrome to verify that:
+//  1. A reply offer missing explicit recipients does NOT render 1-click "✓ Send reply".
+//  2. Clicking 1-click "✓ Send reply" on a valid offer whose execution fails (exit 1 / HTTP 500)
+//     surfaces the error banner, drops the failed SIGN row, and keeps the donor DECIDE card OPEN
+//     and visible (even after daemon ReconcileSettledProposals runs).
+//  3. A stale browser tab retrying POST /api/approve for that failed proposal receives HTTP 409
+//     Conflict (`executionFailed: true`), NEVER 200 OK ("already approved").
+func TestConsoleBrowserE2E_FailedApprovalKeepsDonorOpenAndStaleRetryConflicts(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Now().UTC()
+
+	// 1. Failing direct-send offer (valid recipient so 1-click Send reply renders, but command exits 1).
+	failScript := filepath.Join(vaultDir, "fail_send.sh")
+	if err := os.WriteFile(failScript, []byte("#!/bin/sh\necho 'simulated send failure: upstream error' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	failPayload := []byte(`{"schema_version":1,"connector":"gmail","account":"work","action":"send_reply","thread_key":"thr-e2e-fail","params":{"to":"alice@example.com"},"body":"Hi Alice, confirmed."}` + "\n")
+	pFail, err := approvals.CreateWithOptions(vaultDir, approvals.CreateOptions{
+		ActionType:      "connector_offer",
+		Summary:         "Reply to Alice confirming shipment",
+		Command:         "hq connector apply-offer (gmail:work send_reply thread=thr-e2e-fail)",
+		CommandArgv:     []string{failScript, "--payload-file={{payload_file}}"},
+		TargetConnector: "gmail",
+		TargetAccount:   "work",
+		TargetThreadKey: "thr-e2e-fail",
+		PayloadBytes:    failPayload,
+		Metadata: map[string]string{
+			"connector":    "gmail",
+			"account":      "work",
+			"action":       "send_reply",
+			"deliveryMode": "direct_send",
+			"recipients":   "alice@example.com",
+			"threadKey":    "thr-e2e-fail",
+			"bodyPreview":  "Hi Alice, confirmed.",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateWithOptions(pFail): %v", err)
+	}
+	donor, _, err := outbox.Add(vaultDir, outbox.OutboxItem{
+		ID:            "e2e-fail-donor",
+		SourceSkill:   "inbox-triage",
+		Tier:          outbox.TierInterrupt,
+		Tainted:       true,
+		EmitterClass:  "tainted",
+		PrepCompleted: true,
+		Connector:     "gmail",
+		Account:       "work",
+		ThreadKey:     "thr-e2e-fail",
+		Title:         "Alice shipment confirmation",
+		Summary:       "Alice asked to confirm today's delivery window.",
+		ProposalIDs:   []string{pFail.ID},
+	}, now)
+	if err != nil {
+		t.Fatalf("outbox.Add(donor): %v", err)
+	}
+
+	// 2. Broken offer WITHOUT recipients metadata -> must NOT render data-direct-approve="1" or "Send reply".
+	pNoRecip, err := approvals.CreateWithOptions(vaultDir, approvals.CreateOptions{
+		ActionType:      "connector_offer",
+		Summary:         "Broken recipientless reply",
+		Command:         "hq connector apply-offer (gmail:work reply thread=thr-e2e-norecip)",
+		CommandArgv:     []string{"/bin/echo", "noop"},
+		TargetConnector: "gmail",
+		TargetAccount:   "work",
+		TargetThreadKey: "thr-e2e-norecip",
+		PayloadBytes:    []byte(`{"schema_version":1,"connector":"gmail","account":"work","action":"reply","thread_key":"thr-e2e-norecip","body":"No recipient"}` + "\n"),
+		Metadata: map[string]string{
+			"connector":    "gmail",
+			"account":      "work",
+			"action":       "reply",
+			"deliveryMode": "direct_send",
+			"threadKey":    "thr-e2e-norecip",
+			"bodyPreview":  "No recipient",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateWithOptions(pNoRecip): %v", err)
+	}
+
+	srv := httptest.NewServer(NewHandler(vaultDir))
+	defer srv.Close()
+
+	cdp := launchHeadlessChromeForTest(t, srv.URL+"/")
+	cdp.waitFor(t, "SIGN cards mounted", fmt.Sprintf(`document.querySelector('[data-hq-action="approve"][data-id="%s"]') && document.querySelector('[data-hq-action="approve"][data-id="%s"]')`, pFail.ID, pNoRecip.ID), 8*time.Second)
+
+	// Verify recipientless card does NOT get 1-click Send reply, while valid card DOES.
+	btnRaw, err := cdp.evalJSON(fmt.Sprintf(`(() => {
+		const validBtn = document.querySelector('[data-hq-action="approve"][data-id="%s"]');
+		const brokenBtn = document.querySelector('[data-hq-action="approve"][data-id="%s"]');
+		return {
+			validDirect: validBtn.getAttribute('data-direct-approve') || '',
+			validText: validBtn.textContent.trim(),
+			brokenDirect: brokenBtn.getAttribute('data-direct-approve') || '',
+			brokenText: brokenBtn.textContent.trim(),
+		};
+	})()`, pFail.ID, pNoRecip.ID), 3*time.Second)
+	if err != nil {
+		t.Fatalf("inspect approve buttons: %v", err)
+	}
+	var btnInfo struct {
+		ValidDirect  string `json:"validDirect"`
+		ValidText    string `json:"validText"`
+		BrokenDirect string `json:"brokenDirect"`
+		BrokenText   string `json:"brokenText"`
+	}
+	_ = json.Unmarshal(btnRaw, &btnInfo)
+	if btnInfo.ValidDirect != "1" || !strings.Contains(btnInfo.ValidText, "Send reply") {
+		t.Fatalf("expected valid offer to render 1-click Send reply, got %+v", btnInfo)
+	}
+	if btnInfo.BrokenDirect != "" || strings.Contains(btnInfo.BrokenText, "Send reply") {
+		t.Fatalf("recipientless offer must NOT render 1-click Send reply, got %+v", btnInfo)
+	}
+
+	// Click 1-click Send reply on the failing offer -> HTTP 500 error flash, SIGN row removed, donor card RESURFACES OPEN!
+	_, err = cdp.evalJSON(fmt.Sprintf(`document.querySelector('[data-hq-action="approve"][data-id="%s"]').click()`, pFail.ID), 3*time.Second)
+	if err != nil {
+		t.Fatalf("click failing Send reply: %v", err)
+	}
+	cdp.waitFor(t, "error flash shown and donor card resurfaced open in DOM", fmt.Sprintf(`(() => {
+		const signBtn = document.querySelector('[data-hq-action="approve"][data-id="%s"]');
+		const donorCard = document.querySelector('[data-card-id="%s"]');
+		const bodyText = document.body.innerText || '';
+		return !signBtn && Boolean(donorCard) && bodyText.includes('simulated send failure');
+	})()`, pFail.ID, donor.ID), 6*time.Second)
+
+	// Daemon pulse reconciliation MUST keep donor open (never proposal_approved).
+	closed, recErr := outbox.ReconcileSettledProposals(vaultDir, now.Add(2*time.Minute))
+	if recErr != nil || closed != 0 {
+		t.Fatalf("ReconcileSettledProposals must not close failed donor: closed=%d err=%v", closed, recErr)
+	}
+	gotDonor, err := outbox.GetByID(vaultDir, donor.ID)
+	if err != nil {
+		t.Fatalf("GetByID(donor): %v", err)
+	}
+	if outbox.IsClosedStatus(gotDonor.Status) || gotDonor.AutoClosedReason != "" {
+		t.Fatalf("donor card must remain open after failed execution, got status=%q reason=%q", gotDonor.Status, gotDonor.AutoClosedReason)
+	}
+
+	// Simulate a stale browser tab retrying POST /api/approve for the already-failed proposal -> MUST return 409 Conflict!
+	staleRaw, err := cdp.evalJSON(fmt.Sprintf(`(async () => {
+		const out = await hqPostJSON('/api/approve', { id: %q, sha256: %q });
+		return { status: out.status, ok: Boolean(out.data && out.data.ok), conflict: Boolean(out.data && out.data.conflict), alreadyApproved: Boolean(out.data && out.data.alreadyApproved), executionFailed: Boolean(out.data && out.data.executionFailed), error: (out.data && out.data.error) || '' };
+	})()`, pFail.ID, pFail.SHA256), 5*time.Second)
+	if err != nil {
+		t.Fatalf("stale tab retry /api/approve: %v", err)
+	}
+	var staleResp struct {
+		Status          int    `json:"status"`
+		OK              bool   `json:"ok"`
+		Conflict        bool   `json:"conflict"`
+		AlreadyApproved bool   `json:"alreadyApproved"`
+		ExecutionFailed bool   `json:"executionFailed"`
+		Error           string `json:"error"`
+	}
+	_ = json.Unmarshal(staleRaw, &staleResp)
+	if staleResp.Status != http.StatusConflict || staleResp.OK || !staleResp.Conflict || staleResp.AlreadyApproved || !staleResp.ExecutionFailed {
+		t.Fatalf("stale-tab retry of failed proposal must return 409 conflict (never 200 alreadyApproved), got %+v", staleResp)
 	}
 }

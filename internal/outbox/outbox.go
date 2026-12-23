@@ -2844,6 +2844,9 @@ func ComputeSkillDismissalStats(vaultDir string) ([]SkillDismissalStat, error) {
 			if rec.Decision != "approved" && rec.Decision != "rejected" && rec.Decision != "expired" {
 				continue
 			}
+			if rec.Decision == "approved" && strings.TrimSpace(rec.Error) != "" {
+				continue
+			}
 			origin := strings.TrimSpace(rec.Proposal.OriginSkill)
 			if origin == "" && rec.Proposal.Metadata != nil {
 				origin = strings.TrimSpace(rec.Proposal.Metadata["originSkill"])

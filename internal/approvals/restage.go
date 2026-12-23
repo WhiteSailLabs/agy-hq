@@ -12,6 +12,7 @@ type InterventionSummary struct {
 	Expired7d          map[string]bool
 	ExpiredAll         map[string]bool
 	Approved           map[string]bool
+	Failed             map[string]bool
 	Reconciled         map[string]bool
 	Rejected           map[string]bool // includes stale_conflict
 	SupersededTerminal map[string]bool // superseded without SupersededBy
@@ -29,6 +30,7 @@ func SummarizeInterventions(vaultDir string, pending, newlyExpired []Proposal, w
 		Expired7d:          make(map[string]bool),
 		ExpiredAll:         make(map[string]bool),
 		Approved:           make(map[string]bool),
+		Failed:             make(map[string]bool),
 		Reconciled:         make(map[string]bool),
 		Rejected:           make(map[string]bool),
 		SupersededTerminal: make(map[string]bool),
@@ -53,7 +55,13 @@ func SummarizeInterventions(vaultDir string, pending, newlyExpired []Proposal, w
 		}
 		switch dec {
 		case "approved":
-			sum.Approved[pid] = true
+			if strings.TrimSpace(r.Error) != "" {
+				sum.Failed[pid] = true
+			} else {
+				sum.Approved[pid] = true
+			}
+		case "execution_failed", "failed":
+			sum.Failed[pid] = true
 		case "reconciled_external":
 			sum.Reconciled[pid] = true
 		case "rejected", "stale_conflict":

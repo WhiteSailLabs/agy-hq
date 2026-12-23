@@ -431,7 +431,7 @@ func donorContextUpdatedAfter(donor *ItemEntry, propCreatedAt string) (bool, *ou
 	return updated, latest
 }
 
-func isDirectApproveEligible(p approvals.Proposal, untrusted bool, bodyPreview, target, rsiID string) bool {
+func isDirectApproveEligible(p approvals.Proposal, untrusted bool, bodyPreview, explicitTarget, target, rsiID string) bool {
 	if strings.TrimSpace(bodyPreview) == "" || len(p.RiskFlags) > 0 || strings.TrimSpace(rsiID) != "" || strings.TrimSpace(target) == "" {
 		return false
 	}
@@ -449,7 +449,11 @@ func isDirectApproveEligible(p approvals.Proposal, untrusted bool, bodyPreview, 
 			offerAct = strings.ToLower(strings.TrimSpace(p.Metadata["action"]))
 		}
 		switch offerAct {
-		case "reply", "send_reply", "comment":
+		case "reply", "send_reply":
+			// Reply offers MUST carry an explicit verified recipient/channel target
+			// (never qualify via the "connector · account" display fallback).
+			return strings.TrimSpace(explicitTarget) != ""
+		case "comment":
 			return true
 		default:
 			return false
@@ -471,6 +475,9 @@ func isDirectApproveEligible(p approvals.Proposal, untrusted bool, bodyPreview, 
 }
 
 func signPrimaryApproveLabel(p approvals.Proposal, directEligible bool) string {
+	if !directEligible {
+		return "Approve"
+	}
 	actionType := strings.ToLower(strings.TrimSpace(p.ActionType))
 	if actionType == "connector_offer" && p.Metadata != nil {
 		offerAct := strings.ToLower(strings.TrimSpace(p.Metadata["action"]))
@@ -488,7 +495,7 @@ func signPrimaryApproveLabel(p approvals.Proposal, directEligible bool) string {
 			return "Send reply"
 		}
 	}
-	if actionType == "gchat_send" && directEligible {
+	if actionType == "gchat_send" {
 		return "Send message"
 	}
 	return "Approve"
@@ -502,7 +509,7 @@ func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, rela
 	}
 	bodyPreview := ""
 	rsiID := ""
-	target := ""
+	explicitTarget := ""
 	if p.Metadata != nil {
 		draftPayload := strings.TrimSpace(p.Metadata["draftPayload"])
 		bodyPreview = strings.TrimSpace(p.Metadata["bodyPreview"])
@@ -522,11 +529,12 @@ func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, rela
 		rsiID = strings.TrimSpace(p.Metadata["rsiId"])
 		for _, k := range []string{"recipients", "spaceName", "recipient", "to", "target", "spaceId", "targetFiles"} {
 			if v := strings.TrimSpace(p.Metadata[k]); v != "" {
-				target = v
+				explicitTarget = v
 				break
 			}
 		}
 	}
+	target := explicitTarget
 	if target == "" && strings.TrimSpace(p.TargetConnector) != "" {
 		target = strings.TrimSpace(p.TargetConnector)
 		if strings.TrimSpace(p.TargetAccount) != "" && !strings.EqualFold(p.TargetAccount, "default") {
@@ -559,7 +567,7 @@ func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, rela
 			rev += ":u"
 		}
 	}
-	directEligible := isDirectApproveEligible(p, untrusted, bodyPreview, target, rsiID)
+	directEligible := isDirectApproveEligible(p, untrusted, bodyPreview, explicitTarget, target, rsiID)
 	// Strictly sign|nav actions on SIGN (RFC-0039 + RT-9).
 	rejectLabel := "Reject"
 	rejectCLI := "hq reject " + p.ID + " --dismiss"

@@ -415,6 +415,7 @@ func TestRFC0045ReadyToSendEscapeHatchesFailureSafeAtomicDiscardAndDonorMeta(t *
 			"account":      "work",
 			"action":       "reply",
 			"deliveryMode": "direct_send",
+			"recipients":   "alice@example.com",
 			"threadKey":    "th-esc-edit",
 			"bodyPreview":  "Old draft",
 		},
