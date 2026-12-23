@@ -100,7 +100,7 @@ func TestRFC0045AutoDraftNineGatesAndD1ZeroProsePassthrough(t *testing.T) {
 		"proactive:\n  work_ahead_enabled: true\n  auto_draft_enabled: true\n  max_daily_auto_draft_spawns: 10\n",
 	), 0o600)
 	_ = kernel.SaveQuota(vaultDir, kernel.QuotaState{
-		Date:           now.Format("2006-01-02"),
+		Date:           time.Now().Format("2006-01-02"),
 		MaxDailySpawns: 20,
 	})
 
@@ -196,7 +196,7 @@ func TestRFC0045AutoDraftNineGatesAndD1ZeroProsePassthrough(t *testing.T) {
 
 	// Gate 8: passive headroom reserve (EffectiveAutoSpawns >= MaxDailySpawns - 3) must skip.
 	_ = kernel.SaveQuota(vaultDir, kernel.QuotaState{
-		Date:            now.Format("2006-01-02"),
+		Date:            time.Now().Format("2006-01-02"),
 		MaxDailySpawns:  10,
 		AutoSpawnsToday: 7,
 	})
@@ -209,7 +209,7 @@ func TestRFC0045AutoDraftNineGatesAndD1ZeroProsePassthrough(t *testing.T) {
 
 	// Gate 9: strict_quarantine account gets ProfileQuarantinedReader and restricted prompt.
 	_ = kernel.SaveQuota(vaultDir, kernel.QuotaState{
-		Date:           now.Format("2006-01-02"),
+		Date:           time.Now().Format("2006-01-02"),
 		MaxDailySpawns: 20,
 	})
 	setupReplyableTestConnector(t, vaultDir, "strict-mail", true)

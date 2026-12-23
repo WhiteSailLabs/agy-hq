@@ -21,7 +21,7 @@ func TestRFC0045AutoDraftDispatchQuotaSkippedArchivesCleanly(t *testing.T) {
 
 	// Passive limit is MaxDailySpawns - 3 = 10 - 3 = 7. Set AutoSpawnsToday=7 so auto-draft hits headroom reserve.
 	q := QuotaState{
-		Date:            now.Format("2006-01-02"),
+		Date:            time.Now().Format("2006-01-02"),
 		MaxDailySpawns:  10,
 		AutoSpawnsToday: 7,
 	}
