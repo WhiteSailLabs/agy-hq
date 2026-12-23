@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -257,7 +258,8 @@ func registerConsoleSyncRoute(mux *http.ServeMux, vaultDir, csrfToken string, re
 
 type statusCapturingWriter struct {
 	http.ResponseWriter
-	status int
+	status  int
+	outcome string
 }
 
 func (w *statusCapturingWriter) WriteHeader(code int) {
@@ -271,13 +273,167 @@ func (w *statusCapturingWriter) Flush() {
 	}
 }
 
-func observeHTTPHandler(vaultDir, route string, fn http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+func (w *statusCapturingWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *statusCapturingWriter) SetHTTPOutcome(code string) {
+	if w == nil {
+		return
+	}
+	if s := strings.TrimSpace(code); s != "" {
+		w.outcome = s
+	}
+}
+
+func sanitizeAPIRouteSeg(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		switch {
+		case (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_':
+			b.WriteByte(ch)
+		case ch == '-':
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+func canonicalAPIRouteMetric(rawPath string) string {
+	trimmed := strings.Trim(strings.TrimSpace(rawPath), "/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) < 2 || parts[0] != "api" {
+		return "api_other"
+	}
+	seg1 := sanitizeAPIRouteSeg(parts[1])
+	if seg1 == "" {
+		return "api_other"
+	}
+	if len(parts) == 2 {
+		return "api_" + seg1
+	}
+	switch seg1 {
+	case "briefs", "spaces", "notes", "files":
+		return "api_" + seg1
+	}
+	seg2 := sanitizeAPIRouteSeg(parts[2])
+	if seg2 == "" {
+		return "api_" + seg1
+	}
+	return "api_" + seg1 + "_" + seg2
+}
+
+func inferJSONOutcome(v interface{}) string {
+	m, ok := v.(map[string]interface{})
+	if !ok || m == nil {
+		return ""
+	}
+	if code, ok := m["code"].(string); ok && strings.TrimSpace(code) != "" {
+		return strings.TrimSpace(code)
+	}
+	if ar, ok := m["alreadyRouted"].(bool); ok && ar {
+		return "already_routed"
+	}
+	if rt, ok := m["routed"].(bool); ok && rt {
+		return "routed"
+	}
+	if okVal, ok := m["ok"].(bool); ok {
+		if okVal {
+			return "ok"
+		}
+		return "error"
+	}
+	return ""
+}
+
+func defaultHTTPOutcome(status int) string {
+	switch {
+	case status == http.StatusNotModified:
+		return "not_modified"
+	case status >= 200 && status < 400:
+		return "ok"
+	case status == http.StatusBadRequest:
+		return "bad_request"
+	case status == http.StatusUnauthorized:
+		return "unauthorized"
+	case status == http.StatusForbidden:
+		return "forbidden"
+	case status == http.StatusNotFound:
+		return "not_found"
+	case status == http.StatusMethodNotAllowed:
+		return "method_not_allowed"
+	case status == http.StatusConflict:
+		return "conflict"
+	case status == http.StatusUnprocessableEntity:
+		return "unprocessable"
+	case status == http.StatusTooManyRequests:
+		return "rate_limited"
+	case status == http.StatusServiceUnavailable:
+		return "unavailable"
+	case status >= 500:
+		return "server_error"
+	default:
+		return "error"
+	}
+}
+
+func isDroppedMutationOutcome(method string, status int, outcome string) bool {
+	if method != http.MethodPost && method != http.MethodPut && method != http.MethodDelete {
+		return false
+	}
+	if status >= 500 || status == http.StatusConflict {
+		return true
+	}
+	switch outcome {
+	case "already_routed", "unknown_delivery", "stale_route", "target_unreachable",
+		"has_pending_proposals", "proposal_already_decided", "proposal_set_changed":
+		return true
+	}
+	return false
+}
+
+// observeAPIMux wraps the entire webui mux so every existing and future `/api/*` read and mutation
+// endpoint emits structured `webui.http` metrics (route, method, status, outcome) and surfaces
+// short-circuited or failed user mutations via `webui.mutation.dropped`.
+func observeAPIMux(vaultDir string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			next.ServeHTTP(w, r)
+			return
+		}
 		t0 := time.Now()
 		sw := &statusCapturingWriter{ResponseWriter: w, status: http.StatusOK}
-		fn(sw, r)
-		metrics.Observe(vaultDir, "webui.http", float64(time.Since(t0).Microseconds())/1000.0, sw.status < 500, metrics.Attr("route", route))
-	}
+		next.ServeHTTP(sw, r)
+		route := canonicalAPIRouteMetric(r.URL.Path)
+		outcome := sw.outcome
+		if outcome == "" {
+			outcome = defaultHTTPOutcome(sw.status)
+		}
+		statusStr := strconv.Itoa(sw.status)
+		metrics.Observe(
+			vaultDir,
+			"webui.http",
+			float64(time.Since(t0).Microseconds())/1000.0,
+			sw.status < 500,
+			metrics.Attr("route", route),
+			metrics.Attr("method", strings.ToLower(r.Method)),
+			metrics.Attr("status", statusStr),
+			metrics.Attr("outcome", outcome),
+		)
+		if isDroppedMutationOutcome(r.Method, sw.status, outcome) {
+			metrics.Count(
+				vaultDir,
+				"webui.mutation.dropped",
+				1,
+				metrics.Attr("route", route),
+				metrics.Attr("status", statusStr),
+				metrics.Attr("outcome", outcome),
+			)
+		}
+	})
 }
 
 func shortBuildCommit() string {

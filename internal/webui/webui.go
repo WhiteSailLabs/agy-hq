@@ -154,6 +154,11 @@ func validCSRFToken(expected, candidate string) bool {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
+	if oc := inferJSONOutcome(v); oc != "" {
+		if ow, ok := w.(interface{ SetHTTPOutcome(string) }); ok {
+			ow.SetHTTPOutcome(oc)
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if status != http.StatusOK {
 		w.WriteHeader(status)
@@ -326,7 +331,7 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 	})
 }
 
-func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) *http.ServeMux {
+func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -344,7 +349,7 @@ func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) *http.ServeM
 		_, _ = w.Write([]byte(preloadBridgeJS))
 	})
 
-	mux.HandleFunc("/api/state", observeHTTPHandler(vaultDir, "api_state", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		if !isAllowedSameOriginRequest(r) {
 			writeForbidden(w, r, "cross_origin", "forbidden cross-origin request")
 			return
@@ -360,15 +365,15 @@ func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) *http.ServeM
 		state.CSRFToken = ""
 		w.Header().Set("ETag", computeStateETag(vaultDir, false, false))
 		writeJSON(w, http.StatusOK, state)
-	}))
+	})
 
-	mux.HandleFunc("/api/obs", observeHTTPHandler(vaultDir, "api_obs", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/obs", func(w http.ResponseWriter, r *http.Request) {
 		if !isAllowedSameOriginRequest(r) {
 			writeForbidden(w, r, "cross_origin", "forbidden cross-origin request")
 			return
 		}
 		writeJSON(w, http.StatusOK, obs.BuildDashboardSummaryCachedWithMetrics(vaultDir, time.Now(), 15*time.Second, false))
-	}))
+	})
 	registerConsoleSyncRoute(mux, vaultDir, csrfToken, opts.ReadOnly)
 
 	requireDaemonBearer := func(w http.ResponseWriter, r *http.Request) bool {
@@ -632,7 +637,7 @@ func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) *http.ServeM
 		renderHTML(w, state)
 	})
 
-	return mux
+	return observeAPIMux(vaultDir, mux)
 }
 
 //go:embed assets/preload.js

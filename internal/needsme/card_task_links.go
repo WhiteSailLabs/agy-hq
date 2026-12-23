@@ -203,7 +203,9 @@ func partitionCardTaskStates(
 						entry.TaskArchiveHint = "Linked task " + latest.TaskSlug + " archived after 48h idle"
 					}
 					view.Stale = append(view.Stale, entry)
-					view.MetaByID[card.ID] = buildItemMeta(entry, "stale")
+					staleMeta := buildItemMeta(entry, "stale", nil)
+					staleMeta.StartTaskRefs = card.StartTaskRefs
+					view.MetaByID[card.ID] = staleMeta
 					continue
 				}
 			}

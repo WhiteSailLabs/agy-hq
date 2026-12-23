@@ -1189,7 +1189,7 @@ func buildAskMeta(entry ItemEntry, card Card, kind string) ItemMeta {
 	}
 }
 
-func buildItemMeta(entry ItemEntry, kind string) ItemMeta {
+func buildItemMeta(entry ItemEntry, kind string, matchLinkRuleURL func(string) (string, string, string, bool)) ItemMeta {
 	it := entry.Item
 	body := strings.TrimSpace(it.InShort)
 	if body == "" {
@@ -1199,19 +1199,21 @@ func buildItemMeta(entry ItemEntry, kind string) ItemMeta {
 		body = store.TruncateRunesWithSuffix(strings.TrimSpace(it.Summary), 280, "...")
 	}
 	return ItemMeta{
-		ID:        it.ID,
-		Rev:       entry.Rev,
-		ItemRev:   it.Revision,
-		Kind:      kind,
-		Title:     strings.TrimSpace(it.Title),
-		Summary:   body,
-		Status:    it.Status,
-		Tainted:   it.Tainted,
-		Connector: it.Connector,
-		Account:   it.Account,
-		ThreadKey: it.ThreadKey,
-		EntityKey: it.EntityKey,
-		Detector:  it.Detector,
+		ID:                 it.ID,
+		Rev:                entry.Rev,
+		ItemRev:            it.Revision,
+		Kind:               kind,
+		Title:              strings.TrimSpace(it.Title),
+		Summary:            body,
+		Status:             it.Status,
+		Tainted:            it.Tainted,
+		Connector:          it.Connector,
+		Account:            it.Account,
+		ThreadKey:          it.ThreadKey,
+		EntityKey:          it.EntityKey,
+		Detector:           it.Detector,
+		StartTaskTrustTier: StartTaskTrustTier(it),
+		StartTaskRefs:      ExtractStartTaskRefs(it, matchLinkRuleURL),
 	}
 }
 

@@ -24,3 +24,7 @@ Welcome to the **`agy-hq` (Headquarter)** engine and plugin source repository.
      3. Feature branches are cleanly rebased onto `origin/main` before merging.
    - Every subagent and task conversation modifying `agy-hq` must ensure `git status -s` is completely clean and pushed to `origin` before ending a turn.
    - After merging plugin or kernel changes into `main`, run `hq upgrade` (or `./bin/hq plugin install --global`) to keep `~/.local/bin/hq` and `~/.gemini/config/plugins/agy-hq/` synchronized across workspaces.
+
+4. **Console UI Real-Browser E2E & Full-API Observability Invariant:**
+   - Any change to `internal/webui/assets/{console.html,needs_me.partial.html}`, `/api/*` mutation handlers, or `internal/needsme/` card lanes MUST be verified with real headless browser E2E (`HQ_REQUIRE_BROWSER_E2E=1 go test -v -race ./internal/webui -run TestConsoleBrowserE2E`) covering multi-step user journeys (reopen, stale-tab resend, conflict handling) and cross-lane metadata parity (`TestAllRoutableLanesPopulateStartTaskRefs`), not just Go HTTP status unit tests.
+   - Keep all `/api/*` endpoints routed through `observeAPIMux` in `internal/webui/webui.go` so every read and mutation emits structured `webui.http` (`route`, `method`, `status`, `outcome`) and `webui.mutation.dropped` telemetry without dark endpoints.

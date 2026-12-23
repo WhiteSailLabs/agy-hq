@@ -169,7 +169,7 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 				"code":         "stale_route",
 				"error":        "stale_route",
 				"itemRevision": rev,
-				"message":      "Item updated since last view — refreshed.",
+				"message":      "Item updated since last view — message was NOT sent. Card refreshed.",
 			})
 			return
 		}
@@ -266,11 +266,13 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 			return
 		case kernel.ReserveAlreadyRouted:
 			writeJSON(w, http.StatusOK, map[string]interface{}{
-				"ok":            true,
-				"alreadyRouted": true,
-				"sentAt":        res.SentAt,
-				"taskSlug":      taskSlug,
-				"message":       "Already sent to " + taskSlug,
+				"ok":             true,
+				"alreadyRouted":  true,
+				"canForceResend": true,
+				"code":           "already_routed",
+				"sentAt":         res.SentAt,
+				"taskSlug":       taskSlug,
+				"message":        "Already sent to " + taskSlug + " — confirm Send again to send another message.",
 			})
 			return
 		}
@@ -420,6 +422,7 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 			bumpedSpawned, _ = kernel.BumpCardTaskLinkContentAt(vaultDir, id, taskSlug, contentAt, "", finNow)
 		}
 
+		alreadyClosed := item.Status == outbox.StatusActedHandled || item.Status == outbox.StatusDismissed
 		closed := false
 		if !bumpedSpawned {
 			if !dec.IsReader {
@@ -433,11 +436,13 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 					SettledBy:     "routed_to_task",
 				}, finNow)
 			}
-			// Step 5: close card under RankOutbox = 60 only if Revision matches and no live pending proposal exists (F4).
-			pendNow, fwdNow := loadPendingSetAndForwards(vaultDir, finNow)
-			closed, _ = outbox.CloseIfRevision(vaultDir, id, rev, "routed_to_task", "Sent to "+taskSlug, func(cur outbox.OutboxItem) bool {
-				return needsme.HasPendingProposalRef(cur, pendNow, fwdNow)
-			}, finNow)
+			if !alreadyClosed {
+				// Step 5: close card under RankOutbox = 60 only if Revision matches and no live pending proposal exists (F4).
+				pendNow, fwdNow := loadPendingSetAndForwards(vaultDir, finNow)
+				closed, _ = outbox.CloseIfRevision(vaultDir, id, rev, "routed_to_task", "Sent to "+taskSlug, func(cur outbox.OutboxItem) bool {
+					return needsme.HasPendingProposalRef(cur, pendNow, fwdNow)
+				}, finNow)
+			}
 		}
 		finishPreparedMutation(vaultDir, finNow)
 
@@ -445,23 +450,28 @@ func registerNeedsMeRouteEndpoints(mux *http.ServeMux, vaultDir, csrfToken strin
 		if outbox.IsDueWake(item, nil, now) {
 			prevStatus = outbox.StatusPending
 		}
+		cardKept := !closed && !alreadyClosed
 		msg := "Sent to " + taskSlug
+		if req.ForceResend {
+			msg = "Sent again to " + taskSlug
+		}
 		if bumpedSpawned {
 			msg = "Updated " + taskSlug
 			if len(raceLostProps) > 0 {
 				msg = "Updated " + taskSlug + " (draft already decided — refreshed)"
 			}
 		} else if len(raceLostProps) > 0 {
-			msg = "Sent to " + taskSlug + " (draft already decided — refreshed)"
-		} else if !closed {
-			msg = "Sent to " + taskSlug + " (card kept open — new update)"
+			msg = msg + " (draft already decided — refreshed)"
+		} else if cardKept {
+			msg = msg + " (card kept open — new update)"
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"ok":                 true,
 			"routed":             true,
 			"id":                 id,
 			"taskSlug":           taskSlug,
-			"cardKept":           !closed,
+			"cardKept":           cardKept,
+			"alreadyClosed":      alreadyClosed,
 			"spawnedUpdated":     bumpedSpawned,
 			"previousStatus":     prevStatus,
 			"pinned":             canPin,
