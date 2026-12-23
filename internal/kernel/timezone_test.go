@@ -3,6 +3,7 @@ package kernel
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,5 +117,97 @@ func TestResolveActiveTimezonePriorityAndShift(t *testing.T) {
 	}
 	if shouldSkipDailyTZShift(cur, "2026-11-28", time.Date(2026, 11, 28, 7, 30, 0, 0, time.UTC)) {
 		t.Fatalf("expected next day 24h later to be permitted")
+	}
+}
+
+func TestManualFireAndForceCheckDailyScheduleTimezoneCursor(t *testing.T) {
+	vaultDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(vaultDir, "memory"), 0o700)
+	if err := os.WriteFile(filepath.Join(vaultDir, "config.yaml"), []byte("attention:\n  quiet_hours:\n    tz: America/Los_Angeles\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	triggersYAML := `schedules:
+  - id: sleep-consolidate
+    cron: "CRON_TZ=America/Los_Angeles 30 23 * * *"
+    tz_mode: active
+    mode: daemon_gatekeeper
+    tier: deep-medium
+    delivery: silent_ledger
+    skill: sleep-consolidate
+    enabled: true
+`
+	if err := os.WriteFile(filepath.Join(vaultDir, "triggers.yaml"), []byte(triggersYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed a previously UTC-poisoned LastLocalDate ("2026-12-21") to verify manual fire self-heals it.
+	_ = saveTriggerCursorsUnlocked(vaultDir, map[string]TriggerCursor{
+		"sleep-consolidate": {
+			ID:              "sleep-consolidate",
+			LastLocalDate:   "2026-12-21",
+			LastTriggeredAt: "2026-12-20T07:30:00Z",
+		},
+	})
+
+	// 1. Manual fire at Dec 20 16:57 PT (= 2026-12-21T00:57:21Z UTC next day) must NOT stamp UTC date "2026-12-21"
+	// into LastLocalDate, and must clear any stale LastLocalDate.
+	manualAt := time.Date(2026, 12, 21, 0, 57, 21, 0, time.UTC)
+	if _, err := FireScheduleOnce(vaultDir, "sleep-consolidate", false, true, manualAt); err != nil {
+		t.Fatalf("FireScheduleOnce(evening): %v", err)
+	}
+	cur := LoadTriggerCursors(vaultDir)["sleep-consolidate"]
+	if cur.LastLocalDate != "" {
+		t.Fatalf("manual FireScheduleOnce must not stamp LastLocalDate (got %q)", cur.LastLocalDate)
+	}
+	if !strings.HasPrefix(cur.LastCronSlot, "2026-12-20T16:57") {
+		t.Fatalf("expected PT slot key 2026-12-20T16:57..., got %q", cur.LastCronSlot)
+	}
+
+	// Night 1 (Dec 20 23:30 PT = 2026-12-21T07:30Z, 6.5h later): skipped by <12h guard.
+	night1 := time.Date(2026, 12, 21, 7, 30, 0, 0, time.UTC)
+	if _, skip, err := TickScheduleOnce(vaultDir, "sleep-consolidate", true, night1); err != nil || skip != "already_triggered" {
+		t.Fatalf("expected Night 1 (6.5h after manual fire) skipped as already_triggered, got skip=%q err=%v", skip, err)
+	}
+
+	// Night 2 (Dec 21 23:30 PT = 2026-12-22T07:30Z, 30.5h later): MUST fire and stamp PT LastLocalDate="2026-12-21"!
+	night2 := time.Date(2026, 12, 22, 7, 30, 0, 0, time.UTC)
+	if _, skip, err := TickScheduleOnce(vaultDir, "sleep-consolidate", true, night2); err != nil || skip != "" {
+		t.Fatalf("expected Night 2 (30.5h after manual fire) to fire cleanly, got skip=%q err=%v", skip, err)
+	}
+	curAfterNight2 := LoadTriggerCursors(vaultDir)["sleep-consolidate"]
+	if curAfterNight2.LastLocalDate != "2026-12-21" {
+		t.Fatalf("expected scheduled Night 2 to stamp PT LastLocalDate=2026-12-21, got %q", curAfterNight2.LastLocalDate)
+	}
+
+	// 2. Manual morning catch-up at Dec 22 08:00 PT (= 2026-12-22T16:00Z) must still allow Dec 22 23:30 PT (15.5h >= 12h).
+	morningCatchup := time.Date(2026, 12, 22, 16, 0, 0, 0, time.UTC)
+	if _, err := FireScheduleOnce(vaultDir, "sleep-consolidate", false, true, morningCatchup); err != nil {
+		t.Fatalf("FireScheduleOnce(morning): %v", err)
+	}
+	night3 := time.Date(2026, 12, 23, 7, 30, 0, 0, time.UTC) // Dec 22 23:30 PT
+	if _, skip, err := TickScheduleOnce(vaultDir, "sleep-consolidate", true, night3); err != nil || skip != "" {
+		t.Fatalf("expected Dec 22 23:30 PT (15.5h after morning manual fire) to fire, got skip=%q err=%v", skip, err)
+	}
+
+	// 3. Scheduled forceCheck (`EvaluateDaemonGatekeepers(..., forceCheck=true)`) must stamp schedule TZ localDate, NEVER UTC.
+	vForce := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(vForce, "memory"), 0o700)
+	_ = os.WriteFile(filepath.Join(vForce, "config.yaml"), []byte("attention:\n  quiet_hours:\n    tz: America/Los_Angeles\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(vForce, "triggers.yaml"), []byte(`schedules:
+  - id: sleep-consolidate
+    cron: "CRON_TZ=America/Los_Angeles 30 23 * * *"
+    tz_mode: active
+    mode: daemon_gatekeeper
+    precheck_cmd: ["/bin/sh", "-c", "echo delta"]
+    dedup_mode: exit_zero_nonempty
+    skill: sleep-consolidate
+    enabled: true
+`), 0o600)
+	if _, _, err := EvaluateDaemonGatekeepers(vForce, manualAt, true, true); err != nil {
+		t.Fatalf("EvaluateDaemonGatekeepers(forceCheck): %v", err)
+	}
+	curForce := LoadTriggerCursors(vForce)["sleep-consolidate"]
+	if curForce.LastLocalDate != "2026-12-20" {
+		t.Fatalf("expected scheduled forceCheck at 2026-12-21T00:57Z (PT Dec 20) to stamp LastLocalDate=2026-12-20, got %q", curForce.LastLocalDate)
 	}
 }

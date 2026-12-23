@@ -464,8 +464,9 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 				continue
 			}
 		}
-		slotKey := now.UTC().Format("2006-01-02T15:04Z")
-		localDate := now.UTC().Format("2006-01-02")
+		loc := ResolveScheduleLocation(vaultDir, s, now)
+		slotKey := now.In(loc).Format("2006-01-02T15:04-07:00")
+		localDate := now.In(loc).Format("2006-01-02")
 		if !forceCheck {
 			matched, sk, ld := MatchScheduleCron(vaultDir, s, now)
 			if !matched {
@@ -521,6 +522,7 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 		id             string
 		slotKey        string
 		localDate      string
+		clearLocalDate bool
 		errMsg         string
 		statusNote     string
 		pausedNoSkip   bool
@@ -702,13 +704,18 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 				totalTriggered := preSum.EnqueuedTotal + preSum.EmittedCount
 				if totalTriggered > 0 {
 					actions = append(actions, fmt.Sprintf("precheck_enqueued:%s=%d", s.ID, totalTriggered))
+					mutDate := cand.localDate
+					if !scheduledMode {
+						mutDate = ""
+					}
 					mutations = append(mutations, cursorMutation{
-						id:            s.ID,
-						slotKey:       slotKey,
-						localDate:     cand.localDate,
-						statusNote:    "ok",
-						spawned:       true,
-						nextStdoutSHA: shaHex,
+						id:             s.ID,
+						slotKey:        slotKey,
+						localDate:      mutDate,
+						clearLocalDate: !scheduledMode,
+						statusNote:     "ok",
+						spawned:        true,
+						nextStdoutSHA:  shaHex,
 					})
 					continue
 				}
@@ -808,10 +815,15 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 				preserveErr := strings.EqualFold(strings.TrimSpace(s.ID), "sleep-consolidate") ||
 					strings.EqualFold(strings.TrimSpace(s.Skill), "sleep-consolidate") ||
 					s.EffectiveMode() == "daemon_gatekeeper"
+				mutDate := cand.localDate
+				if !scheduledMode {
+					mutDate = ""
+				}
 				mutations = append(mutations, cursorMutation{
 					id:             s.ID,
 					slotKey:        slotKey,
-					localDate:      cand.localDate,
+					localDate:      mutDate,
+					clearLocalDate: !scheduledMode,
 					spawned:        true,
 					preserveErrors: preserveErr,
 					nextStdoutSHA:  nextStdoutSHA,
@@ -854,7 +866,9 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 						cur.SkipsCount++
 					} else if m.spawned {
 						cur.LastCronSlot = m.slotKey
-						if m.localDate != "" {
+						if m.clearLocalDate {
+							cur.LastLocalDate = ""
+						} else if m.localDate != "" {
 							cur.LastLocalDate = m.localDate
 						}
 						if !m.preserveErrors || cur.ConsecutiveErrors == 0 {

@@ -29,7 +29,16 @@ const (
 
 func init() {
 	kernel.RegisteredDreamLivenessEvaluator = func(vaultDir string, now time.Time) kernel.DreamLivenessSnapshot {
-		rep := vault.EvaluateDreamLiveness(vaultDir, now)
+		evalNow := now
+		if evalNow.IsZero() {
+			evalNow = time.Now().UTC()
+		}
+		if at := kernel.ResolveActiveTimezone(vaultDir, "", evalNow); at.Timezone != "" {
+			if loc, err := time.LoadLocation(at.Timezone); err == nil {
+				evalNow = evalNow.In(loc)
+			}
+		}
+		rep := vault.EvaluateDreamLiveness(vaultDir, evalNow)
 		return kernel.DreamLivenessSnapshot{
 			HasRun:                          rep.HasRun,
 			RunState:                        rep.RunState,

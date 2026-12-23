@@ -684,3 +684,47 @@ func TestConnectorSetSpacesCLI(t *testing.T) {
 		t.Fatalf("unexpected auto-discover instance state: %+v", acc3)
 	}
 }
+
+func TestDreamLivenessEvaluatorUsesActiveTimezone(t *testing.T) {
+	vaultDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(vaultDir, "memory"), 0o700)
+	if err := os.WriteFile(filepath.Join(vaultDir, "config.yaml"), []byte("attention:\n  quiet_hours:\n    tz: America/Los_Angeles\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vaultDir, "memory", "dream_cursor.json"), []byte(`{"lastCommittedAt":"2026-12-21T07:30:00Z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Two interactive journal entries on the SAME PT day (Dec 21 15:00 PT = 23:00Z and Dec 21 17:00 PT = Dec 22 01:00Z)
+	// span UTC midnight (2 UTC days), but must count as only 1 active local journal day in America/Los_Angeles.
+	for _, entry := range []struct {
+		dir string
+		ts  string
+		id  string
+	}{
+		{"2026-12-21", "2026-12-21T23:00:00Z", "c-pm1"},
+		{"2026-12-22", "2026-12-22T01:00:00Z", "c-pm2"},
+	} {
+		jDir := filepath.Join(vaultDir, "memory", "journal", entry.dir)
+		if err := os.MkdirAll(jDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(vault.JournalRecord{
+			Timestamp:      entry.ts,
+			ConversationID: entry.id,
+			ExecutionNum:   1,
+			UserPrompt:     "review status",
+		})
+		if err := os.WriteFile(filepath.Join(jDir, entry.id+".json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	nowUTC := time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC) // Dec 21 19:00 PT
+	if utcRep := vault.EvaluateDreamLiveness(vaultDir, nowUTC); utcRep.ActiveJournalDaysSinceCommit != 2 {
+		t.Fatalf("expected raw UTC evaluation to count 2 UTC days, got %+v", utcRep)
+	}
+	snap := kernel.RegisteredDreamLivenessEvaluator(vaultDir, nowUTC)
+	if snap.ActiveJournalDaysSinceCommit != 1 {
+		t.Fatalf("expected ActiveJournalDaysSinceCommit=1 in America/Los_Angeles (not 2 UTC days), got %+v", snap)
+	}
+}

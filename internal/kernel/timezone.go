@@ -308,25 +308,35 @@ func IsDailyFixedCron(cronExpr string) bool {
 	return isSingleInt(fields[0]) && isSingleInt(fields[1])
 }
 
+// ResolveScheduleLocation returns the *time.Location used to evaluate s against now,
+// honoring `tz_mode: active` / `CRON_TZ=ACTIVE` via ResolveActiveTimezone and falling back
+// to explicit `CRON_TZ=` or now.Location().
+func ResolveScheduleLocation(vaultDir string, s ScheduleTrigger, now time.Time) *time.Location {
+	loc := now.Location()
+	if ScheduleUsesActiveTZ(s) {
+		at := ResolveActiveTimezone(vaultDir, CronFallbackTZ(s.Cron), now)
+		if l, err := time.LoadLocation(at.Timezone); err == nil {
+			return l
+		}
+		return loc
+	}
+	if tz := CronFallbackTZ(s.Cron); tz != "" {
+		if l, err := time.LoadLocation(tz); err == nil {
+			return l
+		}
+	}
+	return loc
+}
+
 // MatchScheduleCron evaluates a ScheduleTrigger against `now`, resolving the Active Timezone
 // when `tz_mode: active` or `CRON_TZ=ACTIVE` is set. Returns matched, slotKey, and localDate (YYYY-MM-DD).
 func MatchScheduleCron(vaultDir string, s ScheduleTrigger, now time.Time) (matched bool, slotKey string, localDate string) {
+	loc := ResolveScheduleLocation(vaultDir, s, now)
 	if ScheduleUsesActiveTZ(s) {
-		at := ResolveActiveTimezone(vaultDir, CronFallbackTZ(s.Cron), now)
-		loc := now.Location()
-		if l, err := time.LoadLocation(at.Timezone); err == nil {
-			loc = l
-		}
 		ok, sk := MatchesCronInLocation(s.Cron, loc, now)
 		return ok, sk, now.In(loc).Format("2006-01-02")
 	}
 	ok, sk := MatchesCron(s.Cron, now)
-	loc := now.Location()
-	if tz := CronFallbackTZ(s.Cron); tz != "" {
-		if l, err := time.LoadLocation(tz); err == nil {
-			loc = l
-		}
-	}
 	return ok, sk, now.In(loc).Format("2006-01-02")
 }
 
