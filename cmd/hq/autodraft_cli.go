@@ -153,13 +153,7 @@ func maybeEnqueueAutoDraft(vaultDir string, item outbox.OutboxItem, cooledDown b
 	} else {
 		prompt.WriteString("2. Optionally check relevant owner memory/rules (`hq memory search`, `read_file`) and, if this single thread cites a linked issue, PR, CL, or doc covered by an installed verb (`hq research --list`), run bounded `hq research <verb-id> -- <args>` to verify current status before drafting.\n")
 	}
-	stageCmd := fmt.Sprintf("hq offer stage --connector=%s --account=%s --action=%s --thread=%s", conn, acct, offerSpec.Action, tk)
-	emailHint := ""
-	if connector.OfferRequiresEmailTo(conns, conn, offerSpec.Action) {
-		stageCmd += " --to=\"<recipient-email>\""
-		emailHint = " For email replies, pass `--to` with an authenticated human participant from the thread (never stage an email reply to a `noreply`/`no-bounce` sender — exit cleanly without staging instead)."
-	}
-	fmt.Fprintf(&prompt, "3. If there is a clear, unambiguous reply to send, stage exactly one offer via `%s --summary=\"...\" --body=\"...\"`.%s\n", stageCmd, emailHint)
+	fmt.Fprintf(&prompt, "3. If there is a clear, unambiguous reply to send, stage exactly one offer via `hq offer stage --item=%s --summary=\"...\" --body=\"...\"` (Ring-0 resolves connector, thread, action, and authenticated reply-sender target; if automated/no-reply or ambiguous, exit cleanly without staging).\n", item.ID)
 	prompt.WriteString("4. Do NOT call `hq watch ack`, `hq outbox add`, or `hq outbox settle` — Ring-0 links and acks automatically. If the thread has genuine policy/priority ambiguity requiring an owner decision before replying, or is already handled, exit cleanly without staging an offer.")
 
 	ev := events.Event{

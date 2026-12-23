@@ -137,15 +137,67 @@ func (p Proposal) IsExpired(now time.Time) bool {
 	return now.After(t)
 }
 
+const (
+	// OutcomeSucceeded marks an approved proposal whose deterministic command exited 0.
+	OutcomeSucceeded = "succeeded"
+	// OutcomeFailed marks an approved proposal whose deterministic command failed cleanly (non-zero exit).
+	OutcomeFailed = "failed"
+	// OutcomeUnknown marks an approved proposal whose execution timed out (remote side effect may have landed;
+	// requires reconciliation before re-drafting or re-sending to prevent double-send).
+	OutcomeUnknown = "unknown"
+)
+
 // InterventionRecord logs an approved, rejected, or expired proposal in local/memory/interventions.jsonl.
 type InterventionRecord struct {
 	Timestamp string   `json:"timestamp"`
 	Decision  string   `json:"decision"`
+	Outcome   string   `json:"outcome,omitempty"`
 	Source    string   `json:"source,omitempty"`
 	Dismissed bool     `json:"dismissed,omitempty"`
 	Proposal  Proposal `json:"proposal"`
 	Output    string   `json:"output,omitempty"`
 	Error     string   `json:"error,omitempty"`
+}
+
+// NormalizeIntervention populates Outcome canonically for both v2 records and legacy records
+// (where failed or timed-out executions were historically written with Decision="approved" + Error!="").
+func NormalizeIntervention(rec InterventionRecord) InterventionRecord {
+	out := strings.ToLower(strings.TrimSpace(rec.Outcome))
+	dec := strings.ToLower(strings.TrimSpace(rec.Decision))
+	if out == "" {
+		switch dec {
+		case "approved":
+			errLow := strings.ToLower(strings.TrimSpace(rec.Error))
+			if errLow == "" {
+				out = OutcomeSucceeded
+			} else if strings.Contains(errLow, "timed out") || strings.Contains(errLow, "deadline exceeded") {
+				out = OutcomeUnknown
+			} else {
+				out = OutcomeFailed
+			}
+		case "execution_failed", "failed":
+			out = OutcomeFailed
+		case "execution_unknown":
+			out = OutcomeUnknown
+		}
+	}
+	rec.Outcome = out
+	return rec
+}
+
+// ExecutionSucceeded reports whether the proposal was approved and executed cleanly to exit 0.
+func (r InterventionRecord) ExecutionSucceeded() bool {
+	return NormalizeIntervention(r).Outcome == OutcomeSucceeded
+}
+
+// ExecutionFailed reports whether an approved proposal failed cleanly without delivery uncertainty.
+func (r InterventionRecord) ExecutionFailed() bool {
+	return NormalizeIntervention(r).Outcome == OutcomeFailed
+}
+
+// ExecutionUnknown reports whether an approved proposal timed out with uncertain remote delivery.
+func (r InterventionRecord) ExecutionUnknown() bool {
+	return NormalizeIntervention(r).Outcome == OutcomeUnknown
 }
 
 func generateID() string {
@@ -964,15 +1016,22 @@ func executeClaimedProposal(vaultDir string, prop Proposal, verifiedPayload []by
 	output := string(outBytes)
 
 	decision := "approved"
-	if execErr != nil {
+	outcome := OutcomeSucceeded
+	if timedOut {
+		prop.Status = "unknown"
+		decision = "execution_unknown"
+		outcome = OutcomeUnknown
+	} else if execErr != nil {
 		prop.Status = "failed"
 		decision = "execution_failed"
+		outcome = OutcomeFailed
 	} else {
 		prop.Status = "approved"
 	}
 	rec := InterventionRecord{
 		Timestamp: now.Format(time.RFC3339),
 		Decision:  decision,
+		Outcome:   outcome,
 		Source:    source,
 		Proposal:  prop,
 		Output:    output,
@@ -1135,8 +1194,10 @@ func enqueueApprovalDecisionEvent(vaultDir string, prop Proposal, decision, deta
 		snippet = string(runes[:600]) + "..."
 	}
 	var prompt strings.Builder
-	if decision == "approved" || decision == "execution_failed" {
-		if decision == "execution_failed" {
+	if decision == "approved" || decision == "execution_failed" || decision == "execution_unknown" {
+		if decision == "execution_unknown" {
+			prompt.WriteString(fmt.Sprintf("[Deferred Proposal Timed Out — Delivery Uncertain: `%s` (%s)]\n", prop.ID, prop.ActionType))
+		} else if decision == "execution_failed" {
 			prompt.WriteString(fmt.Sprintf("[Deferred Proposal Approved but Execution Failed: `%s` (%s)]\n", prop.ID, prop.ActionType))
 		} else {
 			prompt.WriteString(fmt.Sprintf("[Deferred Proposal Approved & Executed: `%s` (%s)]\n", prop.ID, prop.ActionType))
@@ -1174,6 +1235,8 @@ func enqueueApprovalDecisionEvent(vaultDir string, prop Proposal, decision, deta
 		decisionLabel = "Approved"
 	case "execution_failed":
 		decisionLabel = "Execution Failed"
+	case "execution_unknown":
+		decisionLabel = "Execution Unknown (Timeout)"
 	}
 	_, _, _ = events.Enqueue(vaultDir, events.Event{
 		Source:    "approval_decided",
@@ -1219,7 +1282,7 @@ func LoadInterventions(vaultDir string) ([]InterventionRecord, error) {
 		if len(line) > 0 {
 			var rec InterventionRecord
 			if json.Unmarshal(line, &rec) == nil {
-				out = append(out, rec)
+				out = append(out, NormalizeIntervention(rec))
 			}
 		}
 		if rErr != nil {

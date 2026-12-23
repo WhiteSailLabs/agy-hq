@@ -1140,9 +1140,10 @@ func runOfferCLI(vaultDir string, args []string) {
 
 	var kvFlags repeatFlag
 	fs := flag.NewFlagSet("offer stage", flag.ExitOnError)
+	itemFlag := fs.String("item", "", "Outbox item ID (derives connector, account, action, thread, and reply target in Ring-0)")
 	connFlag := fs.String("connector", "", "Connector ID")
 	acctFlag := fs.String("account", "", "Optional account alias")
-	actionFlag := fs.String("action", "reply", "Declared offer action (e.g. reply, send)")
+	actionFlag := fs.String("action", "", "Declared offer action (defaults to connector reply action when --item is set, else reply)")
 	threadFlag := fs.String("thread", "", "Thread key")
 	toFlag := fs.String("to", "", "Optional To recipient(s)")
 	ccFlag := fs.String("cc", "", "Optional Cc recipient(s)")
@@ -1175,6 +1176,7 @@ func runOfferCLI(vaultDir string, args []string) {
 	sup := *supersedeFlag
 	resumeOnDecide := false
 	prop, err := offer.StageOffer(context.Background(), vaultDir, offer.StageRequest{
+		ItemID:         *itemFlag,
 		Connector:      *connFlag,
 		Account:        *acctFlag,
 		Action:         *actionFlag,

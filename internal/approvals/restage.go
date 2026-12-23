@@ -13,6 +13,7 @@ type InterventionSummary struct {
 	ExpiredAll         map[string]bool
 	Approved           map[string]bool
 	Failed             map[string]bool
+	Unknown            map[string]bool // timed-out executions with uncertain delivery (require reconciliation)
 	Reconciled         map[string]bool
 	Rejected           map[string]bool // includes stale_conflict
 	SupersededTerminal map[string]bool // superseded without SupersededBy
@@ -31,6 +32,7 @@ func SummarizeInterventions(vaultDir string, pending, newlyExpired []Proposal, w
 		ExpiredAll:         make(map[string]bool),
 		Approved:           make(map[string]bool),
 		Failed:             make(map[string]bool),
+		Unknown:            make(map[string]bool),
 		Reconciled:         make(map[string]bool),
 		Rejected:           make(map[string]bool),
 		SupersededTerminal: make(map[string]bool),
@@ -53,30 +55,28 @@ func SummarizeInterventions(vaultDir string, pending, newlyExpired []Proposal, w
 		if pid == "" {
 			continue
 		}
-		switch dec {
-		case "approved":
-			if strings.TrimSpace(r.Error) != "" {
-				sum.Failed[pid] = true
-			} else {
-				sum.Approved[pid] = true
-			}
-		case "execution_failed", "failed":
+		switch {
+		case r.ExecutionSucceeded():
+			sum.Approved[pid] = true
+		case r.ExecutionUnknown():
+			sum.Unknown[pid] = true
+		case r.ExecutionFailed():
 			sum.Failed[pid] = true
-		case "reconciled_external":
+		case dec == "reconciled_external":
 			sum.Reconciled[pid] = true
-		case "rejected", "stale_conflict":
+		case dec == "rejected" || dec == "stale_conflict":
 			sum.Rejected[pid] = true
-		case "expired":
+		case dec == "expired":
 			sum.ExpiredAll[pid] = true
-		case "expired_dismissed", "dismissed":
+		case dec == "expired_dismissed" || dec == "dismissed":
 			sum.ExpiredAll[pid] = true
 			restagedOrResolved[pid] = true
-		case "restaged":
+		case dec == "restaged":
 			restagedOrResolved[pid] = true
 			if sup := strings.TrimSpace(r.Proposal.SupersededBy); sup != "" {
 				sum.ForwardedTo[pid] = sup
 			}
-		case "superseded":
+		case dec == "superseded":
 			restagedOrResolved[pid] = true
 			if sup := strings.TrimSpace(r.Proposal.SupersededBy); sup != "" {
 				sum.ForwardedTo[pid] = sup

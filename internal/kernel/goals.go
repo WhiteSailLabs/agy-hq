@@ -712,10 +712,7 @@ func SweepWaitingOnObligations(vaultDir string, now time.Time) ([]string, error)
 				if tk == "" {
 					tk = w.ThreadOrSpace
 				}
-				draftHint := "Stage a polite follow-up via `hq offer stage` or `hq propose`"
-				if connLabel != "" && connLabel != "external" && tk != "" {
-					draftHint = fmt.Sprintf("Stage a polite follow-up via `hq offer stage --connector=%s --thread=%s`", connLabel, tk)
-				}
+				draftHint := "Stage a polite follow-up via `hq offer stage --item=<id>` or `hq propose`"
 				nudges = append(nudges, queuedNudge{
 					goalSlug: goals[i].Slug,
 					waitID:   w.ID,

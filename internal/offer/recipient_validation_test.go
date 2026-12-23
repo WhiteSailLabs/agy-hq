@@ -138,8 +138,8 @@ func TestStageOffer_AutoResolvesHumanRecipientAndRejectsNoReplyNoBounce(t *testi
 		ThreadKey: "thr-ambig-1",
 		Body:      "Sounds good.",
 		FlagConv:  convAmbig,
-	}); err == nil || !strings.Contains(err.Error(), `empty value for required parameter "to"`) {
-		t.Fatalf("expected missing required verb param 'to' error at stage time, got: %v", err)
+	}); err == nil || !strings.Contains(err.Error(), ReplyTargetNeedsOwner) {
+		t.Fatalf("expected %s error at stage time for ambiguous thread, got: %v", ReplyTargetNeedsOwner, err)
 	}
 }
 

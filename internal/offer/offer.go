@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -15,8 +16,18 @@ import (
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
+	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/taint"
 	"github.com/zjshen14/agy-hq/internal/watcher"
+)
+
+const (
+	// ReplyTargetResolved marks an offer whose reply recipient/channel was deterministically verified in Ring-0.
+	ReplyTargetResolved = "resolved"
+	// ReplyTargetNeedsOwner marks a thread with ambiguous human recipients requiring explicit owner selection.
+	ReplyTargetNeedsOwner = "needs_owner"
+	// ReplyTargetNotReplyable marks an automated/no-reply/no-bounce thread that cannot receive replies.
+	ReplyTargetNotReplyable = "not_replyable"
 )
 
 func init() {
@@ -64,6 +75,7 @@ func RegisterPreconditions() {
 
 // StageRequest configures `hq offer stage`.
 type StageRequest struct {
+	ItemID           string // Optional outbox item ID: resolves connector, account, action, thread, and reply target in Ring-0.
 	Connector        string
 	Account          string
 	Action           string
@@ -325,13 +337,13 @@ func findDecidedHeadIntervention(vaultDir, connID, acct, threadKey, stageThreadK
 	normThread := taint.NormThreadKey(connID, threadKey)
 	normStage := taint.NormThreadKey(connID, stageThreadKey)
 	sawApproved := false
+	sawUnknown := false
 	sawRejected := false
 	for _, iv := range interventions {
 		dec := strings.ToLower(strings.TrimSpace(iv.Decision))
-		if dec != "approved" && dec != "rejected" {
-			continue
-		}
-		if dec == "approved" && strings.TrimSpace(iv.Error) != "" {
+		isApproved := iv.ExecutionSucceeded()
+		isUnknown := iv.ExecutionUnknown()
+		if !isApproved && !isUnknown && dec != "rejected" {
 			continue
 		}
 		if iv.Proposal.Metadata == nil {
@@ -354,8 +366,10 @@ func findDecidedHeadIntervention(vaultDir, connID, acct, threadKey, stageThreadK
 			continue
 		}
 		if (normThread != "" && ivThread == normThread) || (normStage != "" && ivThread == normStage) {
-			if dec == "approved" {
+			if isApproved {
 				sawApproved = true
+			} else if isUnknown {
+				sawUnknown = true
 			} else if dec == "rejected" {
 				sawRejected = true
 			}
@@ -363,6 +377,9 @@ func findDecidedHeadIntervention(vaultDir, connID, acct, threadKey, stageThreadK
 	}
 	if sawApproved {
 		return "approved", true, nil
+	}
+	if sawUnknown {
+		return "execution_unknown", true, nil
 	}
 	if sawRejected {
 		return "rejected", true, nil
@@ -466,26 +483,61 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 	if strings.TrimSpace(req.Body) == "" {
 		return approvals.Proposal{}, fmt.Errorf("offer --body is required")
 	}
-	action := strings.TrimSpace(req.Action)
-	if action == "" {
-		action = "reply"
-	}
 
 	convID, err := resolveOfferCallerConvID(vaultDir, req.FlagConv)
 	if err != nil {
 		return approvals.Proposal{}, err
 	}
 
-	rc, err := connector.Resolve(vaultDir, req.Connector)
+	// Mode 1 (--item=<outbox-id>): resolve connector, account, thread, and default reply action in Ring-0
+	// so callers (especially tainted background agents) never transcribe connector/account/thread/to manually.
+	sourceItemID := strings.TrimSpace(req.ItemID)
+	connInput := strings.TrimSpace(req.Connector)
+	acctInput := strings.TrimSpace(req.Account)
+	threadInput := strings.TrimSpace(req.ThreadKey)
+	action := strings.TrimSpace(req.Action)
+	if sourceItemID != "" {
+		it, iErr := outbox.GetByID(vaultDir, sourceItemID)
+		if iErr != nil {
+			return approvals.Proposal{}, fmt.Errorf("offer --item %q not found: %w", sourceItemID, iErr)
+		}
+		itConn := strings.TrimSpace(it.Connector)
+		itAcct := strings.TrimSpace(it.Account)
+		itThread := strings.TrimSpace(it.ThreadKey)
+		if itConn == "" || itThread == "" {
+			return approvals.Proposal{}, fmt.Errorf("offer --item %q (%s) lacks connector/thread anchor (connector=%q thread=%q)", sourceItemID, ReplyTargetNotReplyable, itConn, itThread)
+		}
+		if connInput != "" && !strings.EqualFold(connInput, itConn) {
+			return approvals.Proposal{}, fmt.Errorf("offer --item %q targets connector %q, conflicting with --connector=%q", sourceItemID, itConn, connInput)
+		}
+		if threadInput != "" && taint.NormThreadKey(itConn, threadInput) != taint.NormThreadKey(itConn, itThread) {
+			return approvals.Proposal{}, fmt.Errorf("offer --item %q targets thread %q, conflicting with --thread=%q", sourceItemID, itThread, threadInput)
+		}
+		connInput = itConn
+		if acctInput == "" {
+			acctInput = itAcct
+		}
+		threadInput = itThread
+	}
+
+	rc, err := connector.Resolve(vaultDir, connInput)
 	if err != nil {
 		return approvals.Proposal{}, err
+	}
+	if action == "" {
+		if sourceItemID != "" {
+			action = preferredReplyOfferAction(rc)
+		}
+		if action == "" {
+			action = "reply"
+		}
 	}
 	oaSpec, ok := rc.Manifest.Capabilities.Offers[action]
 	if !ok {
 		return approvals.Proposal{}, fmt.Errorf("connector %q does not support offer action %q", rc.ID, action)
 	}
 
-	acct := strings.TrimSpace(req.Account)
+	acct := acctInput
 	var accCfg connector.AccountInstance
 	if acct != "" {
 		accCfg = rc.Instance.Accounts[acct]
@@ -501,7 +553,7 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 		acct = "default"
 	}
 
-	threadKey := strings.TrimSpace(req.ThreadKey)
+	threadKey := threadInput
 	if threadKey == "" && req.Params != nil {
 		threadKey = strings.TrimSpace(req.Params["thread_key"])
 	}
@@ -706,15 +758,29 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 		}
 	}
 
-	// Safely auto-resolve missing reply recipients and subject from authenticated thread state
-	// without ever silently auto-filling automated/no-reply/no-bounce senders.
-	if strings.EqualFold(strings.TrimSpace(oaSpec.RecipientParams["to"]), "email") && strings.TrimSpace(canonicalParams["to"]) == "" {
-		resolvedTo, noReplyCand := resolveSafeReplyEmailRecipient(latestCounterpartySender, ownerEmail, nonOwnerAuthEmails, authEmailSet, enforceLock)
-		if noReplyCand != "" {
-			return approvals.Proposal{}, fmt.Errorf("cannot auto-resolve --to for automated/no-reply sender %q on %s thread %s; pass an explicit authenticated human --to=<email> or use the native ticket/issue tool instead", noReplyCand, rc.ID, threadKey)
-		}
-		if resolvedTo != "" {
-			canonicalParams["to"] = resolvedTo
+	// Safely auto-resolve missing reply recipients (default Reply-Sender only; never auto Reply-All)
+	// and subject from authenticated thread state without ever auto-filling automated/no-reply senders.
+	replyTargetState := ReplyTargetResolved
+	if strings.EqualFold(strings.TrimSpace(oaSpec.RecipientParams["to"]), "email") {
+		if strings.TrimSpace(canonicalParams["to"]) == "" {
+			resolvedTo, noReplyCand := resolveSafeReplyEmailRecipient(latestCounterpartySender, ownerEmail, nonOwnerAuthEmails, authEmailSet, enforceLock)
+			if noReplyCand != "" {
+				return approvals.Proposal{}, fmt.Errorf("reply target %s: automated/no-reply sender %q on %s thread %s cannot receive email replies; escalate to a task or native tool instead", ReplyTargetNotReplyable, noReplyCand, rc.ID, threadKey)
+			}
+			if resolvedTo != "" {
+				canonicalParams["to"] = resolvedTo
+			} else if isTainted || sourceItemID != "" {
+				return approvals.Proposal{}, fmt.Errorf("reply target %s: ambiguous or missing human email recipient on %s thread %s; owner must choose recipient explicitly", ReplyTargetNeedsOwner, rc.ID, threadKey)
+			}
+		} else if isTainted && sourceItemID != "" {
+			// Tainted --item mode forbids overriding Ring-0 recipient resolution with an arbitrary --to.
+			resolvedTo, noReplyCand := resolveSafeReplyEmailRecipient(latestCounterpartySender, ownerEmail, nonOwnerAuthEmails, authEmailSet, enforceLock)
+			if noReplyCand != "" {
+				return approvals.Proposal{}, fmt.Errorf("reply target %s: automated/no-reply sender %q on %s thread %s", ReplyTargetNotReplyable, noReplyCand, rc.ID, threadKey)
+			}
+			if resolvedTo != "" {
+				canonicalParams["to"] = resolvedTo
+			}
 		}
 	}
 	if strings.EqualFold(strings.TrimSpace(oaSpec.RecipientParams["space"]), "channel") && strings.TrimSpace(canonicalParams["space"]) == "" {
@@ -845,11 +911,15 @@ func StageOffer(ctx context.Context, vaultDir string, req StageRequest) (approva
 	argv := []string{exe, "connector", "apply-offer", "--payload-file={{payload_file}}"}
 
 	meta := map[string]string{
-		"connector":    rc.ID,
-		"account":      acct,
-		"action":       action,
-		"deliveryMode": deliveryMode,
-		"bodyPreview":  req.Body,
+		"connector":        rc.ID,
+		"account":          acct,
+		"action":           action,
+		"deliveryMode":     deliveryMode,
+		"bodyPreview":      req.Body,
+		"replyTargetState": replyTargetState,
+	}
+	if sourceItemID != "" {
+		meta["sourceItemId"] = sourceItemID
 	}
 	if threadKey != "" {
 		meta["threadKey"] = threadKey
@@ -971,4 +1041,26 @@ func resolveSafeChannelSpace(threadKey string, authParticipants []string) string
 		return spaceCands[0]
 	}
 	return ""
+}
+
+func preferredReplyOfferAction(rc connector.ResolvedConnector) string {
+	var replyActions []string
+	for name, spec := range rc.Manifest.Capabilities.Offers {
+		if spec.RequiresReplyThread != nil && !*spec.RequiresReplyThread {
+			continue
+		}
+		replyActions = append(replyActions, strings.TrimSpace(name))
+	}
+	if len(replyActions) == 0 {
+		return ""
+	}
+	sort.Strings(replyActions)
+	for _, pref := range []string{"reply", "send_reply", "comment"} {
+		for _, cand := range replyActions {
+			if strings.EqualFold(cand, pref) {
+				return cand
+			}
+		}
+	}
+	return replyActions[0]
 }

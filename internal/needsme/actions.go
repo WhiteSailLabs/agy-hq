@@ -481,8 +481,13 @@ func isDirectApproveEligible(p approvals.Proposal, untrusted bool, bodyPreview, 
 			return false
 		}
 		offerAct := ""
+		replyTargetState := ""
 		if p.Metadata != nil {
 			offerAct = strings.ToLower(strings.TrimSpace(p.Metadata["action"]))
+			replyTargetState = strings.ToLower(strings.TrimSpace(p.Metadata["replyTargetState"]))
+		}
+		if replyTargetState == "needs_owner" || replyTargetState == "not_replyable" {
+			return false
 		}
 		switch offerAct {
 		case "reply", "send_reply":

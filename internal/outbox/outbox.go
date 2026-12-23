@@ -2841,10 +2841,8 @@ func ComputeSkillDismissalStats(vaultDir string) ([]SkillDismissalStat, error) {
 	// Join approved/rejected/expired proposals carrying explicit OriginSkill attribution from interventions.jsonl
 	if interventions, iErr := approvals.LoadInterventions(vaultDir); iErr == nil {
 		for _, rec := range interventions {
-			if rec.Decision != "approved" && rec.Decision != "rejected" && rec.Decision != "expired" {
-				continue
-			}
-			if rec.Decision == "approved" && strings.TrimSpace(rec.Error) != "" {
+			succeeded := rec.ExecutionSucceeded()
+			if !succeeded && rec.Decision != "rejected" && rec.Decision != "expired" {
 				continue
 			}
 			origin := strings.TrimSpace(rec.Proposal.OriginSkill)
@@ -2860,11 +2858,11 @@ func ComputeSkillDismissalStats(vaultDir string) ([]SkillDismissalStat, error) {
 				entry.stat.Tainted = true
 			}
 			entry.stat.ProposalTotalCount++
-			switch rec.Decision {
-			case "approved":
+			switch {
+			case succeeded:
 				entry.stat.TotalResolved++
 				entry.stat.ApprovedCount++
-			case "rejected":
+			case rec.Decision == "rejected":
 				entry.stat.TotalResolved++
 				entry.stat.RejectedCount++
 				entry.stat.DismissedCount++
@@ -2873,7 +2871,7 @@ func ComputeSkillDismissalStats(vaultDir string) ([]SkillDismissalStat, error) {
 						entry.reasons = append(entry.reasons, r)
 					}
 				}
-			case "expired":
+			case rec.Decision == "expired":
 				entry.stat.ProposalExpiredCount++
 			}
 			if rec.Timestamp > entry.stat.LastSeenAt {

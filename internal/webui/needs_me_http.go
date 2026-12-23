@@ -170,41 +170,38 @@ func isProposalAlreadyApproved(vaultDir, id string) bool {
 		return false
 	}
 	for i := len(recs) - 1; i >= 0; i-- {
-		if strings.TrimSpace(recs[i].Proposal.ID) == id &&
-			strings.EqualFold(strings.TrimSpace(recs[i].Decision), "approved") &&
-			strings.TrimSpace(recs[i].Error) == "" {
+		if strings.TrimSpace(recs[i].Proposal.ID) == id && recs[i].ExecutionSucceeded() {
 			return true
 		}
 	}
 	return false
 }
 
-func findFailedProposalExecution(vaultDir, id string) (string, bool) {
+func findPriorProposalExecutionProblem(vaultDir, id string) (detail string, outcome string, found bool) {
 	recs, err := approvals.LoadInterventions(vaultDir)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	for i := len(recs) - 1; i >= 0; i-- {
 		if strings.TrimSpace(recs[i].Proposal.ID) != id {
 			continue
 		}
-		dec := strings.ToLower(strings.TrimSpace(recs[i].Decision))
-		if dec == "execution_failed" || dec == "failed" || (dec == "approved" && strings.TrimSpace(recs[i].Error) != "") {
-			detail := strings.TrimSpace(recs[i].Error)
+		if recs[i].ExecutionUnknown() || recs[i].ExecutionFailed() {
+			d := strings.TrimSpace(recs[i].Error)
 			if out := strings.TrimSpace(recs[i].Output); out != "" {
 				if len(out) > 200 {
 					out = out[:200] + "..."
 				}
-				if detail != "" {
-					detail += ": " + out
+				if d != "" {
+					d += ": " + out
 				} else {
-					detail = out
+					d = out
 				}
 			}
-			return detail, true
+			return d, recs[i].Outcome, true
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 func handleApproveProposalPost(vaultDir string, p postActionPayload) csrfPostResult {
@@ -260,10 +257,20 @@ func finishApproveProposalPost(vaultDir, rawID string, run func(id string) (stri
 				Extra:          map[string]interface{}{"alreadyApproved": true, "output": out},
 			}
 		}
-		if failDetail, failed := findFailedProposalExecution(vaultDir, id); failed {
+		if probDetail, probOutcome, foundProb := findPriorProposalExecutionProblem(vaultDir, id); foundProb {
+			isUnknown := probOutcome == approvals.OutcomeUnknown
 			errText := fmt.Sprintf("proposal %s previously failed execution", id)
-			if failDetail != "" {
-				errText += " (" + failDetail + ")"
+			if isUnknown {
+				errText = fmt.Sprintf("proposal %s timed out with uncertain delivery — verify whether it already sent before retrying", id)
+			}
+			if probDetail != "" {
+				errText += " (" + probDetail + ")"
+			}
+			extra := map[string]interface{}{"conflict": true, "output": out}
+			if isUnknown {
+				extra["executionUnknown"] = true
+			} else {
+				extra["executionFailed"] = true
 			}
 			return csrfPostResult{
 				OK:             false,
@@ -271,7 +278,7 @@ func finishApproveProposalPost(vaultDir, rawID string, run func(id string) (stri
 				Message:        errText,
 				ErrMsg:         errText,
 				SyncOnConflict: true,
-				Extra:          map[string]interface{}{"conflict": true, "executionFailed": true, "output": out},
+				Extra:          extra,
 			}
 		}
 	}

@@ -877,3 +877,93 @@ func TestConsoleBrowserE2E_FailedApprovalKeepsDonorOpenAndStaleRetryConflicts(t 
 		t.Fatalf("stale-tab retry of failed proposal must return 409 conflict (never 200 alreadyApproved), got %+v", staleResp)
 	}
 }
+
+// TestConsoleBrowserE2E_TimeoutUnknownBlocksBlindRetryAndKeepsDonorOpen verifies in real headless
+// Chrome that a timed-out proposal (OutcomeUnknown) keeps the donor card visible for reconciliation
+// and returns 409 Conflict (`executionUnknown: true`) on stale-tab retry rather than 200 OK.
+func TestConsoleBrowserE2E_TimeoutUnknownBlocksBlindRetryAndKeepsDonorOpen(t *testing.T) {
+	vaultDir := t.TempDir()
+	now := time.Now().UTC()
+
+	prop, err := approvals.CreateWithOptions(vaultDir, approvals.CreateOptions{
+		ActionType:      "connector_offer",
+		Summary:         "Timed-out reply to Bob",
+		Command:         "hq connector apply-offer (gmail:work send_reply thread=thr-e2e-to)",
+		CommandArgv:     []string{"/bin/echo", "unused"},
+		TargetConnector: "gmail",
+		TargetAccount:   "work",
+		TargetThreadKey: "thr-e2e-to",
+		PayloadBytes:    []byte(`{"schema_version":1,"connector":"gmail","account":"work","action":"send_reply","thread_key":"thr-e2e-to","params":{"to":"bob@example.com"},"body":"Hi Bob"}` + "\n"),
+		Metadata: map[string]string{
+			"connector":    "gmail",
+			"account":      "work",
+			"action":       "send_reply",
+			"deliveryMode": "direct_send",
+			"recipients":   "bob@example.com",
+			"threadKey":    "thr-e2e-to",
+			"bodyPreview":  "Hi Bob",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate post-timeout state: pending file claimed/removed, execution_unknown logged in interventions.jsonl.
+	_ = os.Remove(filepath.Join(vaultDir, "memory", "pending", prop.ID+".json"))
+	ivRec := approvals.InterventionRecord{
+		Timestamp: now.Format(time.RFC3339),
+		Decision:  "execution_unknown",
+		Outcome:   approvals.OutcomeUnknown,
+		Source:    "desktop_console",
+		Proposal:  prop,
+		Error:     "command timed out after 2m0s: context deadline exceeded",
+	}
+	ivLine, _ := json.Marshal(ivRec)
+	ivPath := filepath.Join(vaultDir, "memory", "interventions.jsonl")
+	_ = os.MkdirAll(filepath.Dir(ivPath), 0o700)
+	if err := os.WriteFile(ivPath, append(ivLine, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	donor, _, err := outbox.Add(vaultDir, outbox.OutboxItem{
+		ID:            "e2e-timeout-donor",
+		SourceSkill:   "inbox-triage",
+		Tier:          outbox.TierInterrupt,
+		Tainted:       true,
+		EmitterClass:  "tainted",
+		PrepCompleted: true,
+		Connector:     "gmail",
+		Account:       "work",
+		ThreadKey:     "thr-e2e-to",
+		Title:         "Bob delivery check",
+		Summary:       "Bob asked for confirmation.",
+		ProposalIDs:   []string{prop.ID},
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(NewHandler(vaultDir))
+	defer srv.Close()
+
+	cdp := launchHeadlessChromeForTest(t, srv.URL+"/")
+	cdp.waitFor(t, "timeout donor card visible open in DOM", fmt.Sprintf(`Boolean(document.querySelector('[data-card-id="%s"]'))`, donor.ID), 8*time.Second)
+
+	staleRaw, err := cdp.evalJSON(fmt.Sprintf(`(async () => {
+		const out = await hqPostJSON('/api/approve', { id: %q, sha256: %q });
+		return { status: out.status, ok: Boolean(out.data && out.data.ok), conflict: Boolean(out.data && out.data.conflict), alreadyApproved: Boolean(out.data && out.data.alreadyApproved), executionUnknown: Boolean(out.data && out.data.executionUnknown), error: (out.data && out.data.error) || '' };
+	})()`, prop.ID, prop.SHA256), 5*time.Second)
+	if err != nil {
+		t.Fatalf("stale tab retry /api/approve(timeout): %v", err)
+	}
+	var staleResp struct {
+		Status           int    `json:"status"`
+		OK               bool   `json:"ok"`
+		Conflict         bool   `json:"conflict"`
+		AlreadyApproved  bool   `json:"alreadyApproved"`
+		ExecutionUnknown bool   `json:"executionUnknown"`
+		Error            string `json:"error"`
+	}
+	_ = json.Unmarshal(staleRaw, &staleResp)
+	if staleResp.Status != http.StatusConflict || staleResp.OK || !staleResp.Conflict || staleResp.AlreadyApproved || !staleResp.ExecutionUnknown {
+		t.Fatalf("stale-tab retry of timed-out proposal must return 409 conflict with executionUnknown=true, got %+v", staleResp)
+	}
+}

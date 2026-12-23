@@ -171,8 +171,8 @@ func TestRFC0045AutoDraftNineGatesAndD1ZeroProsePassthrough(t *testing.T) {
 			t.Fatalf("D1=1A violation: tainted card prose %q leaked into draft event", forbidden)
 		}
 	}
-	if !strings.Contains(ev.Prompt, `--to="<recipient-email>"`) || !strings.Contains(ev.Prompt, "no-bounce") {
-		t.Fatalf("expected email auto-draft prompt to instruct --to and no-bounce handling, got:\n%s", ev.Prompt)
+	if !strings.Contains(ev.Prompt, `hq offer stage --item=ob-reply-1`) || !strings.Contains(ev.Prompt, "no-reply") {
+		t.Fatalf("expected auto-draft prompt to use Ring-0 --item staging, got:\n%s", ev.Prompt)
 	}
 
 	// Gate 7: duplicate enqueue while active must skip.

@@ -565,6 +565,7 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 		ExpiredAll:         intSum.ExpiredAll,
 		Approved:           intSum.Approved,
 		Failed:             intSum.Failed,
+		Unknown:            intSum.Unknown,
 		Reconciled:         intSum.Reconciled,
 		Rejected:           intSum.Rejected,
 		SupersededTerminal: intSum.SupersededTerminal,
