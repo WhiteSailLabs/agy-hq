@@ -89,20 +89,21 @@ type eligibleTask struct {
 }
 
 type routeIndex struct {
-	vaultDir       string
-	now            time.Time
-	knownFD        map[string]bool
-	bySlug         map[string]*eligibleTask
-	byConv         map[string]*eligibleTask
-	untainted      []*eligibleTask
-	readers        []*eligibleTask
-	changeToSlugs  map[string][]string // normalized change key -> sorted untainted slugs
-	urlToSlugs     map[string][]string // normalized url:<host>/<path> -> sorted untainted slugs
-	wsToSlugs      map[string][]string // lower workspace name -> sorted untainted slugs
-	wsTokensBySlug map[string]map[string]bool
-	hintBySlug     map[string]map[string]bool
-	goalBySlug     map[string]kernel.Goal
-	acctCache      map[string]string
+	vaultDir         string
+	now              time.Time
+	knownFD          map[string]bool
+	bySlug           map[string]*eligibleTask
+	byConv           map[string]*eligibleTask
+	untainted        []*eligibleTask
+	readers          []*eligibleTask
+	changeToSlugs    map[string][]string // normalized change key -> sorted untainted slugs
+	urlToSlugs       map[string][]string // normalized url:<host>/<path> -> sorted untainted slugs
+	wsToSlugs        map[string][]string // lower workspace name -> sorted untainted slugs
+	wsTokensBySlug   map[string]map[string]bool
+	taskTokensBySlug map[string]map[string]bool
+	hintBySlug       map[string]map[string]bool
+	goalBySlug       map[string]kernel.Goal
+	acctCache        map[string]string
 }
 
 // IsTaskEligibleForRouting checks the RFC-0040 §4.4 eligibility predicate for a task snapshot.
@@ -146,18 +147,19 @@ func buildRouteIndex(vaultDir string, tasks []kernel.ActiveTask, wsEntries []wor
 	knownFD := kernel.GetKnownFrontDeskIDSet(vaultDir)
 	superseded := isSupersededConv(tasks)
 	idx := &routeIndex{
-		vaultDir:       vaultDir,
-		now:            now,
-		knownFD:        knownFD,
-		bySlug:         make(map[string]*eligibleTask),
-		byConv:         make(map[string]*eligibleTask),
-		changeToSlugs:  make(map[string][]string),
-		urlToSlugs:     make(map[string][]string),
-		wsToSlugs:      make(map[string][]string),
-		wsTokensBySlug: make(map[string]map[string]bool),
-		hintBySlug:     make(map[string]map[string]bool),
-		goalBySlug:     make(map[string]kernel.Goal, len(goals)),
-		acctCache:      make(map[string]string),
+		vaultDir:         vaultDir,
+		now:              now,
+		knownFD:          knownFD,
+		bySlug:           make(map[string]*eligibleTask),
+		byConv:           make(map[string]*eligibleTask),
+		changeToSlugs:    make(map[string][]string),
+		urlToSlugs:       make(map[string][]string),
+		wsToSlugs:        make(map[string][]string),
+		wsTokensBySlug:   make(map[string]map[string]bool),
+		taskTokensBySlug: make(map[string]map[string]bool),
+		hintBySlug:       make(map[string]map[string]bool),
+		goalBySlug:       make(map[string]kernel.Goal, len(goals)),
+		acctCache:        make(map[string]string),
 	}
 	for _, g := range goals {
 		if slug := strings.TrimSpace(g.Slug); slug != "" {
@@ -205,6 +207,21 @@ func buildRouteIndex(vaultDir string, tasks []kernel.ActiveTask, wsEntries []wor
 			idx.readers = append(idx.readers, et)
 		} else {
 			idx.untainted = append(idx.untainted, et)
+			// Index live cleaned task title and non-generic scope directly so sidebar renames
+			// and active tasks outside radar's 72h journal window re-match immediately.
+			tSet := make(map[string]bool)
+			for _, tok := range extractRouteTokens(formatTaskDisplayTitleString(tk.Title)) {
+				tSet[tok] = true
+			}
+			effScope := strings.ToLower(strings.TrimSpace(tk.EffectiveScope()))
+			if effScope != "" && effScope != "general" && effScope != "prepared" && effScope != "task" {
+				for _, tok := range extractRouteTokens(effScope) {
+					tSet[tok] = true
+				}
+			}
+			if len(tSet) > 0 {
+				idx.taskTokensBySlug[et.slug] = tSet
+			}
 		}
 	}
 	sort.SliceStable(idx.untainted, func(i, j int) bool {
@@ -303,7 +320,9 @@ func buildRouteIndex(vaultDir string, tasks []kernel.ActiveTask, wsEntries []wor
 		var targetSlugs []string
 		if cid := strings.ToLower(strings.TrimSpace(h.ConversationID)); cid != "" {
 			if et := idx.byConv[cid]; et != nil && !et.isReader {
-				targetSlugs = append(targetSlugs, et.slug)
+				if !isHintStaleForRenamedTask(h.Label, et.task) {
+					targetSlugs = append(targetSlugs, et.slug)
+				}
 			}
 		}
 		if wn := strings.ToLower(strings.TrimSpace(h.WorkspaceName)); wn != "" {
@@ -316,9 +335,8 @@ func buildRouteIndex(vaultDir string, tasks []kernel.ActiveTask, wsEntries []wor
 				idx.hintBySlug[s] = set
 			}
 			for _, tok := range h.Tokens {
-				lt := strings.ToLower(strings.TrimSpace(tok))
-				if len(lt) >= 4 {
-					set[lt] = true
+				for _, expanded := range extractRouteTokens(tok) {
+					set[expanded] = true
 				}
 			}
 		}
@@ -362,14 +380,81 @@ func extractRouteTokens(text string) []string {
 	}
 	seen := make(map[string]bool, len(matches))
 	out := make([]string, 0, len(matches))
-	for _, m := range matches {
-		if len(m) < 4 || isRouteStopword(m) || seen[m] {
-			continue
+	addTok := func(tok string) {
+		if len(tok) < 4 || isRouteStopword(tok) || seen[tok] {
+			return
 		}
-		seen[m] = true
-		out = append(out, m)
+		seen[tok] = true
+		out = append(out, tok)
+	}
+	for _, m := range matches {
+		addTok(m)
+		if strings.ContainsAny(m, "-_.") {
+			for _, part := range strings.FieldsFunc(m, func(r rune) bool {
+				return r == '-' || r == '_' || r == '.'
+			}) {
+				if reBareDigits.MatchString(part) {
+					continue
+				}
+				addTok(part)
+			}
+		}
 	}
 	return out
+}
+
+func formatTaskDisplayTitleString(rawTitle string) string {
+	s := strings.TrimSpace(rawTitle)
+	if s == "" {
+		return ""
+	}
+	s = reTaskTitleBracketPrefix.ReplaceAllString(s, "")
+	for i := 0; i < 2; i++ {
+		next := reTaskTitleModelSuffix.ReplaceAllString(s, "")
+		next = reTaskTitleTakeoverSuffix.ReplaceAllString(next, "")
+		if next == s {
+			break
+		}
+		s = next
+	}
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func extractBracketScopeLower(rawTitle string) string {
+	s := strings.TrimSpace(rawTitle)
+	if !strings.HasPrefix(strings.ToLower(s), "[task:") {
+		return ""
+	}
+	rest := s[len("[task:"):]
+	idx := strings.Index(rest, "]")
+	if idx <= 0 {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(rest[:idx]))
+}
+
+// isHintStaleForRenamedTask reports whether a cached FocusTopic label predates a task rename
+// (different display title or [Task:<scope>]) so stale pre-rename tokens don't linger in soft matching.
+func isHintStaleForRenamedTask(hintLabel string, tk kernel.ActiveTask) bool {
+	hl := strings.TrimSpace(hintLabel)
+	if hl == "" {
+		return false
+	}
+	if hScope := extractBracketScopeLower(hl); hScope != "" {
+		if curScope := strings.ToLower(strings.TrimSpace(tk.EffectiveScope())); curScope != "" && hScope != curScope {
+			return true
+		}
+	}
+	a := strings.ToLower(formatTaskDisplayTitleString(hl))
+	b := strings.ToLower(formatTaskDisplayTitleString(tk.Title))
+	if a == "" || b == "" || a == b {
+		return false
+	}
+	trimA := strings.TrimRight(a, ".…")
+	if trimA != "" && strings.HasPrefix(b, trimA) {
+		return false
+	}
+	return true
 }
 
 var routeStopwords = map[string]bool{
@@ -386,19 +471,7 @@ func isRouteStopword(s string) bool { return routeStopwords[s] }
 // (stripping leading `[Task:<scope>]` prefixes and trailing `(takeover)` / `(tier/model)` tags),
 // falling back to TaskSlug when Title is empty.
 func FormatTaskDisplayName(tk kernel.ActiveTask, maxRunes int) string {
-	s := strings.TrimSpace(tk.Title)
-	if s != "" {
-		s = reTaskTitleBracketPrefix.ReplaceAllString(s, "")
-		for i := 0; i < 2; i++ {
-			next := reTaskTitleModelSuffix.ReplaceAllString(s, "")
-			next = reTaskTitleTakeoverSuffix.ReplaceAllString(next, "")
-			if next == s {
-				break
-			}
-			s = next
-		}
-		s = strings.Join(strings.Fields(s), " ")
-	}
+	s := formatTaskDisplayTitleString(tk.Title)
 	if s == "" {
 		s = strings.TrimSpace(tk.TaskSlug)
 	}
@@ -532,15 +605,16 @@ func (idx *routeIndex) softMatches(it outbox.OutboxItem) []RouteCandidate {
 			}
 		}
 	}
-	// 3. Token overlap with injected FocusTopic hints and workspace names.
+	// 3. Token overlap with live task title/scope, FocusTopic hints, and workspace names.
 	toks := extractRouteTokens(text)
 	if len(toks) > 0 {
 		for _, et := range idx.untainted {
 			overlap := 0
+			tSet := idx.taskTokensBySlug[et.slug]
 			hSet := idx.hintBySlug[et.slug]
 			wSet := idx.wsTokensBySlug[et.slug]
 			for _, tok := range toks {
-				if hSet[tok] || wSet[tok] {
+				if tSet[tok] || hSet[tok] || wSet[tok] {
 					overlap++
 				}
 			}

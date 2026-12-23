@@ -298,10 +298,43 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 			var monitorTickRunning atomic.Bool
 			var pulseTickRunning atomic.Bool
 			var radarTickRunning atomic.Bool
+			var sidebarReconcileRunning atomic.Bool
 			var evolutionTickRunning atomic.Bool
 			lastJournalStamp := radar.JournalStamp(vaultDir, time.Now())
 			var journalDirtySince time.Time
 			var lastRadarRefresh time.Time
+			refreshRadarLocalOnly := func(runAt time.Time) {
+				if *dryRun {
+					return
+				}
+				rCtx, rCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer rCancel()
+				_, _ = radar.RefreshTopOfMind(rCtx, vaultDir, radar.RefreshOptions{
+					Now:          runAt,
+					SkipOutbound: true,
+				})
+			}
+			triggerSidebarReconcile := func(runAt time.Time, onlyConvIDs []string) bool {
+				if *dryRun || !sidebarReconcileRunning.CompareAndSwap(false, true) {
+					return false
+				}
+				idsCopy := append([]string(nil), onlyConvIDs...)
+				go func(t time.Time, ids []string) {
+					defer sidebarReconcileRunning.Store(false)
+					sbRep, sbErr := kernel.ReconcileSidebarArchivesForIDs(vaultDir, kernel.SidebarSyncConfig{}, ids, t)
+					if sbErr != nil || !sbRep.Changed() {
+						return
+					}
+					if len(sbRep.RenamedSlugs) > 0 {
+						refreshRadarLocalOnly(t)
+					}
+					if len(sbRep.CompletedSlugs) > 0 || len(sbRep.ArchivedSlugs) > 0 {
+						_, _ = kernel.ReconcileCardTaskLinks(vaultDir, t)
+					}
+					_ = webui.SyncMarkdownConsole(vaultDir)
+				}(runAt, idsCopy)
+				return true
+			}
 			triggerRadarRefresh := func(tickNow time.Time) {
 				if !radarTickRunning.CompareAndSwap(false, true) {
 					return
@@ -337,13 +370,12 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 			}
 			_, _ = kernel.RunHeartbeatWithOptions(vaultDir, time.Now(), *dryRun, kernel.HeartbeatOptions{SkipWorkspaceMaintenance: true})
 			triggerWorkspaceMaintenance(time.Now())
-			if !*dryRun {
-				go func(runAt time.Time) {
-					if sbRep, sbErr := kernel.ReconcileSidebarArchives(vaultDir, kernel.SidebarSyncConfig{}, runAt); sbErr == nil && sbRep.Changed() {
-						_ = webui.SyncMarkdownConsole(vaultDir)
-					}
-				}(time.Now())
-			}
+			triggerSidebarReconcile(time.Now(), nil)
+			annWatcher := kernel.NewSidebarAnnotationWatcher(vaultDir)
+			_ = annWatcher.PollChangedIDs()
+			pendingSidebarIDs := make(map[string]bool)
+			var lastSidebarWatchRun time.Time
+			sidebarPollTick := 0
 			lastRadarRefresh = time.Now()
 			triggerRadarRefresh(lastRadarRefresh)
 			_, _ = channels.SyncAndFlush(context.Background(), vaultDir, time.Now(), *dryRun)
@@ -376,6 +408,25 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 						lastEvMod, lastEvSize = curMod, curSize
 						if events.HasReadyPendingReadOnly(vaultDir, time.Now()) {
 							events.TriggerWake()
+						}
+					}
+					sidebarPollTick++
+					if !*dryRun && sidebarPollTick%2 == 0 {
+						for _, cid := range annWatcher.PollChangedIDs() {
+							pendingSidebarIDs[cid] = true
+						}
+						if len(pendingSidebarIDs) > 0 {
+							now := time.Now()
+							if lastSidebarWatchRun.IsZero() || now.Sub(lastSidebarWatchRun) >= 3*time.Second {
+								ids := make([]string, 0, len(pendingSidebarIDs))
+								for cid := range pendingSidebarIDs {
+									ids = append(ids, cid)
+								}
+								if triggerSidebarReconcile(now, ids) {
+									clear(pendingSidebarIDs)
+									lastSidebarWatchRun = now
+								}
+							}
 						}
 					}
 				case <-wakeCh:
@@ -473,6 +524,9 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 							}
 							if !*dryRun {
 								if sbRep, sbErr := kernel.ReconcileSidebarArchives(vaultDir, kernel.SidebarSyncConfig{}, now); sbErr == nil && sbRep.Changed() {
+									if len(sbRep.RenamedSlugs) > 0 {
+										refreshRadarLocalOnly(now)
+									}
 									needsSync = true
 								}
 								if clRep, clErr := kernel.ReconcileCardTaskLinks(vaultDir, now); clErr == nil && clRep.Changed() {

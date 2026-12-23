@@ -77,6 +77,7 @@ func loadTopicHints(vaultDir string) []needsme.TopicHint {
 			ConversationID: t.ConversationID,
 			WorkspaceName:  t.WorkspaceName,
 			GoalSlug:       t.GoalSlug,
+			Label:          t.Label,
 			Tokens:         t.Tokens,
 			Weight:         t.Weight,
 		})

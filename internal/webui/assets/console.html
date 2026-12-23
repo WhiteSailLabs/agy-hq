@@ -615,7 +615,7 @@
     <span class="live-pill" id="live-status-pill"><span class="live-dot" id="live-status-dot"></span><span id="live-status-text">LIVE</span></span>
     <span class="badge {{if .IDEReachable}}badge-pass{{else}}badge-warn{{end}}" id="ide-status-pill" title="Antigravity Desktop IDE reachability">{{if .IDEReachable}}IDE On{{else}}IDE Off{{end}}</span>
     <span class="muted" id="last-updated">Updated {{.UpdatedAt}}</span>
-    <button type="button" class="btn btn-secondary" onclick="refreshState()" style="padding:4px 8px;font-size:11px">🔄 Refresh</button>
+    <button type="button" class="btn btn-secondary" onclick="manualRefreshState(this)" style="padding:4px 8px;font-size:11px">🔄 Refresh</button>
     {{if .MobileMode}}<button type="button" class="btn btn-secondary" data-hq-action="mobile-logout" style="padding:4px 8px;font-size:11px">Sign Out</button>{{end}}
   </div>
 </header>
@@ -5511,6 +5511,31 @@ function applyMobileRuntimeState(state) {
 
 let refreshInFlight = false;
 let refreshTimer = null;
+
+async function manualRefreshState(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    if (!MOBILE_MODE && CSRF_TOKEN) {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const tid = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
+      try {
+        const opts = {
+          method: 'POST',
+          headers: { 'Accept': 'application/json', 'X-HQ-CSRF-Token': CSRF_TOKEN }
+        };
+        if (ctrl) opts.signal = ctrl.signal;
+        await hqFetch('/api/console-sync?sidebar=1', opts);
+      } catch (_) {
+        // Best-effort sidebar reconcile; still force state refresh below.
+      } finally {
+        if (tid) clearTimeout(tid);
+      }
+    }
+    await refreshState(true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
 
 async function refreshState(force) {
   if (refreshInFlight) return;

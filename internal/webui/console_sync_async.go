@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
+	"github.com/zjshen14/agy-hq/internal/radar"
 	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/version"
 )
@@ -161,10 +163,11 @@ func SyncConsoleFast(vaultDir string) error {
 	return SyncMarkdownConsole(vaultDir)
 }
 
-func registerConsoleSyncRoute(mux *http.ServeMux, vaultDir, csrfToken string) {
+func registerConsoleSyncRoute(mux *http.ServeMux, vaultDir, csrfToken string, readOnly bool) {
 	var inFlight atomic.Bool
 	var dirty atomic.Bool
 	var lastObsHousekeep atomic.Int64
+	var sidebarSyncMu sync.Mutex
 
 	mux.HandleFunc("/api/console-sync", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -184,6 +187,34 @@ func registerConsoleSyncRoute(mux *http.ServeMux, vaultDir, csrfToken string) {
 		}
 		if r.URL.Query().Get("wake_events") == "1" {
 			events.TriggerWake()
+		}
+		if r.URL.Query().Get("sidebar") == "1" {
+			var sbRep kernel.SidebarReconcileReport
+			if !readOnly {
+				sidebarSyncMu.Lock()
+				now := time.Now()
+				sbRep, _ = kernel.ReconcileSidebarArchives(vaultDir, kernel.SidebarSyncConfig{}, now)
+				if len(sbRep.RenamedSlugs) > 0 {
+					rCtx, rCancel := context.WithTimeout(r.Context(), 2*time.Second)
+					_, _ = radar.RefreshTopOfMind(rCtx, vaultDir, radar.RefreshOptions{
+						Now:          now,
+						SkipOutbound: true,
+					})
+					rCancel()
+				}
+				if len(sbRep.CompletedSlugs) > 0 || len(sbRep.ArchivedSlugs) > 0 {
+					_, _ = kernel.ReconcileCardTaskLinks(vaultDir, now)
+				}
+				sidebarSyncMu.Unlock()
+			}
+			_ = syncMarkdownConsoleWithTrigger(vaultDir, "manual_refresh")
+			writeJSON(w, http.StatusOK, map[string]interface{}{
+				"ok":      true,
+				"changed": sbRep.Changed(),
+				"renamed": len(sbRep.RenamedSlugs),
+				"gen":     consoleRenderGen.Load(),
+			})
+			return
 		}
 
 		dirty.Store(true)

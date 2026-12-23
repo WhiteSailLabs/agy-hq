@@ -3,9 +3,13 @@ package kernel
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/workspace"
@@ -160,6 +164,146 @@ func passesReverseSidebarTimestampGuard(sum LSTrajectorySummary, taskUpdated, no
 	return true, ""
 }
 
+type fileStatStamp struct {
+	exists  bool
+	modNano int64
+	size    int64
+}
+
+// SidebarAnnotationWatcher tracks cheap metadata-only os.Stat fingerprints of host IDE
+// `<appDataDir>/annotations/<uuid>.pbtxt` files for active/idle Layer-1 tasks (zero file reads,
+// zero RPCs when idle) so `hq daemon` triggers ReconcileSidebarArchives within ~2s of a sidebar
+// rename or archive instead of waiting for the 60s monitor tick.
+type SidebarAnnotationWatcher struct {
+	mu             sync.Mutex
+	vaultDir       string
+	annotationsDir string // optional test override; empty resolves from hostpaths.Resolve
+	initialized    bool
+	tasksModNano   int64
+	tasksSize      int64
+	activeIDs      []string
+	stamps         map[string]fileStatStamp
+}
+
+// NewSidebarAnnotationWatcher returns a metadata-only sidebar annotation watcher for vaultDir.
+func NewSidebarAnnotationWatcher(vaultDir string) *SidebarAnnotationWatcher {
+	return &SidebarAnnotationWatcher{
+		vaultDir: strings.TrimSpace(vaultDir),
+		stamps:   make(map[string]fileStatStamp),
+	}
+}
+
+func (w *SidebarAnnotationWatcher) resolveAnnotationsDir() string {
+	if strings.TrimSpace(w.annotationsDir) != "" {
+		return strings.TrimSpace(w.annotationsDir)
+	}
+	if w.vaultDir == "" {
+		return ""
+	}
+	roots := hostpaths.Resolve(w.vaultDir)
+	appDir := strings.TrimSpace(roots.AppDataDir)
+	if appDir == "" {
+		return ""
+	}
+	if hostpaths.IsTempPath(w.vaultDir) && !hostpaths.IsTempPath(appDir) {
+		return ""
+	}
+	annDir := filepath.Join(appDir, "annotations")
+	if st, err := os.Stat(annDir); err != nil || !st.IsDir() {
+		return ""
+	}
+	return annDir
+}
+
+func (w *SidebarAnnotationWatcher) refreshActiveIDsLocked() {
+	if w.vaultDir == "" {
+		w.activeIDs = nil
+		return
+	}
+	tasksPath := filepath.Join(w.vaultDir, "memory", "tasks.json")
+	st, err := os.Stat(tasksPath)
+	if err != nil {
+		w.tasksModNano, w.tasksSize = 0, 0
+		w.activeIDs = nil
+		return
+	}
+	modNano := st.ModTime().UnixNano()
+	size := st.Size()
+	if w.initialized && modNano == w.tasksModNano && size == w.tasksSize {
+		return
+	}
+	tasks, lErr := ListTasks(w.vaultDir)
+	if lErr != nil {
+		return
+	}
+	w.tasksModNano = modNano
+	w.tasksSize = size
+	var fdID string
+	if fd, ok := GetFrontDesk(w.vaultDir); ok {
+		fdID = normalizeUUID(fd.ConversationID)
+	}
+	seen := make(map[string]bool)
+	ids := make([]string, 0, len(tasks))
+	for _, tk := range tasks {
+		if tk.EffectiveKind() != "task" || tk.Ephemeral || tk.SidebarArchived {
+			continue
+		}
+		status := strings.ToLower(strings.TrimSpace(tk.Status))
+		if status != "active" && status != "idle" {
+			continue
+		}
+		cid := normalizeUUID(tk.ConversationID)
+		if !IsCanonicalUUID(cid) || seen[cid] {
+			continue
+		}
+		if (fdID != "" && cid == fdID) || strings.HasPrefix(strings.TrimSpace(tk.Title), "[HQ] Front Desk") {
+			continue
+		}
+		seen[cid] = true
+		ids = append(ids, cid)
+	}
+	w.activeIDs = ids
+}
+
+// PollChangedIDs stats the annotation files of active/idle Layer-1 tasks and returns canonical
+// UUIDs whose annotation mtime or size changed since the previous poll. The initial call seeds
+// the baseline and returns nil.
+func (w *SidebarAnnotationWatcher) PollChangedIDs() []string {
+	if w == nil || w.vaultDir == "" {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	annDir := w.resolveAnnotationsDir()
+	if annDir == "" {
+		return nil
+	}
+	w.refreshActiveIDsLocked()
+
+	activeSet := make(map[string]bool, len(w.activeIDs))
+	var changed []string
+	for _, cid := range w.activeIDs {
+		activeSet[cid] = true
+		var cur fileStatStamp
+		if st, err := os.Stat(filepath.Join(annDir, cid+".pbtxt")); err == nil && !st.IsDir() {
+			cur = fileStatStamp{exists: true, modNano: st.ModTime().UnixNano(), size: st.Size()}
+		}
+		prev, hasPrev := w.stamps[cid]
+		w.stamps[cid] = cur
+		if w.initialized && hasPrev && cur != prev {
+			changed = append(changed, cid)
+		}
+	}
+	for cid := range w.stamps {
+		if !activeSet[cid] {
+			delete(w.stamps, cid)
+		}
+	}
+	w.initialized = true
+	return changed
+}
+
 // ReconcileSidebarArchives implements RFC-0046 §5.5's positive-only 2A-Smart Reverse Sidebar Archive Sync:
 //   - Reads live Antigravity sidebar annotations via ResolveTopLevelTrajectories (0 LLM tokens).
 //   - Strictly positive-only: acts ONLY when hasSum && sum.Annotations.Archived == true (NEVER infers
@@ -171,12 +315,31 @@ func passesReverseSidebarTimestampGuard(sum LSTrajectorySummary, taskUpdated, no
 //     or archived (if clean) + SidebarArchived=true; settles any active spawned link with "sidebar_archived_idle"
 //     without closing the card so it re-surfaces in Action Required with "Task archived (no reply) · Done?".
 func ReconcileSidebarArchives(vaultDir string, cfg SidebarSyncConfig, now time.Time) (SidebarReconcileReport, error) {
+	return ReconcileSidebarArchivesForIDs(vaultDir, cfg, nil, now)
+}
+
+// ReconcileSidebarArchivesForIDs runs ReconcileSidebarArchives scoped to onlyConvIDs when non-empty
+// (avoiding a full Jetbox stream fallback when a single RAM-loaded sidebar thread was renamed).
+func ReconcileSidebarArchivesForIDs(vaultDir string, cfg SidebarSyncConfig, onlyConvIDs []string, now time.Time) (SidebarReconcileReport, error) {
 	var rep SidebarReconcileReport
 	if strings.TrimSpace(vaultDir) == "" {
 		return rep, nil
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
+	}
+
+	var onlySet map[string]bool
+	if len(onlyConvIDs) > 0 {
+		onlySet = make(map[string]bool, len(onlyConvIDs))
+		for _, raw := range onlyConvIDs {
+			if cid := normalizeUUID(raw); IsCanonicalUUID(cid) {
+				onlySet[cid] = true
+			}
+		}
+		if len(onlySet) == 0 {
+			return rep, nil
+		}
 	}
 
 	tasks, err := ListTasks(vaultDir)
@@ -201,6 +364,9 @@ func ReconcileSidebarArchives(vaultDir string, cfg SidebarSyncConfig, now time.T
 		}
 		cid := normalizeUUID(tk.ConversationID)
 		if !IsCanonicalUUID(cid) || seenID[cid] {
+			continue
+		}
+		if len(onlySet) > 0 && !onlySet[cid] {
 			continue
 		}
 		if (fdID != "" && cid == fdID) || strings.HasPrefix(strings.TrimSpace(tk.Title), "[HQ] Front Desk") {

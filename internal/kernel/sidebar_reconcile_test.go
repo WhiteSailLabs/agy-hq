@@ -487,3 +487,107 @@ func TestReconcileSidebarReverseTitleAndScopeSync(t *testing.T) {
 		t.Fatalf("expected idempotent second pass, got rep=%+v err=%v", rep2, err)
 	}
 }
+
+func TestReconcileSidebarArchivesForIDsAndAnnotationWatcher(t *testing.T) {
+	vaultDir := t.TempDir()
+	annDir := filepath.Join(t.TempDir(), "annotations")
+	if err := os.MkdirAll(annDir, 0o755); err != nil {
+		t.Fatalf("mkdir annotations: %v", err)
+	}
+	now := time.Date(2026, 12, 23, 3, 20, 0, 0, time.UTC)
+	oldUpdated := now.Add(-6 * time.Hour).Format(time.RFC3339)
+
+	cidChanged := "11111111-1111-4111-8111-111111110001"
+	cidUnchanged := "11111111-1111-4111-8111-111111110002"
+
+	for _, tk := range []ActiveTask{
+		{
+			TaskSlug:       "takeover-aa11",
+			Title:          "[Task:core] Wholesale Migration",
+			Kind:           "task",
+			Scope:          "core",
+			ConversationID: cidChanged,
+			Status:         "active",
+			LastUpdatedAt:  oldUpdated,
+		},
+		{
+			TaskSlug:       "other-task",
+			Title:          "[Task:core] Other Active Task",
+			Kind:           "task",
+			Scope:          "core",
+			ConversationID: cidUnchanged,
+			Status:         "active",
+			LastUpdatedAt:  oldUpdated,
+		},
+	} {
+		if err := RegisterTask(vaultDir, tk); err != nil {
+			t.Fatalf("RegisterTask(%s): %v", tk.TaskSlug, err)
+		}
+	}
+
+	pChanged := filepath.Join(annDir, cidChanged+".pbtxt")
+	pUnchanged := filepath.Join(annDir, cidUnchanged+".pbtxt")
+	if err := os.WriteFile(pChanged, []byte("title: \"[Task:core] Wholesale Migration\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pUnchanged, []byte("title: \"[Task:core] Other Active Task\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w := NewSidebarAnnotationWatcher(vaultDir)
+	w.annotationsDir = annDir
+
+	// Initial poll seeds baseline and returns nil.
+	if got := w.PollChangedIDs(); len(got) != 0 {
+		t.Fatalf("expected initial poll to return nil, got %v", got)
+	}
+	// Unchanged poll returns nil.
+	if got := w.PollChangedIDs(); len(got) != 0 {
+		t.Fatalf("expected steady-state poll to return nil, got %v", got)
+	}
+
+	// Simulate sidebar rename touching cidChanged's annotation file.
+	if err := os.WriteFile(pChanged, []byte("title: \"[Task:bundle] Streaming Bundle Launch\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	futureTime := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(pChanged, futureTime, futureTime)
+
+	changedIDs := w.PollChangedIDs()
+	if len(changedIDs) != 1 || changedIDs[0] != cidChanged {
+		t.Fatalf("expected watcher to report [%s], got %v", cidChanged, changedIDs)
+	}
+	// Next poll without further edits must be quiet.
+	if got := w.PollChangedIDs(); len(got) != 0 {
+		t.Fatalf("expected post-change steady poll to return nil, got %v", got)
+	}
+
+	// Scoped reconcile updates ONLY cidChanged (does not require cidUnchanged to be loaded in RAM).
+	mock := newMockLSServer(t, "csrf-scoped-sync")
+	defer mock.srv.Close()
+	mock.trajectories[cidChanged] = LSTrajectorySummary{
+		Status:      "CASCADE_RUN_STATUS_IDLE",
+		Annotations: LSConversationAnnotations{Title: "[Task:bundle] Streaming Bundle Launch"},
+	}
+	// cidUnchanged intentionally omitted from RAM mock to verify scoped call stays fast and isolated.
+
+	cfg := SidebarSyncConfig{BaseURL: mock.srv.URL, CSRFToken: "csrf-scoped-sync"}
+	rep, err := ReconcileSidebarArchivesForIDs(vaultDir, cfg, changedIDs, now)
+	if err != nil {
+		t.Fatalf("ReconcileSidebarArchivesForIDs: %v", err)
+	}
+	if rep.CheckedTasks != 1 || len(rep.RenamedSlugs) != 1 || rep.RenamedSlugs[0] != "takeover-aa11" {
+		t.Fatalf("unexpected scoped reconcile report: %+v", rep)
+	}
+	tasks, _ := ListTasks(vaultDir)
+	for _, tk := range tasks {
+		if tk.TaskSlug == "takeover-aa11" {
+			if tk.Title != "[Task:bundle] Streaming Bundle Launch" || tk.Scope != "bundle" || tk.LastUpdatedAt != oldUpdated {
+				t.Fatalf("expected scoped rename without bumping LastUpdatedAt, got %+v", tk)
+			}
+		}
+		if tk.TaskSlug == "other-task" && tk.Title != "[Task:core] Other Active Task" {
+			t.Fatalf("other-task should remain untouched, got %+v", tk)
+		}
+	}
+}

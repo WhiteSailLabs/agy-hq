@@ -369,7 +369,7 @@ func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) *http.ServeM
 		}
 		writeJSON(w, http.StatusOK, obs.BuildDashboardSummaryCachedWithMetrics(vaultDir, time.Now(), 15*time.Second, false))
 	}))
-	registerConsoleSyncRoute(mux, vaultDir, csrfToken)
+	registerConsoleSyncRoute(mux, vaultDir, csrfToken, opts.ReadOnly)
 
 	requireDaemonBearer := func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodPost {

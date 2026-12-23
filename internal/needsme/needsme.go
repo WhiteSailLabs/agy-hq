@@ -46,6 +46,7 @@ type TopicHint struct {
 	ConversationID string
 	WorkspaceName  string
 	GoalSlug       string
+	Label          string
 	Tokens         []string
 	Weight         float64
 }

@@ -832,3 +832,26 @@ func TestConsoleTokens24hWindowAndActiveTimezoneLabel(t *testing.T) {
 		t.Fatalf("expected windows[\"24h\"] in /api/state, got %+v", payload.Observability.Windows)
 	}
 }
+
+func TestConsoleSyncSidebarQuerySucceedsWithCSRF(t *testing.T) {
+	vaultDir := t.TempDir()
+	h := NewHandler(vaultDir)
+
+	recRoot := httptest.NewRecorder()
+	h.ServeHTTP(recRoot, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/", nil))
+	if recRoot.Code != http.StatusOK {
+		t.Fatalf("GET / failed: %d", recRoot.Code)
+	}
+	if !strings.Contains(recRoot.Body.String(), `onclick="manualRefreshState(this)"`) {
+		t.Fatalf("expected Refresh button to invoke manualRefreshState(this)")
+	}
+	csrf := extractTestCSRFToken(t, recRoot.Body.String())
+
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:4242/api/console-sync?sidebar=1", nil)
+	req.Header.Set("X-HQ-CSRF-Token", csrf)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("POST /api/console-sync?sidebar=1 failed (%d): %s", rec.Code, rec.Body.String())
+	}
+}

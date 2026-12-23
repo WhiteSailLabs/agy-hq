@@ -242,6 +242,12 @@ func cardTaskDigestSeed(card Card) string {
 			b.WriteString(card.TaskNoticeSlug)
 		}
 	}
+	if ms := strings.TrimSpace(card.MatchSummary); ms != "" {
+		b.WriteString("|match:")
+		b.WriteString(strings.TrimSpace(card.MatchedSlug))
+		b.WriteByte(':')
+		b.WriteString(ms)
+	}
 	return b.String()
 }
 
