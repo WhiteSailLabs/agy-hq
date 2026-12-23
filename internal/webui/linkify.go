@@ -400,6 +400,117 @@ func MatchAndRenderLinkRuleURL(rawAnchor string, rules []ConsoleLinkRule) (canon
 	return "", "", "", false
 }
 
+var (
+	reTrustedGDoc      = regexp.MustCompile(`^/document(?:/u/\d+)?/d/([A-Za-z0-9_-]{10,128})(?:/(?:edit|view|preview))?/?$`)
+	reTrustedGSheet    = regexp.MustCompile(`^/spreadsheets(?:/u/\d+)?/d/([A-Za-z0-9_-]{10,128})(?:/(?:edit|view))?/?$`)
+	reTrustedGSlide    = regexp.MustCompile(`^/presentation(?:/u/\d+)?/d/([A-Za-z0-9_-]{10,128})(?:/(?:edit|view|present))?/?$`)
+	reTrustedDriveFile = regexp.MustCompile(`^/file(?:/u/\d+)?/d/([A-Za-z0-9_-]{10,128})(?:/(?:view|edit|preview))?/?$`)
+	reTrustedDriveDir  = regexp.MustCompile(`^/drive(?:/u/\d+)?/folders/([A-Za-z0-9_-]{10,128})/?$`)
+	reTrustedChatThr   = regexp.MustCompile(`^/(?:u/\d+/)?room/([A-Za-z0-9_-]{4,64})/([A-Za-z0-9_-]{4,64})(?:/[A-Za-z0-9_-]{4,64})?/?$`)
+	reTrustedChatRoom  = regexp.MustCompile(`^/(?:u/\d+/)?room/([A-Za-z0-9_-]{4,64})/?$`)
+	reTrustedChatDMThr = regexp.MustCompile(`^/(?:u/\d+/)?dm/([A-Za-z0-9_-]{4,64})/([A-Za-z0-9_-]{4,64})(?:/[A-Za-z0-9_-]{4,64})?/?$`)
+	reTrustedChatDM    = regexp.MustCompile(`^/(?:u/\d+/)?dm/([A-Za-z0-9_-]{4,64})/?$`)
+	reTrustedGmailThr  = regexp.MustCompile(`^/mail/thread/([0-9a-fA-F]{10,32})/?$`)
+	reTrustedGitHub    = regexp.MustCompile(`^/([A-Za-z0-9_.-]{1,64})/([A-Za-z0-9_.-]{1,64})/(pull|issues)/(\d{1,8})/?$`)
+	reTrustedLinear    = regexp.MustCompile(`^/([A-Za-z0-9_-]{1,64})/issue/([A-Z0-9]{1,16}-\d{1,8})(?:/[A-Za-z0-9_-]{1,80})?/?$`)
+	reTrustedNotion    = regexp.MustCompile(`^/(?:[A-Za-z0-9_-]{1,80}-)?([0-9a-fA-F]{32})/?$`)
+)
+
+func shortTrustedRefID(id string) string {
+	id = strings.TrimSpace(id)
+	if len(id) <= 12 {
+		return id
+	}
+	return id[:10] + "…"
+}
+
+// MatchAndRenderTrustedRefURL first checks owner-configured `console.link_rules` via
+// MatchAndRenderLinkRuleURL and, when unmatched, validates structured canonical paths on
+// owner-configured `trustedHosts` (rebuilding clean HTTPS URLs strictly from static Go templates
+// and regex-validated IDs; returns taskVerb="" so trusted-host refs never hijack 1-click presets).
+func MatchAndRenderTrustedRefURL(rawAnchor string, rules []ConsoleLinkRule, trustedHosts map[string]bool) (canonicalURL, label, taskVerb string, ok bool) {
+	if u, lbl, tv, matched := MatchAndRenderLinkRuleURL(rawAnchor, rules); matched {
+		return u, lbl, tv, true
+	}
+	if len(trustedHosts) == 0 {
+		return "", "", "", false
+	}
+	rawAnchor = strings.TrimSpace(rawAnchor)
+	if !strings.HasPrefix(rawAnchor, "url:") {
+		return "", "", "", false
+	}
+	payload := strings.TrimPrefix(rawAnchor, "url:")
+	if payload == "" || strings.ContainsAny(payload, "%?#@ \t\r\n") || strings.Contains(payload, "..") || strings.Contains(payload, "//") {
+		return "", "", "", false
+	}
+	cu, err := url.Parse("https://" + payload)
+	if err != nil || !strings.EqualFold(cu.Scheme, "https") || cu.User != nil || cu.Host == "" || cu.RawQuery != "" || cu.Fragment != "" || IsRedirectorPath(cu.Path) {
+		return "", "", "", false
+	}
+	host := strings.ToLower(cu.Hostname())
+	if !trustedHosts[host] {
+		return "", "", "", false
+	}
+	p := cu.Path
+	switch host {
+	case "docs.google.com":
+		if m := reTrustedGDoc.FindStringSubmatch(p); len(m) == 2 {
+			return "https://docs.google.com/document/d/" + m[1] + "/edit", "Google Doc · " + shortTrustedRefID(m[1]), "", true
+		}
+		if m := reTrustedGSheet.FindStringSubmatch(p); len(m) == 2 {
+			return "https://docs.google.com/spreadsheets/d/" + m[1] + "/edit", "Google Sheet · " + shortTrustedRefID(m[1]), "", true
+		}
+		if m := reTrustedGSlide.FindStringSubmatch(p); len(m) == 2 {
+			return "https://docs.google.com/presentation/d/" + m[1] + "/edit", "Google Slides · " + shortTrustedRefID(m[1]), "", true
+		}
+	case "sheets.google.com":
+		if m := reTrustedGSheet.FindStringSubmatch(p); len(m) == 2 {
+			return "https://docs.google.com/spreadsheets/d/" + m[1] + "/edit", "Google Sheet · " + shortTrustedRefID(m[1]), "", true
+		}
+	case "slides.google.com":
+		if m := reTrustedGSlide.FindStringSubmatch(p); len(m) == 2 {
+			return "https://docs.google.com/presentation/d/" + m[1] + "/edit", "Google Slides · " + shortTrustedRefID(m[1]), "", true
+		}
+	case "drive.google.com":
+		if m := reTrustedDriveFile.FindStringSubmatch(p); len(m) == 2 {
+			return "https://drive.google.com/file/d/" + m[1] + "/view", "Drive File · " + shortTrustedRefID(m[1]), "", true
+		}
+		if m := reTrustedDriveDir.FindStringSubmatch(p); len(m) == 2 {
+			return "https://drive.google.com/drive/folders/" + m[1], "Drive Folder · " + shortTrustedRefID(m[1]), "", true
+		}
+	case "chat.google.com":
+		if m := reTrustedChatThr.FindStringSubmatch(p); len(m) == 3 {
+			return "https://chat.google.com/room/" + m[1] + "/" + m[2], "Chat Thread · " + m[1] + "/" + m[2], "", true
+		}
+		if m := reTrustedChatRoom.FindStringSubmatch(p); len(m) == 2 {
+			return "https://chat.google.com/room/" + m[1], "Chat Room · " + m[1], "", true
+		}
+		if m := reTrustedChatDMThr.FindStringSubmatch(p); len(m) == 3 {
+			return "https://chat.google.com/dm/" + m[1] + "/" + m[2], "Chat DM · " + m[1] + "/" + m[2], "", true
+		}
+		if m := reTrustedChatDM.FindStringSubmatch(p); len(m) == 2 {
+			return "https://chat.google.com/dm/" + m[1], "Chat DM · " + m[1], "", true
+		}
+	case "mail.google.com":
+		if m := reTrustedGmailThr.FindStringSubmatch(p); len(m) == 2 {
+			return "https://mail.google.com/mail/u/0/#all/" + m[1], "Gmail · " + shortTrustedRefID(m[1]), "", true
+		}
+	case "github.com":
+		if m := reTrustedGitHub.FindStringSubmatch(p); len(m) == 5 && !strings.Contains(m[1], "..") && !strings.Contains(m[2], "..") {
+			return "https://github.com/" + m[1] + "/" + m[2] + "/" + m[3] + "/" + m[4], m[1] + "/" + m[2] + "#" + m[4], "", true
+		}
+	case "linear.app":
+		if m := reTrustedLinear.FindStringSubmatch(p); len(m) == 3 {
+			return "https://linear.app/" + m[1] + "/issue/" + m[2], m[2], "", true
+		}
+	case "notion.so", "www.notion.so":
+		if m := reTrustedNotion.FindStringSubmatch(p); len(m) == 2 {
+			return "https://www.notion.so/" + m[1], "Notion · " + shortTrustedRefID(m[1]), "", true
+		}
+	}
+	return "", "", "", false
+}
+
 var reSafeShorthandPrefix = regexp.MustCompile(`^[A-Za-z0-9_#/ -]{1,12}$`)
 
 func isActionTooltipTitle(title string) bool {

@@ -151,3 +151,76 @@ func TestConsoleRichTextAndLinkRoutingContracts(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchAndRenderTrustedRefURL(t *testing.T) {
+	trusted := map[string]bool{
+		"docs.google.com":   true,
+		"sheets.google.com": true,
+		"slides.google.com": true,
+		"drive.google.com":  true,
+		"chat.google.com":   true,
+		"mail.google.com":   true,
+		"github.com":        true,
+	}
+	validCases := []struct {
+		anchor  string
+		wantURL string
+		wantLbl string
+	}{
+		{
+			anchor:  "url:docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit",
+			wantURL: "https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit",
+			wantLbl: "Google Doc · 1AbCdEfGhI…",
+		},
+		{
+			anchor:  "url:docs.google.com/spreadsheets/u/0/d/1SheetId0123456789/edit",
+			wantURL: "https://docs.google.com/spreadsheets/d/1SheetId0123456789/edit",
+			wantLbl: "Google Sheet · 1SheetId01…",
+		},
+		{
+			anchor:  "url:drive.google.com/file/d/1DriveFileId0123456/view",
+			wantURL: "https://drive.google.com/file/d/1DriveFileId0123456/view",
+			wantLbl: "Drive File · 1DriveFile…",
+		},
+		{
+			anchor:  "url:chat.google.com/room/AAAA_TESTSPC/ThrId12345",
+			wantURL: "https://chat.google.com/room/AAAA_TESTSPC/ThrId12345",
+			wantLbl: "Chat Thread · AAAA_TESTSPC/ThrId12345",
+		},
+		{
+			anchor:  "url:mail.google.com/mail/thread/19b0abcdef123456",
+			wantURL: "https://mail.google.com/mail/u/0/#all/19b0abcdef123456",
+			wantLbl: "Gmail · 19b0abcdef…",
+		},
+		{
+			anchor:  "url:github.com/acme/widget/pull/42",
+			wantURL: "https://github.com/acme/widget/pull/42",
+			wantLbl: "acme/widget#42",
+		},
+	}
+	for _, tc := range validCases {
+		gotURL, gotLbl, gotVerb, ok := MatchAndRenderTrustedRefURL(tc.anchor, nil, trusted)
+		if !ok || gotURL != tc.wantURL || gotLbl != tc.wantLbl || gotVerb != "" {
+			t.Fatalf("MatchAndRenderTrustedRefURL(%q) = (%q, %q, %q, %v), want (%q, %q, \"\", true)",
+				tc.anchor, gotURL, gotLbl, gotVerb, ok, tc.wantURL, tc.wantLbl)
+		}
+	}
+
+	// Untrusted host or hostile path/query must be rejected cleanly.
+	for _, bad := range []string{
+		"url:evil.example.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/edit",
+		"url:docs.google.com/document/d/short/edit",
+		"url:docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/edit?evil=1",
+		"url:docs.google.com/redirect/1AbCdEfGhIjKlMnOpQrStUvWxYz",
+		"url:mail.google.com/mail/thread/not-hex-payload",
+		"url:github.com/acme/../pull/42",
+	} {
+		if u, _, _, ok := MatchAndRenderTrustedRefURL(bad, nil, trusted); ok {
+			t.Fatalf("expected %q rejected, got %q", bad, u)
+		}
+	}
+	// Disabled when trustedHosts is nil/empty.
+	if u, _, _, ok := MatchAndRenderTrustedRefURL(validCases[0].anchor, nil, nil); ok {
+		t.Fatalf("expected empty trustedHosts to reject %q, got %q", validCases[0].anchor, u)
+	}
+}

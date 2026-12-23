@@ -204,10 +204,11 @@ func buildStartTaskSlugAndTitle(scope, instruction string) (slug, title string) 
 	return slug, title
 }
 
-func buildStartTaskEnvelope(instruction string, selectedRefs []needsme.StartTaskRef) string {
+func buildStartTaskEnvelope(instruction string, selectedRefs []needsme.StartTaskRef, reviewedCtx string) string {
 	// Fixed Ring-0 Go envelope (RFC-0042 §3.1 item 4):
-	// Contains ONLY owner-typed instruction + server-rendered whitelisted reference chips.
-	// Zero source card IDs, zero item.Title/Summary/PrepSummary, zero EvidenceRef.Label, zero free-form URLs.
+	// Contains ONLY owner-typed (or static Ring-0) instruction + server-rendered whitelisted reference chips,
+	// plus an optional owner-approved fenced summary block when explicitly opted in via popover.
+	// Zero source card IDs, zero untrusted prose on default/preset launches, zero EvidenceRef.Label, zero free-form URLs.
 	var sb strings.Builder
 	sb.WriteString("Owner-initiated task started from HQ Console.\n\n")
 	sb.WriteString("Instruction:\n")
@@ -220,6 +221,10 @@ func buildStartTaskEnvelope(instruction string, selectedRefs []needsme.StartTask
 			sb.WriteByte('\n')
 		}
 	}
+	if strings.TrimSpace(reviewedCtx) != "" {
+		sb.WriteString("\n\n")
+		sb.WriteString(strings.TrimSpace(reviewedCtx))
+	}
 	return strings.TrimSpace(sb.String())
 }
 
@@ -230,16 +235,17 @@ func buildStartTaskEnvelope(instruction string, selectedRefs []needsme.StartTask
 func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, WorkspaceTaskSpawnRequest) (WorkspaceTaskSpawnResult, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			ID                 string   `json:"id"`
-			Kind               string   `json:"kind"` // ask | wait | workspace (default: ask)
-			ItemRevision       int      `json:"itemRevision"`
-			Instruction        string   `json:"instruction"`
-			RefIndices         []int    `json:"refIndices"`
-			PresetRefIndex     *int     `json:"presetRefIndex"`
-			PresetVerb         string   `json:"presetVerb"`
-			WorkspaceKey       string   `json:"workspaceKey"`
-			AllowAnother       bool     `json:"allowAnother"`
-			DiscardProposalIDs []string `json:"discardProposalIds,omitempty"`
+			ID                     string   `json:"id"`
+			Kind                   string   `json:"kind"` // ask | wait | workspace (default: ask)
+			ItemRevision           int      `json:"itemRevision"`
+			Instruction            string   `json:"instruction"`
+			RefIndices             []int    `json:"refIndices"`
+			IncludeReviewedSummary bool     `json:"includeReviewedSummary,omitempty"`
+			PresetRefIndex         *int     `json:"presetRefIndex"`
+			PresetVerb             string   `json:"presetVerb"`
+			WorkspaceKey           string   `json:"workspaceKey"`
+			AllowAnother           bool     `json:"allowAnother"`
+			DiscardProposalIDs     []string `json:"discardProposalIds,omitempty"`
 		}
 		if !decodePreparedJSONPost(w, r, csrfToken, &req) {
 			return
@@ -271,7 +277,7 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 		instruction := sanitizeOwnerInputRunes(req.Instruction, 500)
 		if presetMode {
 			// RFC-0045 §4.2: strict mutual exclusion for 1-click static-template Start task presets.
-			if kind != "ask" || strings.TrimSpace(req.Instruction) != "" || len(req.RefIndices) > 0 || strings.TrimSpace(req.WorkspaceKey) != "" {
+			if kind != "ask" || strings.TrimSpace(req.Instruction) != "" || len(req.RefIndices) > 0 || req.IncludeReviewedSummary || strings.TrimSpace(req.WorkspaceKey) != "" {
 				writeJSON(w, http.StatusBadRequest, map[string]interface{}{
 					"ok":    false,
 					"code":  "invalid_preset_request",
@@ -289,11 +295,11 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 				})
 				return
 			}
-		} else if instruction == "" {
+		} else if instruction == "" && (kind != "ask" || (len(req.RefIndices) == 0 && !req.IncludeReviewedSummary)) {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
 				"ok":    false,
 				"code":  "instruction_required",
-				"error": "Write a short instruction (1–500 chars) for the new task.",
+				"error": "Write a short instruction (1–500 chars), or select at least one reference or reviewed summary.",
 			})
 			return
 		}
@@ -344,6 +350,7 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 		var askItem outbox.OutboxItem
 		var targetWSSurface *workspace.SurfaceEntry
 		var selectedRefs []needsme.StartTaskRef
+		var reviewedCtx string
 		var verifiedDiscard []string
 		wsKey := strings.TrimSpace(req.WorkspaceKey)
 
@@ -388,10 +395,7 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 			askItem = it
 			// Recompute server-side whitelisted chips at POST; client submits refIndices / presetRefIndex only (RT-4).
 			if presetMode {
-				rules := LoadConsoleLinkRules(vaultDir)
-				allowed := needsme.ExtractStartTaskRefs(it, func(rawAnchor string) (string, string, string, bool) {
-					return MatchAndRenderLinkRuleURL(rawAnchor, rules)
-				})
+				allowed := extractAllowedStartTaskRefsForVault(vaultDir, it)
 				idx := *req.PresetRefIndex
 				if idx < 0 || idx >= len(allowed) {
 					writeJSON(w, http.StatusBadRequest, map[string]interface{}{
@@ -419,16 +423,40 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 				}
 				instruction = fmt.Sprintf("%s %s", verbTitle, ref.Value)
 				selectedRefs = []needsme.StartTaskRef{ref}
-			} else if len(req.RefIndices) > 0 {
-				var refErr error
-				selectedRefs, refErr = resolveSelectedStartTaskRefs(vaultDir, it, req.RefIndices)
-				if refErr != nil {
-					writeJSON(w, http.StatusBadRequest, map[string]interface{}{
-						"ok":    false,
-						"code":  "invalid_ref_index",
-						"error": refErr.Error(),
-					})
-					return
+			} else {
+				if len(req.RefIndices) > 0 {
+					var refErr error
+					selectedRefs, refErr = resolveSelectedStartTaskRefs(vaultDir, it, req.RefIndices)
+					if refErr != nil {
+						writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+							"ok":    false,
+							"code":  "invalid_ref_index",
+							"error": refErr.Error(),
+						})
+						return
+					}
+				}
+				if req.IncludeReviewedSummary {
+					reviewedCtx = buildReviewedCardContextBlock(it)
+				}
+				if instruction == "" {
+					if len(selectedRefs) == 0 && reviewedCtx == "" {
+						writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
+							"ok":    false,
+							"code":  "instruction_required",
+							"error": "Write a short instruction (1–500 chars), or select at least one reference or reviewed summary.",
+						})
+						return
+					}
+					if len(selectedRefs) > 0 {
+						refLabel := strings.TrimSpace(selectedRefs[0].Label)
+						if refLabel == "" {
+							refLabel = strings.TrimSpace(selectedRefs[0].Value)
+						}
+						instruction = fmt.Sprintf("Inspect and handle %s", refLabel)
+					} else {
+						instruction = "Inspect and follow up on owner-routed console item"
+					}
 				}
 			}
 
@@ -504,7 +532,7 @@ func handlePreparedStartTask(vaultDir, csrfToken string, wsSpawner func(string, 
 		}
 
 		baseSlug, title := buildStartTaskSlugAndTitle(scopeHint, instruction)
-		envelope := buildStartTaskEnvelope(instruction, selectedRefs)
+		envelope := buildStartTaskEnvelope(instruction, selectedRefs, reviewedCtx)
 		const tier = "standard"
 		modelID := routing.Resolve(vaultDir, routing.Request{ExplicitTier: tier, Prompt: envelope}).ModelID
 		createdAt := now.Format(time.RFC3339)

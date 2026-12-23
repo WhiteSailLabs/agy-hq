@@ -811,6 +811,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		}
 	}
 	linkRules := LoadConsoleLinkRules(vaultDir)
+	trustedHosts := ConfiguredLinkHostsForVault(vaultDir, linkRules)
 	nmView, _ := needsme.LoadView(vaultDir, now, needsme.ViewOptions{
 		DeriveActions: true,
 		Hints:         loadTopicHints(vaultDir),
@@ -826,7 +827,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 			enrichPendingDraftPayload(vaultDir, p)
 		},
 		MatchLinkRuleURL: func(rawAnchor string) (string, string, string, bool) {
-			return MatchAndRenderLinkRuleURL(rawAnchor, linkRules)
+			return MatchAndRenderTrustedRefURL(rawAnchor, linkRules, trustedHosts)
 		},
 	})
 	pending := nmView.Pending

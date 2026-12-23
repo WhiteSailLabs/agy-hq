@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -166,18 +167,80 @@ func DeriveStartTaskPreset(refs []StartTaskRef) *StartTaskPreset {
 	}
 }
 
+var (
+	reBenignQueryVal      = regexp.MustCompile(`^[A-Za-z0-9._-]{0,64}$`)
+	reBenignDocFragment   = regexp.MustCompile(`^(?:heading|bookmark|gid|slide)=[A-Za-z0-9._-]{1,64}$`)
+	reGmailFragmentThread = regexp.MustCompile(`^(?:inbox|all|sent|starred|imp|label/[A-Za-z0-9_.-]{1,64})/([0-9a-fA-F]{10,32})$`)
+	reGChatThreadKeyRef   = regexp.MustCompile(`^spaces/([A-Za-z0-9_-]{4,64})/threads/([A-Za-z0-9_-]{4,64})$`)
+	reGmailThreadKeyRef   = regexp.MustCompile(`^[0-9a-fA-F]{10,32}$`)
+	benignRefQueryKeys    = map[string]bool{
+		"usp":         true,
+		"ts":          true,
+		"tab":         true,
+		"gid":         true,
+		"slide":       true,
+		"pli":         true,
+		"authuser":    true,
+		"resourcekey": true,
+		"disco":       true,
+	}
+)
+
+func hasOnlyBenignRefQuery(rawQuery string) bool {
+	if rawQuery == "" {
+		return true
+	}
+	vals, err := url.ParseQuery(rawQuery)
+	if err != nil || len(vals) == 0 || len(vals) > 8 {
+		return false
+	}
+	for k, vs := range vals {
+		if !benignRefQueryKeys[strings.ToLower(strings.TrimSpace(k))] {
+			return false
+		}
+		for _, v := range vs {
+			if !reBenignQueryVal.MatchString(v) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func evidenceURLToAnchor(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || u.Host == "" || u.Path == "" {
+		return ""
+	}
+	if !hasOnlyBenignRefQuery(u.RawQuery) {
+		return ""
+	}
+	host := strings.ToLower(u.Host)
+	if u.Fragment != "" {
+		if host == "mail.google.com" {
+			if m := reGmailFragmentThread.FindStringSubmatch(u.Fragment); len(m) == 2 {
+				return "url:mail.google.com/mail/thread/" + m[1]
+			}
+			return ""
+		}
+		if !reBenignDocFragment.MatchString(u.Fragment) {
+			return ""
+		}
+	}
+	return "url:" + host + u.Path
+}
+
 // ExtractStartTaskRefs derives the exact ordered list of whitelisted structured reference chips
-// for an ask card from `item.ConnectorAnchors` and strictly reverse-template-validated
-// `item.Evidence[].URL` entries:
+// for an ask card from `item.ConnectorAnchors`, strictly reverse-template-validated
+// `item.Evidence[].URL` entries, and canonical `(item.Connector, item.ThreadKey)` source thread pointers:
 //
 //	(a) `change:<provider>:<id>` matching reAnchorChange (including GitHub `#` refs, rejecting bare digits);
-//	(b) `url:<host>/<path>` (from ConnectorAnchors or strict https:// Evidence[].URL) validated and
-//	    re-rendered strictly via matchURL (owner `console.link_rules` reverse templates, captures
-//	    restricted to [A-Za-z0-9._-]{1,64}).
+//	(b) `url:<host>/<path>` validated and re-rendered strictly via matchURL (owner `console.link_rules`
+//	    reverse templates or canonical structured `console.trusted_hosts` patterns).
 //
-// Zero unvalidated URLs, zero `EvidenceRef.Label` strings, and zero prose matches are admitted.
+// Zero unvalidated URLs, zero unknown query params, zero `EvidenceRef.Label` strings, and zero prose matches are admitted.
 func ExtractStartTaskRefs(it outbox.OutboxItem, matchURL func(rawAnchor string) (canonicalURL, label, taskVerb string, ok bool)) []StartTaskRef {
-	if len(it.ConnectorAnchors) == 0 && (len(it.Evidence) == 0 || matchURL == nil) {
+	if len(it.ConnectorAnchors) == 0 && (matchURL == nil || (len(it.Evidence) == 0 && strings.TrimSpace(it.ThreadKey) == "")) {
 		return nil
 	}
 	type cand struct {
@@ -253,15 +316,22 @@ func ExtractStartTaskRefs(it outbox.OutboxItem, matchURL func(rawAnchor string) 
 	}
 	if matchURL != nil {
 		for _, ev := range it.Evidence {
-			rawURL := strings.TrimSpace(ev.URL)
-			if rawURL == "" {
-				continue
+			if anchor := evidenceURLToAnchor(ev.URL); anchor != "" {
+				addURLAnchor(anchor, false)
 			}
-			u, err := url.Parse(rawURL)
-			if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.Path == "" {
-				continue
+		}
+		// Canonical source thread fallback from Ring-0 connector + threadKey (strictly ID-validated).
+		conn := strings.ToLower(strings.TrimSpace(it.Connector))
+		tk := strings.TrimSpace(it.ThreadKey)
+		switch conn {
+		case "gchat":
+			if m := reGChatThreadKeyRef.FindStringSubmatch(tk); len(m) == 3 {
+				addURLAnchor("url:chat.google.com/room/"+m[1]+"/"+m[2], false)
 			}
-			addURLAnchor("url:"+strings.ToLower(u.Host)+u.Path, false)
+		case "gmail":
+			if reGmailThreadKeyRef.MatchString(tk) {
+				addURLAnchor("url:mail.google.com/mail/thread/"+tk, false)
+			}
 		}
 	}
 	if len(list) == 0 {
