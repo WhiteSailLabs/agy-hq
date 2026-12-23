@@ -383,6 +383,42 @@ func buildSignGroups(
 	return groups
 }
 
+// suppressBrokenOfferCTAs hides the primary approve CTA on any pending connector_offer whose
+// live manifest contract currently fails validation, preventing 1-click HTTP 500s on broken packs.
+func suppressBrokenOfferCTAs(groups []SignGroup, broken map[string]string) {
+	if len(broken) == 0 {
+		return
+	}
+	for gi := range groups {
+		for ri := range groups[gi].Rows {
+			row := &groups[gi].Rows[ri]
+			if !strings.EqualFold(strings.TrimSpace(row.Proposal.ActionType), "connector_offer") {
+				continue
+			}
+			conn := strings.ToLower(strings.TrimSpace(row.Proposal.TargetConnector))
+			act := ""
+			if row.Proposal.Metadata != nil {
+				act = strings.ToLower(strings.TrimSpace(row.Proposal.Metadata["action"]))
+			}
+			if conn == "" || act == "" {
+				continue
+			}
+			if _, isBroken := broken[conn+":"+act]; !isBroken {
+				continue
+			}
+			row.DirectApproveEligible = false
+			filtered := make([]CardAction, 0, len(row.Actions))
+			for _, a := range row.Actions {
+				if a.Verb == "approve_proposal" {
+					continue
+				}
+				filtered = append(filtered, a)
+			}
+			row.Actions = filtered
+		}
+	}
+}
+
 func donorBetter(a, b ItemEntry) bool {
 	if a.Item.PrepCompleted != b.Item.PrepCompleted {
 		return a.Item.PrepCompleted

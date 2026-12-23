@@ -31,6 +31,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
+	"github.com/zjshen14/agy-hq/internal/offer"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/timers"
@@ -837,6 +838,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		MatchLinkRuleURL: func(rawAnchor string) (string, string, string, bool) {
 			return MatchAndRenderTrustedRefURL(rawAnchor, linkRules, trustedHosts)
 		},
+		BrokenOfferActions: offer.BrokenOfferActions(vaultDir),
 	})
 	pending := nmView.Pending
 	ideas := nmView.IdeaItems

@@ -121,6 +121,9 @@ func RunPrePush(rootDir string, skipTests bool) error {
 		baseEnv = append(baseEnv, kv)
 	}
 	baseEnv = append(baseEnv, "HQ_IN_PRE_PUSH=1")
+	if strings.TrimSpace(os.Getenv("HQ_REQUIRE_BROWSER_E2E")) != "0" && hasLocalChromeBinary() {
+		baseEnv = append(baseEnv, "HQ_REQUIRE_BROWSER_E2E=1")
+	}
 
 	vetCmd := exec.Command("go", "vet", "./...")
 	vetCmd.Dir = rootDir
@@ -137,4 +140,21 @@ func RunPrePush(rootDir string, skipTests bool) error {
 	}
 	fmt.Println("    [PASS] All unit and CUJ E2E tests passed!")
 	return nil
+}
+
+func hasLocalChromeBinary() bool {
+	for _, cand := range []string{"chromium", "chromium-browser", "google-chrome", "google-chrome-stable"} {
+		if p, err := exec.LookPath(cand); err == nil && p != "" {
+			return true
+		}
+	}
+	for _, abs := range []string{
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"/Applications/Chromium.app/Contents/MacOS/Chromium",
+	} {
+		if st, err := os.Stat(abs); err == nil && !st.IsDir() {
+			return true
+		}
+	}
+	return false
 }

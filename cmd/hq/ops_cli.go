@@ -22,6 +22,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/delegates"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/findings"
 	"github.com/zjshen14/agy-hq/internal/githooks"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
@@ -30,6 +31,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
+	"github.com/zjshen14/agy-hq/internal/offer"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/plugin"
 	"github.com/zjshen14/agy-hq/internal/proactive"
@@ -255,6 +257,19 @@ func runDaemonCLI(rootDir, vaultDir, cmdName string, args []string) {
 		}
 		defer kernel.RecordDaemonStop(vaultDir)
 		_, _ = events.EnsureDaemonToken(vaultDir)
+		for _, r := range offer.ValidateLiveOfferContracts(vaultDir) {
+			if !r.OK {
+				_, _ = findings.Record(vaultDir, findings.RecordInput{
+					Producer:  findings.ProducerHost,
+					Category:  "offer_contract",
+					Severity:  findings.SeverityCritical,
+					Component: "connector:" + r.Connector,
+					RuleID:    r.Action,
+					Source:    "daemon_start",
+					Summary:   fmt.Sprintf("Live connector offer contract %s:%s invalid at daemon startup: %s", r.Connector, r.Action, r.Detail),
+				})
+			}
+		}
 	}
 
 	brokerCtx, cancelBroker := context.WithCancel(context.Background())

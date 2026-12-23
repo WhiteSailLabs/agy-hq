@@ -258,10 +258,13 @@ func Migrate(vaultDir, templateDir string) (*MigrationReport, error) {
 		recordStep("sync_starter_skills", fmt.Sprintf("Starter skill templates synced=%d (%s), customized-preserved=%d (%s)", len(synced), strings.Join(synced, ","), len(preserved), strings.Join(preserved, ",")))
 	}
 
-	// 3b. Idempotently ensure morning-brief front_desk_cron carries ignore_idle: true (preserving explicit user override)
-	// so overnight idle_sleep does not suppress the 07:30 digest while out_of_office (IsOOO) suppression remains intact.
-	if ensureMorningBriefIgnoreIdle(vaultDir) {
-		recordStep("morning_brief_ignore_idle", "Enabled ignore_idle: true on morning-brief front_desk_cron (still honors out_of_office)")
+	// 3b. Idempotently ensure morning-brief and sleep-consolidate carry ignore_idle: true (preserving explicit user override)
+	// so overnight idle_sleep does not suppress core daily schedules while out_of_office (IsOOO) suppression remains intact.
+	if insertScheduleTriggerField(vaultDir, "morning-brief", "", "ignore_idle", "true") {
+		recordStep("morning_brief_ignore_idle", "Enabled ignore_idle: true on morning-brief (still honors out_of_office)")
+	}
+	if insertScheduleTriggerField(vaultDir, "sleep-consolidate", "", "ignore_idle", "true") {
+		recordStep("sleep_consolidate_ignore_idle", "Enabled ignore_idle: true on sleep-consolidate (still honors out_of_office)")
 	}
 
 	// 3. Additive top-level key synchronization for config.yaml and triggers.yaml
@@ -725,18 +728,11 @@ func upgradeV10SleepConsolidateTrigger(vaultDir string) bool {
 	return store.WriteAtomic(trigPath, []byte(updated), 0o600) == nil
 }
 
-// ensureMorningBriefIgnoreIdle idempotently inserts `ignore_idle: true` into an existing
-// `morning-brief` `front_desk_cron` block in `<vault>/triggers.yaml` when no `ignore_idle:`
-// field is declared yet (preserving an explicit `ignore_idle: false` user opt-out).
-func ensureMorningBriefIgnoreIdle(vaultDir string) bool {
-	return insertMorningBriefTriggerField(vaultDir, "ignore_idle", "true")
-}
-
 func upgradeV12MorningBriefCompactTrigger(vaultDir string) bool {
-	return insertMorningBriefTriggerField(vaultDir, "compact_before_run", "true")
+	return insertScheduleTriggerField(vaultDir, "morning-brief", "front_desk_cron", "compact_before_run", "true")
 }
 
-func insertMorningBriefTriggerField(vaultDir, fieldName, fieldVal string) bool {
+func insertScheduleTriggerField(vaultDir, schedID, requiredMode, fieldName, fieldVal string) bool {
 	trigPath := filepath.Join(vaultDir, "triggers.yaml")
 	if !isRegularNonSymlinkFile(trigPath) {
 		return false
@@ -749,10 +745,11 @@ func insertMorningBriefTriggerField(vaultDir, fieldName, fieldVal string) bool {
 	lines := strings.Split(s, "\n")
 	startIdx := -1
 	endIdx := len(lines)
+	wantIDLine := "- id: " + strings.TrimSpace(schedID)
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if startIdx == -1 {
-			if trimmed == "- id: morning-brief" {
+			if trimmed == wantIDLine {
 				startIdx = i
 			}
 		} else {
@@ -768,18 +765,18 @@ func insertMorningBriefTriggerField(vaultDir, fieldName, fieldVal string) bool {
 
 	prefix := fieldName + ":"
 	block := lines[startIdx:endIdx]
-	hasFrontDeskMode := false
+	hasRequiredMode := requiredMode == ""
 	hasField := false
 	for _, l := range block {
 		t := strings.TrimSpace(l)
-		if t == "mode: front_desk_cron" {
-			hasFrontDeskMode = true
+		if requiredMode != "" && t == "mode: "+requiredMode {
+			hasRequiredMode = true
 		}
 		if strings.HasPrefix(t, prefix) {
 			hasField = true
 		}
 	}
-	if !hasFrontDeskMode || hasField {
+	if !hasRequiredMode || hasField {
 		return false
 	}
 

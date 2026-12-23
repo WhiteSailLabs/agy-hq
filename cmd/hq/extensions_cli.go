@@ -18,6 +18,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/findings"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/needsme"
@@ -235,6 +236,20 @@ func runExtensionCLI(rootDir, vaultDir string, args []string) {
 		if err := extension.ApplyTrustBundle(vaultDir, raw); err != nil {
 			fmt.Fprintf(os.Stderr, "hq extension apply-trust failed: %v\n", err)
 			os.Exit(1)
+		}
+		for _, r := range offer.ValidateLiveOfferContracts(vaultDir) {
+			if !r.OK {
+				fmt.Fprintf(os.Stderr, "[WARN] broken connector offer contract %s:%s: %s\n", r.Connector, r.Action, r.Detail)
+				_, _ = findings.Record(vaultDir, findings.RecordInput{
+					Producer:  findings.ProducerHost,
+					Category:  "offer_contract",
+					Severity:  findings.SeverityCritical,
+					Component: "connector:" + r.Connector,
+					RuleID:    r.Action,
+					Source:    "extension_trust",
+					Summary:   fmt.Sprintf("Live connector offer contract %s:%s invalid after trust update: %s", r.Connector, r.Action, r.Detail),
+				})
+			}
 		}
 		_ = webui.SyncMarkdownConsole(vaultDir)
 		fmt.Println("Applied SHA-256 trust bundle to private/trust.json")

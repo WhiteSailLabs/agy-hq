@@ -4,9 +4,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -195,138 +192,28 @@ func main() {
 		}
 
 	case "upgrade":
-		fs := flag.NewFlagSet("upgrade", flag.ExitOnError)
-		noPull := fs.Bool("no-pull", false, "Skip git pull on root repository (offline/test mode)")
-		_ = fs.Parse(os.Args[2:])
-		if _, sErr := os.Stat(filepath.Join(rootDir, "cmd", "hq")); sErr != nil {
-			fmt.Fprintf(os.Stderr, "hq upgrade: %s is not an agy-hq source checkout (cd into your agy-hq repository or set HQ_ROOT_DIR)\n", rootDir)
-			os.Exit(1)
-		}
-
-		// 1. Pre-upgrade snapshot of uncommitted private Vault changes
-		if vault.SnapshotVault(vaultDir, "hq upgrade") {
-			fmt.Println("==> [1/5] Committed pre-upgrade restore point in Vault .git")
-		} else {
-			fmt.Println("==> [1/5] Private Vault working tree clean (or no uncommitted changes)")
-		}
-
-		// 2. Pull upstream Layer 1 root repo (and optional private Vault remote if configured)
-		if !*noPull {
-			fmt.Println("==> [2/5] Pulling latest agy-hq upstream commits...")
-			pullCmd := vault.SanitizedGitCommand(rootDir, "pull", "--ff-only")
-			if out, err := pullCmd.CombinedOutput(); err != nil {
-				fmt.Fprintf(os.Stderr, "hq upgrade: git pull --ff-only failed (%v):\n%s\n", err, strings.TrimSpace(string(out)))
-				os.Exit(1)
-			} else {
-				fmt.Printf("    %s\n", strings.TrimSpace(string(out)))
-			}
-			if err := vault.SanitizedGitCommand(vaultDir, "remote", "get-url", "origin").Run(); err == nil {
-				_ = vault.SanitizedGitCommand(vaultDir, "pull", "--rebase", "origin", "main").Run()
-			}
-		} else {
-			fmt.Println("==> [2/5] Skipping git pull (--no-pull)")
-		}
-
-		// 3. Recompile ./bin/hq from the updated Go source (embedding GitCommit via -ldflags)
-		targetBin := filepath.Join(rootDir, "bin", "hq")
-		if exe, err := os.Executable(); err == nil && hostpaths.IsTempPath(exe) {
-			targetBin = exe
-		}
-		fmt.Printf("==> [3/5] Rebuilding hq microkernel (%s)...\n", targetBin)
-		_ = os.MkdirAll(filepath.Dir(targetBin), 0o755)
-		buildArgs := []string{"build"}
-		if out, cErr := vault.SanitizedGitCommand(rootDir, "rev-parse", "--short=12", "HEAD").Output(); cErr == nil {
-			if sha := strings.TrimSpace(string(out)); sha != "" {
-				buildArgs = append(buildArgs, "-ldflags", "-X github.com/zjshen14/agy-hq/internal/version.GitCommit="+sha)
-			}
-		}
-		buildArgs = append(buildArgs, "-o", targetBin, "./cmd/hq")
-		buildCmd := exec.Command("go", buildArgs...)
-		buildCmd.Dir = rootDir
-		if out, err := buildCmd.CombinedOutput(); err != nil {
-			fmt.Fprintf(os.Stderr, "hq upgrade: go build failed (%v):\n%s\n", err, string(out))
-			os.Exit(1)
-		}
-		if !hostpaths.IsTempPath(targetBin) {
-			switch runtime.GOOS {
-			case "linux":
-				if os.Getenv("HQ_SKIP_SYSTEMCTL") != "1" {
-					if ctl, lErr := exec.LookPath("systemctl"); lErr == nil {
-						if out, rErr := exec.Command(ctl, "--user", "try-restart", "agy-hq.service").CombinedOutput(); rErr != nil {
-							fmt.Printf("    [WARN] systemctl --user try-restart agy-hq.service failed: %v (%s)\n", rErr, strings.TrimSpace(string(out)))
-						} else if activeOut, aErr := exec.Command(ctl, "--user", "is-active", "agy-hq.service").Output(); aErr == nil && strings.TrimSpace(string(activeOut)) == "active" {
-							fmt.Println("    Restarted agy-hq.service (systemd user daemon)")
-						}
-					}
-				}
-			case "darwin":
-				if os.Getenv("HQ_SKIP_LAUNCHCTL") != "1" {
-					if ctl, lErr := exec.LookPath("launchctl"); lErr == nil {
-						target := fmt.Sprintf("gui/%d/com.antigravity.agy-hq", os.Getuid())
-						if out, rErr := exec.Command(ctl, "kickstart", "-k", target).CombinedOutput(); rErr == nil {
-							fmt.Println("    Restarted com.antigravity.agy-hq (launchd user daemon)")
-						} else if strings.TrimSpace(string(out)) != "" && !strings.Contains(strings.ToLower(string(out)), "could not find service") {
-							fmt.Printf("    [WARN] launchctl kickstart failed: %v (%s)\n", rErr, strings.TrimSpace(string(out)))
-						}
-					}
-				}
-			}
-		}
-
-		// 4. Re-exec the newly compiled binary's `migrate` subcommand so newly pulled migrations run
-		fmt.Println("==> [4/5] Running non-destructive Vault schema & template migration...")
-		migCmd := exec.Command(targetBin, "migrate")
-		migCmd.Dir = rootDir
-		migCmd.Env = append(os.Environ(), "HQ_ROOT_DIR="+rootDir, "HQ_VAULT_DIR="+vaultDir)
-		if out, err := migCmd.CombinedOutput(); err != nil {
-			fmt.Fprintf(os.Stderr, "hq upgrade: migrate failed (%v):\n%s\n", err, string(out))
-			os.Exit(1)
-		} else {
-			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-				if line != "" {
-					fmt.Printf("    %s\n", line)
-				}
-			}
-		}
-		if !hostpaths.IsTempPath(targetBin) {
-			if st, sErr := plugin.Status(vaultDir, rootDir); sErr == nil && st != nil && (st.GlobalPluginInstalled || st.SharedPluginInstalled || st.GlobalBinaryInstalled) {
-				syncArgs := []string{"plugin", "install", "--vault-dir=" + vaultDir}
-				if cfg, cErr := vault.LoadGlobalConfig(); cErr == nil && cfg != nil {
-					if cfg.PluginScope == plugin.ScopeGlobal && st.GlobalPluginInstalled {
-						syncArgs = append(syncArgs, "--global")
-					} else if cfg.ConsoleSidecarInstalled {
-						syncArgs = append(syncArgs, "--console-sidecar")
-					}
-				}
-				syncCmd := exec.Command(targetBin, syncArgs...)
-				syncCmd.Dir = rootDir
-				syncCmd.Env = append(os.Environ(), "HQ_ROOT_DIR="+rootDir, "HQ_VAULT_DIR="+vaultDir)
-				if out, syncErr := syncCmd.CombinedOutput(); syncErr == nil {
-					for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-						if line != "" {
-							fmt.Printf("    %s\n", line)
-						}
-					}
-				}
-			}
-		}
-
-		// 5. Run health check
-		fmt.Println("==> [5/5] Verifying system health (hq doctor)...")
-		for _, r := range doctor.RunWithObs(vaultDir, nil) {
-			fmt.Printf("    [%s] %-30s %s\n", r.Status, r.Name, r.Detail)
-		}
+		runUpgradeCLI(rootDir, vaultDir, os.Args[2:])
 
 	case "doctor":
 		fs, asJSON := newJSONFlagSet("doctor")
+		strict := fs.Bool("strict", false, "Exit non-zero if any doctor check returns FAIL")
+		preflight := fs.Bool("preflight", false, "Run fast pre-swap preflight checks and exit non-zero on FAIL")
 		_ = fs.Parse(os.Args[2:])
-		results := doctor.RunWithObs(vaultDir, nil)
+		var results []doctor.CheckResult
+		if *preflight {
+			results = doctor.RunPreflight(vaultDir)
+		} else {
+			results = doctor.RunWithObs(vaultDir, nil)
+		}
 		if *asJSON {
 			printJSON(results)
 		} else {
 			for _, r := range results {
 				fmt.Printf("[%s] %-30s %s\n", r.Status, r.Name, r.Detail)
 			}
+		}
+		if (*strict || *preflight) && doctor.HasFailures(results) {
+			os.Exit(1)
 		}
 
 	case "status":

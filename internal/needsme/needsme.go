@@ -112,6 +112,7 @@ type ViewOptions struct {
 	IsConnectorHealthy outbox.ConnectorHealthFunc
 	EnrichProposal     func(*approvals.Proposal)
 	MatchLinkRuleURL   func(rawAnchor string) (canonicalURL, label, taskVerb string, ok bool)
+	BrokenOfferActions map[string]string
 }
 
 // Counts holds the single-source-of-truth KPI formulas computed once in Go (RFC-0039 §6.1).
@@ -703,6 +704,9 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 
 	// Build SIGN groups ordered by earliest ExpiresAt.
 	view.SignGroups = buildSignGroups(vaultDir, pending, pendingSet, signDonorsByProp, multiPropDonors, multiPropDonorIDs, now)
+	if len(opts.BrokenOfferActions) > 0 {
+		suppressBrokenOfferCTAs(view.SignGroups, opts.BrokenOfferActions)
+	}
 	// Build TimedOut rows.
 	view.TimedOut = buildTimedOutCards(vaultDir, intSum.ExpiredRecords, expDonorsByProp, now)
 
