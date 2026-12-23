@@ -358,6 +358,9 @@ func BuildQuarantinedReader(rec taint.Record) SessionPolicy {
 		if len(narrowed) == 0 {
 			return BuildFailClosed("empty_quarantined_reader_grant_verbs")
 		}
+		if !seen["report-problem"] {
+			narrowed = append(narrowed, "report-problem")
+		}
 		verbs = narrowed
 		offerStageBound = seen["offer stage"]
 	}

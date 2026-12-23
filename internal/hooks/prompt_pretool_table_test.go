@@ -31,6 +31,20 @@ func TestPromptCommandsAgainstRealPreToolUse(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	bgNarrowConv := "conv-tbl-bgro-narrow"
+	if _, err := taint.Mark(context.Background(), vaultDir, taint.Record{
+		ConvID: bgNarrowConv,
+		Source: "background_read_only",
+		Grant: &taint.SessionGrant{
+			GrantID:        "bgro-narrow-legacy",
+			Profile:        taint.ProfileBackgroundReadOnly,
+			ExpiresAt:      now.Add(15 * time.Minute).Format(time.RFC3339),
+			AllowedHQVerbs: []string{"watch read", "offer stage"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	qrConv := "conv-tbl-qr"
 	if _, err := taint.Mark(context.Background(), vaultDir, taint.Record{
 		ConvID: qrConv,
@@ -69,6 +83,7 @@ func TestPromptCommandsAgainstRealPreToolUse(t *testing.T) {
 		{"bgro_watch_read_outbox_id", bgConv, `hq watch read --outbox-id=ob-1`, true},
 		{"bgro_research_list", bgConv, `hq research --list`, true},
 		{"bgro_report_problem", bgConv, `hq report-problem "Expected output, got empty"`, true},
+		{"bgro_narrow_legacy_report_problem", bgNarrowConv, `hq report-problem "Legacy grant still allows report-problem"`, true},
 		{"bgro_outbox_add", bgConv, `hq outbox add --tier=interrupt --skill=inbox-triage --title="T" --summary="S"`, true},
 		{"bgro_outbox_settle", bgConv, `hq outbox settle ob-1 --reason=already_replied --evidence="ref"`, true},
 		{"bgro_watch_ack", bgConv, `hq watch ack --item=gmail:work:m1 --disposition=fyi --reason="ok"`, true},

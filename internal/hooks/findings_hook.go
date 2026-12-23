@@ -73,7 +73,7 @@ func HandlePreToolUseWithOutcome(r io.Reader, w io.Writer, vaultDir string) (Pre
 			reason, _ := resp["reason"].(string)
 			out.RuleID = classifyPreToolDenyRule(reason)
 
-			if pol.Profile != authz.ProfileFailClosed && shouldAppendReportProblemHint(reason) {
+			if policyAllowsReportProblem(pol) && shouldAppendReportProblemHint(reason) {
 				resp["reason"] = strings.TrimRight(reason, " ") + ` (If this contradicts your instructions, run: hq report-problem "<expected vs actual>")`
 				if enc, mErr := json.Marshal(resp); mErr == nil {
 					buf.Reset()
@@ -107,6 +107,16 @@ func HandlePreToolUseWithOutcome(r io.Reader, w io.Writer, vaultDir string) (Pre
 		err = wErr
 	}
 	return out, err
+}
+
+func policyAllowsReportProblem(pol authz.SessionPolicy) bool {
+	if pol.Profile == authz.ProfileFailClosed {
+		return false
+	}
+	if pol.Exec.Mode == authz.ExecStrictHQOnly || pol.Exec.Mode == authz.ExecStrictReadOnly {
+		return authz.EvalHQArgvWithAllowlist(pol.Profile, pol.Exec.AllowedHQVerbs, []string{"hq", "report-problem"}) == nil
+	}
+	return true
 }
 
 func shouldAppendReportProblemHint(reason string) bool {
