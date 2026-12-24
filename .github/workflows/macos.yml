@@ -36,9 +36,11 @@ concurrency:
 
 jobs:
   test-macos:
-    name: Unit (-race) & CUJ E2E (macos-latest)
-    runs-on: macos-latest
-    timeout-minutes: 15
+    name: Unit (-race) & CUJ E2E (macos-15)
+    # Pin macos-15 (ARM64) rather than macos-latest (macos-26-arm64) which suffers chronic
+    # 15m runner-acquisition starvation while preserving 100% macOS ARM64 -race + CUJ coverage.
+    runs-on: macos-15
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

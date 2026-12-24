@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/store"
@@ -118,7 +119,12 @@ type EvalDecision struct {
 }
 
 // DefaultRules returns the built-in outbound approval rule table (RFC-0021 §4.1).
-func DefaultRules() []Rule {
+var (
+	defaultRulesOnce   sync.Once
+	cachedDefaultRules []Rule
+)
+
+func initDefaultRules() []Rule {
 	rules := []Rule{
 		{
 			ID:          "messaging",
@@ -240,6 +246,22 @@ func DefaultRules() []Rule {
 		_ = rules[i].compile()
 	}
 	return rules
+}
+
+// DefaultRules returns a cloned slice of built-in approval rules with precompiled regexes
+// so hot-path PreToolUse evaluations never recompile static patterns per call.
+func DefaultRules() []Rule {
+	defaultRulesOnce.Do(func() {
+		cachedDefaultRules = initDefaultRules()
+	})
+	out := make([]Rule, len(cachedDefaultRules))
+	for i, r := range cachedDefaultRules {
+		r.Commands = append([]string(nil), r.Commands...)
+		r.AutoCategories = append([]string(nil), r.AutoCategories...)
+		r.compiled = append([]*regexp.Regexp(nil), r.compiled...)
+		out[i] = r
+	}
+	return out
 }
 
 // DefaultPolicyConfig returns the compile-time default PolicyConfig.
@@ -562,7 +584,9 @@ func mergeRuleIntoSlice(rules []Rule, incoming Rule, source string) ([]Rule, err
 		if strings.TrimSpace(incoming.TargetResolver) != "" {
 			merged.TargetResolver = strings.ToLower(strings.TrimSpace(incoming.TargetResolver))
 		}
+		commandsChanged := false
 		if len(incoming.Commands) > 0 {
+			commandsChanged = true
 			if CoreNonDisableablePackRules[merged.ID] {
 				// Preserve built-in Ring-0 command patterns across upgrades even when pre-existing Vault config.yaml lists older patterns.
 				merged.Commands = appendUniqueStrings(append([]string(nil), merged.Commands...), incoming.Commands...)
@@ -573,11 +597,20 @@ func mergeRuleIntoSlice(rules []Rule, incoming Rule, source string) ([]Rule, err
 		if len(incoming.AutoCategories) > 0 {
 			merged.AutoCategories = append([]string(nil), incoming.AutoCategories...)
 		}
-		if err := ValidateRule(merged, false); err != nil {
-			return nil, err
-		}
-		if err := merged.compile(); err != nil {
-			return nil, err
+		if commandsChanged || len(merged.compiled) != len(merged.Commands) {
+			if err := ValidateRule(merged, false); err != nil {
+				return nil, err
+			}
+			if err := merged.compile(); err != nil {
+				return nil, err
+			}
+		} else {
+			if !isValidMode(merged.Mode) {
+				return nil, fmt.Errorf("rule %q invalid mode %q (expected always, third_party_only, auto_only, or never)", merged.ID, merged.Mode)
+			}
+			if !isValidTargetResolver(merged.TargetResolver) {
+				return nil, fmt.Errorf("rule %q invalid target_resolver %q (expected github_pr or git_remote)", merged.ID, merged.TargetResolver)
+			}
 		}
 		rules[idx] = merged
 		return rules, nil

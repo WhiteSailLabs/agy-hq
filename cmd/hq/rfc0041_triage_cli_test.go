@@ -137,11 +137,7 @@ func writeTestConnectorConfig(t *testing.T, vaultDir, connID, acct, ownerEmail s
 }
 
 func TestRFC0041M4DTriageAndWatcherCLI(t *testing.T) {
-	binDir := t.TempDir()
-	bin := filepath.Join(binDir, "hq")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("go build ./cmd/hq: %v\n%s", err, string(out))
-	}
+	bin := sharedTestHQBinary(t)
 
 	t.Run("outbox_add_multi_connector_target_card_ack_items_and_idempotency", func(t *testing.T) {
 		vaultDir, rootDir := initRFC0041TestVault(t)

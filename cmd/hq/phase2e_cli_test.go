@@ -13,10 +13,7 @@ import (
 
 func TestPhase2ERsiGradeOutcomesAndEvalCLI(t *testing.T) {
 	tmp := t.TempDir()
-	bin := filepath.Join(tmp, "hq")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v (%s)", err, string(out))
-	}
+	bin := sharedTestHQBinary(t)
 	vaultDir := filepath.Join(tmp, "local")
 	_ = os.MkdirAll(filepath.Join(vaultDir, "memory"), 0o755)
 

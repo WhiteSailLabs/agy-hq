@@ -24,7 +24,9 @@ func TestMain(m *testing.M) {
 	_ = os.Unsetenv("ANTIGRAVITY_LS_ADDRESS")
 	_ = os.Unsetenv("ANTIGRAVITY_CSRF_TOKEN")
 	_ = os.Unsetenv("ANTIGRAVITY_CONVERSATION_ID")
-	os.Exit(m.Run())
+	code := m.Run()
+	closeSharedTestChrome()
+	os.Exit(code)
 }
 
 var reCSRFMeta = regexp.MustCompile(`<meta name="hq-csrf-token" content="([0-9a-f]+)">`)

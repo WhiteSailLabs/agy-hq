@@ -430,3 +430,75 @@ func TestGateH2CPostTagVersionGuard(t *testing.T) {
 		t.Fatalf("expected next release candidate 0.3.0 before tagging to pass, got: %v", err)
 	}
 }
+
+// TestCIWorkflowAndTestHygieneContracts mechanically prevents recurring CI failure regressions:
+// 1) ci.yml must diff the full push/PR range (never single-commit HEAD~1 HEAD) and enforce HQ_REQUIRE_BROWSER_E2E.
+// 2) macos.yml must preserve full -race + TestCUJ coverage without using the starved macos-latest alias.
+// 3) cmd/hq/*_test.go must share sharedTestHQBinary(t) instead of running redundant per-test `go build`.
+// 4) internal/rsi/*_test.go must never mix hardcoded time.Date(...) fixtures with live-clock Evaluate(...).
+func TestCIWorkflowAndTestHygieneContracts(t *testing.T) {
+	root := resolveRepoRoot(t)
+
+	ciBytes, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatalf("read .github/workflows/ci.yml: %v", err)
+	}
+	ciText := string(ciBytes)
+	if strings.Contains(ciText, "git diff --name-only HEAD~1 HEAD") {
+		t.Fatalf("ci.yml regressed to single-commit HEAD~1 HEAD diff; multi-commit pushes/PRs can silently skip tests")
+	}
+	if !strings.Contains(ciText, "HQ_REQUIRE_BROWSER_E2E") {
+		t.Fatalf("ci.yml must enforce HQ_REQUIRE_BROWSER_E2E so headless Chrome E2E cannot silently skip")
+	}
+	for _, required := range []string{"go test -race -count=1", `^TestCUJ`, "darwin/arm64"} {
+		if !strings.Contains(ciText, required) {
+			t.Fatalf("ci.yml missing required coverage token %q", required)
+		}
+	}
+
+	macBytes, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "macos.yml"))
+	if err != nil {
+		t.Fatalf("read .github/workflows/macos.yml: %v", err)
+	}
+	macText := string(macBytes)
+	if strings.Contains(macText, "runs-on: macos-latest") {
+		t.Fatalf("macos.yml regressed to runs-on: macos-latest (starved macos-26-arm64 pool); pin an explicit ARM64 pool such as macos-15")
+	}
+	for _, required := range []string{"go test -race -count=1", `^TestCUJ`, "push:", "pull_request:", "schedule:"} {
+		if !strings.Contains(macText, required) {
+			t.Fatalf("macos.yml missing required coverage/trigger token %q", required)
+		}
+	}
+
+	cmdTests, err := filepath.Glob(filepath.Join(root, "cmd", "hq", "*_test.go"))
+	if err != nil {
+		t.Fatalf("glob cmd/hq/*_test.go: %v", err)
+	}
+	for _, p := range cmdTests {
+		if filepath.Base(p) == "test_binary_helper_test.go" {
+			continue
+		}
+		raw, rErr := os.ReadFile(p)
+		if rErr != nil {
+			t.Fatalf("read %s: %v", p, rErr)
+		}
+		if strings.Contains(string(raw), `exec.Command("go", "build"`) {
+			t.Fatalf("%s spawns ad-hoc `go build`; use sharedTestHQBinary(t) to avoid redundant CI compilation", filepath.Base(p))
+		}
+	}
+
+	rsiTests, err := filepath.Glob(filepath.Join(root, "internal", "rsi", "*_test.go"))
+	if err != nil {
+		t.Fatalf("glob internal/rsi/*_test.go: %v", err)
+	}
+	for _, p := range rsiTests {
+		raw, rErr := os.ReadFile(p)
+		if rErr != nil {
+			t.Fatalf("read %s: %v", p, rErr)
+		}
+		txt := string(raw)
+		if strings.Contains(txt, "time.Date(202") && strings.Contains(txt, "Evaluate(") {
+			t.Fatalf("%s mixes hardcoded time.Date(...) with live-clock Evaluate(...); use EvaluateAt(..., now) or relative time.Now() to prevent calendar time-bombs", filepath.Base(p))
+		}
+	}
+}

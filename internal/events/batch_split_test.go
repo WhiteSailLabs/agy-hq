@@ -161,6 +161,33 @@ func TestPerEventLeaseTTLHonoredAcrossAllFourSites(t *testing.T) {
 	if ev1After.LeaseExpiresAt != wantExp4 {
 		t.Fatalf("Site 4 TryRenewLeaseByConversation expected exp=%s, got %s", wantExp4, ev1After.LeaseExpiresAt)
 	}
+
+	// Site 5: Rapid sub-15s PreToolUse renewals must debounce disk rewrites (no redundant fsync storm),
+	// while a renewal >=15s later still advances LeaseExpiresAt cleanly.
+	okDebounce, err := TryRenewLeaseByConversation(vaultDir, conv1, tRenew.Add(5*time.Second), 15*time.Minute)
+	if err != nil || !okDebounce {
+		t.Fatalf("TryRenewLeaseByConversation(debounce): ok=%v err=%v", okDebounce, err)
+	}
+	ev1Debounced, err := Inspect(vaultDir, batches[0].Events[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev1Debounced.LeaseExpiresAt != wantExp4 {
+		t.Fatalf("expected sub-15s renewal to skip rewrite (exp=%s), got %s", wantExp4, ev1Debounced.LeaseExpiresAt)
+	}
+	tRenew2 := tRenew.Add(20 * time.Second)
+	okRenew2, err := TryRenewLeaseByConversation(vaultDir, conv1, tRenew2, 15*time.Minute)
+	if err != nil || !okRenew2 {
+		t.Fatalf("TryRenewLeaseByConversation(after debounce): ok=%v err=%v", okRenew2, err)
+	}
+	ev1After2, err := Inspect(vaultDir, batches[0].Events[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantExp5 := tRenew2.Add(5 * time.Minute).UTC().Format(time.RFC3339)
+	if ev1After2.LeaseExpiresAt != wantExp5 {
+		t.Fatalf("expected post-debounce renewal exp=%s, got %s", wantExp5, ev1After2.LeaseExpiresAt)
+	}
 }
 
 func TestWatchTriagePriorityOverflowAndMixedCapIsolation(t *testing.T) {

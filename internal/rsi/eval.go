@@ -80,9 +80,19 @@ func IsHeldOutConversation(convID string) bool {
 }
 
 // Evaluate computes the deterministic 0-token held-out RSI evaluation report across journals,
-// token observability telemetry, hypotheses, and archive records.
+// token observability telemetry, hypotheses, and archive records as of the current UTC clock.
 func Evaluate(vaultDir string, since time.Duration) (*EvalReport, error) {
-	now := time.Now().UTC()
+	return EvaluateAt(vaultDir, since, time.Now().UTC())
+}
+
+// EvaluateAt computes the deterministic 0-token held-out RSI evaluation report as of an
+// explicit reference clock `now` (falling back to time.Now().UTC() when zero).
+func EvaluateAt(vaultDir string, since time.Duration, now time.Time) (*EvalReport, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
 	if since <= 0 {
 		since = 14 * 24 * time.Hour
 	}

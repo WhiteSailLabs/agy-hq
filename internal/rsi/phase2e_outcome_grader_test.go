@@ -142,8 +142,8 @@ func TestPhase2EOutcomeGraderArtifactsAndLearnedRules(t *testing.T) {
 		t.Fatalf("expected Suppress rule for noisy-skill:digest in learned.md, got %q", learned)
 	}
 
-	// `Evaluate` exposes graded outcomes and artifact counts.
-	evRep, err := Evaluate(vaultDir, 7*24*time.Hour)
+	// `EvaluateAt` exposes graded outcomes and artifact counts deterministically against the seeded clock.
+	evRep, err := EvaluateAt(vaultDir, 7*24*time.Hour, now)
 	if err != nil {
 		t.Fatalf("Evaluate: %v", err)
 	}

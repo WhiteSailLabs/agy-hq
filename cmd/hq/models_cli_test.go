@@ -11,11 +11,7 @@ import (
 )
 
 func TestModelsCLIUsesVaultAwareCanonicalTierAndUnprefixedClaudeFamily(t *testing.T) {
-	binPath := filepath.Join(t.TempDir(), "hq-models-test-bin")
-	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build cmd/hq failed: %v (%s)", err, string(out))
-	}
+	binPath := sharedTestHQBinary(t)
 
 	vaultDir := t.TempDir()
 	cfgYAML := `routing:

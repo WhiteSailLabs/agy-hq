@@ -284,23 +284,95 @@ func (c *miniCDPClient) waitFor(t *testing.T, label, jsPredicate string, timeout
 	t.Fatalf("timed out waiting for %s (%s)\npage diag: %s", label, jsPredicate, string(diag))
 }
 
-func launchHeadlessChromeForTest(t *testing.T, targetURL string) *miniCDPClient {
-	t.Helper()
-	chromeBin := findHeadlessChrome()
-	if chromeBin == "" {
-		if os.Getenv("HQ_REQUIRE_BROWSER_E2E") == "1" {
-			t.Fatal("HQ_REQUIRE_BROWSER_E2E=1 but no Chrome/Chromium binary found on PATH")
-		}
-		t.Skip("skipping browser E2E test: no local Chrome/Chromium binary found")
-	}
+type sharedHeadlessChrome struct {
+	mu          sync.Mutex
+	cmd         *exec.Cmd
+	userDataDir string
+	debugPort   string
+	browserWS   string
+	stderrBuf   *lockedBuffer
+}
 
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.buf.Len() < 64*1024 {
+		return b.buf.Write(p)
+	}
+	return len(p), nil
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+var (
+	sharedChromeMu   sync.Mutex
+	sharedChromeInst *sharedHeadlessChrome
+)
+
+func closeSharedTestChrome() {
+	sharedChromeMu.Lock()
+	inst := sharedChromeInst
+	sharedChromeInst = nil
+	sharedChromeMu.Unlock()
+	if inst == nil {
+		return
+	}
+	if inst.browserWS != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if bcdp, err := dialMiniCDP(ctx, inst.browserWS); err == nil {
+			_, _ = bcdp.call("Browser.close", nil, 2*time.Second)
+			_ = bcdp.Close()
+		}
+		cancel()
+	}
+	if inst.cmd != nil && inst.cmd.Process != nil {
+		_ = inst.cmd.Process.Kill()
+		_, _ = inst.cmd.Process.Wait()
+	}
+	if inst.userDataDir != "" {
+		for i := 0; i < 10; i++ {
+			if os.RemoveAll(inst.userDataDir) == nil {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+}
+
+func readDevToolsActivePort(userDataDir string) (port string, wsPath string, ok bool) {
+	raw, err := os.ReadFile(filepath.Join(userDataDir, "DevToolsActivePort"))
+	if err != nil {
+		return "", "", false
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) == 0 {
+		return "", "", false
+	}
+	port = strings.TrimSpace(lines[0])
+	if port == "" {
+		return "", "", false
+	}
+	if len(lines) >= 2 {
+		wsPath = strings.TrimSpace(lines[1])
+	}
+	return port, wsPath, true
+}
+
+func startSharedHeadlessChrome(chromeBin string) (*sharedHeadlessChrome, error) {
 	userDataDir, err := os.MkdirTemp("", "hq-chrome-e2e-*")
 	if err != nil {
-		t.Fatalf("mkdtemp for chrome profile: %v", err)
+		return nil, fmt.Errorf("mkdtemp for chrome profile: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-
-	cmd := exec.CommandContext(ctx, chromeBin,
+	cmd := exec.Command(chromeBin,
 		"--headless=new",
 		"--disable-gpu",
 		"--no-sandbox",
@@ -314,94 +386,211 @@ func launchHeadlessChromeForTest(t *testing.T, targetURL string) *miniCDPClient 
 		"--use-mock-keychain",
 		"--no-first-run",
 		"--no-default-browser-check",
+		"--mute-audio",
+		"--remote-debugging-address=127.0.0.1",
 		"--remote-debugging-port=0",
 		"--user-data-dir="+userDataDir,
-		targetURL,
+		"about:blank",
 	)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		cancel()
 		_ = os.RemoveAll(userDataDir)
-		t.Fatalf("chrome stderr pipe: %v", err)
+		return nil, fmt.Errorf("chrome stderr pipe: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		cancel()
 		_ = os.RemoveAll(userDataDir)
-		t.Fatalf("start headless chrome: %v", err)
+		return nil, fmt.Errorf("start headless chrome (%s): %w", chromeBin, err)
 	}
-	var cdp *miniCDPClient
-	t.Cleanup(func() {
-		if cdp != nil {
-			_, _ = cdp.call("Browser.close", nil, 2*time.Second)
-			_ = cdp.Close()
-		}
-		cancel()
+
+	cleanupOnErr := func() {
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 			_, _ = cmd.Process.Wait()
 		}
-		for i := 0; i < 10; i++ {
-			if os.RemoveAll(userDataDir) == nil {
-				break
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-	})
+		_ = os.RemoveAll(userDataDir)
+	}
 
-	reWS := regexp.MustCompile(`DevTools listening on (ws://127\.0\.0\.1:(\d+)/\S+)`)
-	portCh := make(chan string, 1)
+	stderrBuf := &lockedBuffer{}
+	reWS := regexp.MustCompile(`DevTools listening on (ws://(?:127\.0\.0\.1|\[::1\]|localhost):(\d+)/\S+)`)
+	type wsDiscovery struct {
+		port string
+		ws   string
+	}
+	portCh := make(chan wsDiscovery, 1)
 	go func() {
 		sc := bufio.NewScanner(stderr)
+		sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
 		sent := false
 		for sc.Scan() {
+			line := sc.Text()
+			_, _ = stderrBuf.Write([]byte(line + "\n"))
 			if !sent {
-				if m := reWS.FindStringSubmatch(sc.Text()); len(m) == 3 {
-					portCh <- m[2]
+				if m := reWS.FindStringSubmatch(line); len(m) == 3 {
+					portCh <- wsDiscovery{port: m[2], ws: m[1]}
 					sent = true
 				}
 			}
 		}
 	}()
 
-	var debugPort string
-	select {
-	case debugPort = <-portCh:
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for Chrome DevTools listening port")
+	exitCh := make(chan error, 1)
+	go func() {
+		exitCh <- cmd.Wait()
+	}()
+
+	var debugPort, browserWS string
+	deadline := time.Now().Add(30 * time.Second)
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+
+	for debugPort == "" {
+		select {
+		case disc := <-portCh:
+			debugPort = disc.port
+			browserWS = disc.ws
+		case waitErr := <-exitCh:
+			_ = os.RemoveAll(userDataDir)
+			return nil, fmt.Errorf("headless chrome exited early (%v)\nstderr:\n%s", waitErr, strings.TrimSpace(stderrBuf.String()))
+		case <-ticker.C:
+			if p, wsPath, ok := readDevToolsActivePort(userDataDir); ok {
+				debugPort = p
+				if wsPath != "" {
+					browserWS = "ws://127.0.0.1:" + p + wsPath
+				}
+			} else if time.Now().After(deadline) {
+				cleanupOnErr()
+				return nil, fmt.Errorf("timed out after 30s waiting for Chrome DevTools listening port (bin=%s)\nstderr:\n%s", chromeBin, strings.TrimSpace(stderrBuf.String()))
+			}
+		}
 	}
 
-	// Attach to the page target opened for targetURL via /json/list.
-	var wsURL string
-	listDeadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(listDeadline) && wsURL == "" {
-		resp, gErr := http.Get("http://127.0.0.1:" + debugPort + "/json/list")
-		if gErr == nil {
-			var tabs []struct {
-				Type                 string `json:"type"`
-				URL                  string `json:"url"`
-				WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
-			}
-			_ = json.NewDecoder(resp.Body).Decode(&tabs)
-			_ = resp.Body.Close()
-			for _, tb := range tabs {
-				if tb.Type == "page" && tb.WebSocketDebuggerURL != "" {
-					wsURL = tb.WebSocketDebuggerURL
+	if browserWS == "" {
+		verDeadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(verDeadline) && browserWS == "" {
+			resp, gErr := http.Get("http://127.0.0.1:" + debugPort + "/json/version")
+			if gErr == nil {
+				var ver struct {
+					WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+				}
+				_ = json.NewDecoder(resp.Body).Decode(&ver)
+				_ = resp.Body.Close()
+				if ver.WebSocketDebuggerURL != "" {
+					browserWS = ver.WebSocketDebuggerURL
 					break
 				}
 			}
-		}
-		if wsURL == "" {
 			time.Sleep(40 * time.Millisecond)
 		}
 	}
-	if wsURL == "" {
-		t.Fatal("timed out locating Chrome page target on /json/list")
+	if browserWS == "" {
+		cleanupOnErr()
+		return nil, fmt.Errorf("timed out resolving Chrome browser WebSocket on port %s\nstderr:\n%s", debugPort, strings.TrimSpace(stderrBuf.String()))
 	}
 
-	cdp, err = dialMiniCDP(ctx, wsURL)
-	if err != nil {
-		t.Fatalf("dial CDP websocket: %v", err)
+	return &sharedHeadlessChrome{
+		cmd:         cmd,
+		userDataDir: userDataDir,
+		debugPort:   debugPort,
+		browserWS:   browserWS,
+		stderrBuf:   stderrBuf,
+	}, nil
+}
+
+func getSharedHeadlessChrome(t *testing.T) *sharedHeadlessChrome {
+	t.Helper()
+	chromeBin := findHeadlessChrome()
+	if chromeBin == "" {
+		if os.Getenv("HQ_REQUIRE_BROWSER_E2E") == "1" {
+			t.Fatal("HQ_REQUIRE_BROWSER_E2E=1 but no Chrome/Chromium binary found on PATH")
+		}
+		t.Skip("skipping browser E2E test: no local Chrome/Chromium binary found")
 	}
+	sharedChromeMu.Lock()
+	defer sharedChromeMu.Unlock()
+	if sharedChromeInst != nil {
+		// Verify the shared Chrome instance is still responsive; restart cleanly if it died.
+		resp, err := http.Get("http://127.0.0.1:" + sharedChromeInst.debugPort + "/json/version")
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return sharedChromeInst
+			}
+		}
+		if sharedChromeInst.cmd != nil && sharedChromeInst.cmd.Process != nil {
+			_ = sharedChromeInst.cmd.Process.Kill()
+			_, _ = sharedChromeInst.cmd.Process.Wait()
+		}
+		_ = os.RemoveAll(sharedChromeInst.userDataDir)
+		sharedChromeInst = nil
+	}
+	inst, err := startSharedHeadlessChrome(chromeBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedChromeInst = inst
+	return sharedChromeInst
+}
+
+func launchHeadlessChromeForTest(t *testing.T, targetURL string) *miniCDPClient {
+	t.Helper()
+	inst := getSharedHeadlessChrome(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// Create an isolated incognito BrowserContext + fresh page target inside the shared Chrome instance
+	// so each test gets clean cookies/storage/DOM without paying a full browser cold-start penalty.
+	browserCDP, err := dialMiniCDP(ctx, inst.browserWS)
+	if err != nil {
+		t.Fatalf("dial Chrome browser CDP (%s): %v\nstderr:\n%s", inst.browserWS, err, strings.TrimSpace(inst.stderrBuf.String()))
+	}
+	bcRaw, err := browserCDP.call("Target.createBrowserContext", nil, 5*time.Second)
+	if err != nil {
+		_ = browserCDP.Close()
+		t.Fatalf("Target.createBrowserContext: %v", err)
+	}
+	var bcRes struct {
+		BrowserContextID string `json:"browserContextId"`
+	}
+	if err := json.Unmarshal(bcRaw, &bcRes); err != nil || bcRes.BrowserContextID == "" {
+		_ = browserCDP.Close()
+		t.Fatalf("decode createBrowserContext (%s): %v", string(bcRaw), err)
+	}
+
+	tgtRaw, err := browserCDP.call("Target.createTarget", map[string]interface{}{
+		"url":              targetURL,
+		"browserContextId": bcRes.BrowserContextID,
+	}, 5*time.Second)
+	if err != nil {
+		_, _ = browserCDP.call("Target.disposeBrowserContext", map[string]interface{}{"browserContextId": bcRes.BrowserContextID}, 2*time.Second)
+		_ = browserCDP.Close()
+		t.Fatalf("Target.createTarget(%s): %v", targetURL, err)
+	}
+	var tgtRes struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := json.Unmarshal(tgtRaw, &tgtRes); err != nil || tgtRes.TargetID == "" {
+		_, _ = browserCDP.call("Target.disposeBrowserContext", map[string]interface{}{"browserContextId": bcRes.BrowserContextID}, 2*time.Second)
+		_ = browserCDP.Close()
+		t.Fatalf("decode createTarget (%s): %v", string(tgtRaw), err)
+	}
+	_ = browserCDP.Close()
+
+	pageWS := "ws://127.0.0.1:" + inst.debugPort + "/devtools/page/" + tgtRes.TargetID
+	cdp, err := dialMiniCDP(ctx, pageWS)
+	if err != nil {
+		t.Fatalf("dial page CDP websocket (%s): %v", pageWS, err)
+	}
+	t.Cleanup(func() {
+		_ = cdp.Close()
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cleanCancel()
+		if bcdp, bErr := dialMiniCDP(cleanCtx, inst.browserWS); bErr == nil {
+			_, _ = bcdp.call("Target.closeTarget", map[string]interface{}{"targetId": tgtRes.TargetID}, 2*time.Second)
+			_, _ = bcdp.call("Target.disposeBrowserContext", map[string]interface{}{"browserContextId": bcRes.BrowserContextID}, 2*time.Second)
+			_ = bcdp.Close()
+		}
+	})
 	if _, err := cdp.call("Runtime.enable", nil, 5*time.Second); err != nil {
 		t.Fatalf("Runtime.enable: %v", err)
 	}
