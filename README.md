@@ -248,7 +248,7 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Tracked 
 | | `./bin/hq memory forget "<query>" [--block-pii]` | Cascading 4-layer surgical scrub across facts, `MEMORY.md`, topics, entities, and notes |
 | | `./bin/hq memory dream-plan / eval / verify-transcript / commit` | Dreaming precheck, `F1`–`F4` memory eval, transcript verification, and Vault commit |
 | | `./bin/hq memory add-fact / prune-fact / compact` | Record, soft-prune, or compact scoped bi-temporal facts with provenance |
-| | `./bin/hq rsi mine / record-correction / context` | Mine 0-token friction events (e.g., four identical successful polls with unchanged output in eight steps count as three wasted retries), record user corrections, and inspect scrubbed RSI evidence packets |
+| | `./bin/hq rsi mine / record-correction / context` | Mine 0-token friction events, record user corrections, and inspect scrubbed RSI evidence packets |
 | | `./bin/hq rsi hypothesize / verify / probes / record-probe / propose / apply / stage-nightly / eval / ablate / compact / export / migrate-overlays / status` | Synthesize, 4-gate verify, safety-probe, stage, apply, held-out eval, ablate, and export RSI v2 patches (`RFC-0029`) |
 | **CI/CD & Harness Contracts** | `./bin/hq ci pre-push / pre-commit` | Run full local CI gate or fast pre-commit PII/format/link check |
 | | `./bin/hq ci check-pii [--staged\|--history]` | Mathematical PII & Vault boundary scanner (`Invariants P1–P6`) |

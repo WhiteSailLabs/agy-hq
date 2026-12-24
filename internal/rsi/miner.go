@@ -1297,7 +1297,7 @@ func mineTranscriptSteps(
 			skill := inferSkillForStep(s.ToolName, s.CmdLine, s.TargetPath, s.Content, turnFiles, defaultSkill, vaultSkills)
 			observedFPs[computeFingerprint(FrictionWorkflowBloat, skill, s.ToolName, sig)] = true
 			upsert(FrictionWorkflowBloat, FaultWorkerACIOrSkill, skill, s.ToolName, sig,
-				"Repeated successful command with unchanged output", "Bound retries or wait for a state change.", "auto_mined", wasted,
+				"Repeated successful action without observable progress", "Bound retries or wait for a state change.", "auto_mined", wasted,
 				je.ConversationID, parentConv, je.ModelName, je.Timestamp, false)
 		})
 	}
@@ -1418,63 +1418,123 @@ func inferSkillForStep(toolName, cmdLine, targetPath, content string, turnFiles 
 	return "general"
 }
 
-// forEachCleanExitLoop counts completed commands, never the planner's copy.
-// A changed result or target starts a fresh run. Keep the full output for
-// comparison only: fingerprint normalization could hide changing counters.
+// Only explicit state transitions indicate progress. Timestamps, PIDs, duration
+// headers and other changing output are neither compared nor persisted.
+var loopState = regexp.MustCompile(`(?im)^\s*(?:status:\s*)?(pending|running|queued|ready|completed|success|failed)\s*$`)
+
+// forEachCleanExitLoop counts retries in overlapping windows once per action.
+// Planner copies and UI updates do not consume slots. A sleep consumes a slot
+// but is not itself a poll. Mutations and recovery start fresh windows.
 func forEachCleanExitLoop(steps []transcript.Step, window, minimum int, emit func(transcript.Step, string, int)) {
-	var previous transcript.Step
-	var signature, output string
-	var positions []int
-	wasted := 0
-	flush := func() {
-		if wasted > 0 {
-			emit(previous, signature, wasted)
-		}
-		positions = positions[:0]
-		wasted = 0
+	if minimum < 2 || window < minimum {
+		return
 	}
-	for i, s := range steps {
-		if s.Type == "PLANNER_RESPONSE" {
-			for _, call := range s.ToolCalls {
-				if call.Name != "run_command" {
-					flush()
+	type action struct {
+		step    transcript.Step
+		pattern string
+		wasted  int
+		last    int
+	}
+	type hit struct {
+		key             string
+		pos             int
+		state, stepPath string
+	}
+	var recent []hit
+	var ordered []*action
+	events := map[string]*action{}
+	flush := func() {
+		for _, a := range ordered {
+			emit(a.step, a.pattern, a.wasted)
+		}
+		clear(events)
+		ordered = ordered[:0]
+		recent = recent[:0]
+	}
+	pos := 0
+	for _, s := range steps {
+		if s.Type == "PLANNER_RESPONSE" || s.ToolName == "update_focus" || s.ToolName == "update_steps" {
+			continue
+		}
+		if s.Type == "USER_INPUT" || s.IsError || s.IsDenial || s.Transient || strings.EqualFold(s.Status, "ERROR") {
+			flush()
+			continue
+		}
+		if s.ToolName == "" {
+			continue
+		}
+		pos++
+		for len(recent) > 0 && pos-recent[0].pos >= window {
+			recent = recent[1:]
+		}
+		pattern := strings.TrimSpace(s.CmdLine)
+		switch s.ToolName {
+		case "run_command":
+			clean := false
+			for line := range strings.SplitSeq(s.Content, "\n") {
+				if strings.TrimSuffix(strings.TrimSpace(line), ".") == "Command exited with code 0" {
+					clean = true
 					break
 				}
 			}
-			continue
-		}
-		if s.Type == "USER_INPUT" || s.ToolName != "run_command" || s.IsError || s.IsDenial || s.Transient ||
-			strings.TrimSpace(s.CmdLine) == "" || isDevTDDOrBenignNoMatch(s.CmdLine, s.Content) || transcript.HasCommandExitNonZeroLine(s.Content) {
+			if !clean || pattern == "" || transcript.HasCommandExitNonZeroLine(s.Content) || isDevTDDOrBenignNoMatch(pattern, s.Content) {
+				flush()
+				continue
+			}
+			if strings.HasPrefix(pattern, "sleep ") {
+				continue
+			}
+		case "read_file", "view_file", "grep_search", "find_by_name":
+			if pattern == "" {
+				pattern = s.TargetPath
+			}
+			if pattern == "" {
+				flush()
+				continue
+			}
+		default:
 			flush()
 			continue
 		}
-		result := transcript.StripTimestampPrefix(s.Content)
-		clean := false
-		for line := range strings.SplitSeq(result, "\n") {
-			if strings.TrimSuffix(strings.TrimSpace(line), ".") == "Command exited with code 0" {
-				clean = true
+		key := computeFingerprint(FrictionWorkflowBloat, "", s.ToolName, pattern)
+		state := strings.ToLower(strings.TrimSpace(loopState.FindString(s.Content)))
+		for _, prev := range recent {
+			sameAction := prev.key == key
+			newTarget := (sameAction || (s.TargetPath != "" && prev.stepPath != "")) && prev.stepPath != s.TargetPath
+			changedState := sameAction && prev.state != "" && state != "" && prev.state != state
+			if newTarget || changedState {
+				flush()
 				break
 			}
 		}
-		if !clean {
-			flush()
+		recent = append(recent, hit{key: key, pos: pos, state: state, stepPath: s.TargetPath})
+		count := 0
+		for _, h := range recent {
+			if h.key == key {
+				count++
+			}
+		}
+		if count < minimum {
 			continue
 		}
-		key := "exit-zero-loop:" + computeFingerprint(FrictionWorkflowBloat, "", s.ToolName, s.CmdLine)
-		if key != signature || s.TargetPath != previous.TargetPath || result != output {
-			flush()
+		a := events[key]
+		if a == nil {
+			a = &action{step: s, pattern: pattern}
+			events[key] = a
+			ordered = append(ordered, a)
 		}
-		previous, signature, output = s, key, result
-		for len(positions) > 0 && i-positions[0] >= window {
-			positions = positions[1:]
+		// Only count retries not already charged to a previous qualifying window.
+		first := true
+		for _, h := range recent {
+			if h.key != key {
+				continue
+			}
+			if !first && h.pos > a.last {
+				a.wasted++
+			}
+			first = false
 		}
-		if len(positions) < minimum-1 && wasted > 0 {
-			flush()
-		}
-		positions = append(positions, i)
-		if len(positions) >= minimum {
-			wasted = max(wasted+1, minimum-1)
-		}
+		a.last = pos
 	}
 	flush()
 }
