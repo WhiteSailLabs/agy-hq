@@ -857,3 +857,33 @@ func TestConsoleSyncSidebarQuerySucceedsWithCSRF(t *testing.T) {
 		t.Fatalf("POST /api/console-sync?sidebar=1 failed (%d): %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestConsoleKeyboardShortcutsMatchTabOrder(t *testing.T) {
+	rec := httptest.NewRecorder()
+	NewHandler(t.TempDir()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:4242/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / failed: %d", rec.Code)
+	}
+	page := rec.Body.String()
+
+	tabs := regexp.MustCompile(`<button[^>]*role="tab" data-tab="(\w+)" title="Shortcut: (\d)">`).FindAllStringSubmatch(page, -1)
+	want := []string{"needs_me", "work", "memory", "tokens", "ops"}
+	if len(tabs) != len(want) {
+		t.Fatalf("expected %d tabs with a shortcut hint, got %d", len(want), len(tabs))
+	}
+	for i, tab := range tabs {
+		if tab[1] != want[i] || tab[2] != fmt.Sprint(i+1) {
+			t.Errorf("tab %d: got %s with shortcut %s, want %s with shortcut %d", i+1, tab[1], tab[2], want[i], i+1)
+		}
+	}
+	for _, snippet := range []string{
+		`id="btn-refresh" title="Shortcut: r"`,
+		`document.addEventListener('keydown', (e) => {`,
+		`if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;`,
+		`el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')`,
+	} {
+		if !strings.Contains(page, snippet) {
+			t.Errorf("expected %q in the console page", snippet)
+		}
+	}
+}

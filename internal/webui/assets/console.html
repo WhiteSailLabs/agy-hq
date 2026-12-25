@@ -615,7 +615,7 @@
     <span class="live-pill" id="live-status-pill"><span class="live-dot" id="live-status-dot"></span><span id="live-status-text">LIVE</span></span>
     <span class="badge {{if .IDEReachable}}badge-pass{{else}}badge-warn{{end}}" id="ide-status-pill" title="Antigravity Desktop IDE reachability">{{if .IDEReachable}}IDE On{{else}}IDE Off{{end}}</span>
     <span class="muted" id="last-updated">Updated {{.UpdatedAt}}</span>
-    <button type="button" class="btn btn-secondary" onclick="manualRefreshState(this)" style="padding:4px 8px;font-size:11px">🔄 Refresh</button>
+    <button type="button" class="btn btn-secondary" id="btn-refresh" title="Shortcut: r" onclick="manualRefreshState(this)" style="padding:4px 8px;font-size:11px">🔄 Refresh</button>
     {{if .MobileMode}}<button type="button" class="btn btn-secondary" data-hq-action="mobile-logout" style="padding:4px 8px;font-size:11px">Sign Out</button>{{end}}
   </div>
 </header>
@@ -681,19 +681,19 @@
 </div>
 
 <nav class="tab-nav" role="tablist" aria-label="Console Sections" data-default-tab="{{$defTab}}">
-  <button type="button" class="tab-btn {{if eq $defTab "needs_me"}}active{{end}}" role="tab" data-tab="needs_me">
+  <button type="button" class="tab-btn {{if eq $defTab "needs_me"}}active{{end}}" role="tab" data-tab="needs_me" title="Shortcut: 1">
     Needs Me <span class="tab-count{{if eq $actTone "danger"}} danger{{else if eq $actTone "warn"}} warn{{end}}" id="tab-badge-needs">{{$actCnt}}</span>
   </button>
-  <button type="button" class="tab-btn {{if eq $defTab "work"}}active{{end}}" role="tab" data-tab="work">
+  <button type="button" class="tab-btn {{if eq $defTab "work"}}active{{end}}" role="tab" data-tab="work" title="Shortcut: 2">
     Work <span class="tab-count" id="tab-badge-work">{{len .Tasks}}</span>
   </button>
-  <button type="button" class="tab-btn" role="tab" data-tab="memory">
+  <button type="button" class="tab-btn" role="tab" data-tab="memory" title="Shortcut: 3">
     Memory <span class="tab-count {{if or .Memory.OverBudget (gt (len .Memory.HealthWarnings) 0)}}warn{{end}}" id="tab-badge-memory">{{.Memory.ActiveFactCount}}</span>
   </button>
-  <button type="button" class="tab-btn" role="tab" data-tab="tokens">
+  <button type="button" class="tab-btn" role="tab" data-tab="tokens" title="Shortcut: 4">
     Tokens <span class="tab-count {{if gt .Observability.TotalAnomalies 0}}warn{{end}}" id="tab-badge-tokens">{{fmtTokens .Observability.TodayUncachedTokens}}</span>
   </button>
-  <button type="button" class="tab-btn" role="tab" data-tab="ops">
+  <button type="button" class="tab-btn" role="tab" data-tab="ops" title="Shortcut: 5">
     Ops <span class="tab-count" id="tab-badge-ops">{{len .Schedules}}</span>
   </button>
 </nav>
@@ -5725,6 +5725,20 @@ async function manualRefreshState(btn) {
     if (btn) btn.disabled = false;
   }
 }
+
+// Keyboard shortcuts: 1-5 open the top-level tabs in order, r refreshes
+document.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  const el = e.target;
+  if (el && el.closest && el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+  if (/^[1-5]$/.test(e.key)) {
+    const tab = document.querySelectorAll('.tab-btn')[Number(e.key) - 1];
+    if (tab) activateTab(tab.getAttribute('data-tab'), true);
+  } else if (e.key === 'r') {
+    const btn = document.getElementById('btn-refresh');
+    if (btn && !btn.disabled) manualRefreshState(btn);
+  }
+});
 
 async function refreshState(force) {
   if (refreshInFlight) return;
