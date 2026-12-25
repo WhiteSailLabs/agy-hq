@@ -23,8 +23,9 @@ on:
       - "AGENTS.md"
       - "templates/**/*.md"
   schedule:
-    # Daily off-peak run (09:00 UTC / 01:00 PST).
-    - cron: "0 9 * * *"
+    # Daily off-peak non-top-of-hour run (11:37 UTC / 03:37 PST) to avoid GitHub's :00
+    # cron thundering herd that delays scheduled macOS jobs into US morning peak traffic.
+    - cron: "37 11 * * *"
   workflow_dispatch:
 
 permissions:

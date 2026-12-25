@@ -18,7 +18,10 @@ import (
 
 func TestRSIEvolutionHTTP_CSRFActionsAndMobileSanitize(t *testing.T) {
 	vaultDir := t.TempDir()
-	now := time.Date(2026, 12, 21, 18, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
+	d1 := now.AddDate(0, 0, -18)
+	d2 := now.AddDate(0, 0, -11)
+	d3 := now.AddDate(0, 0, -3)
 
 	// Install swe-pulse in Vault so prompt_rule adoption can be exercised cleanly.
 	_ = os.MkdirAll(filepath.Join(vaultDir, "skills", "swe-pulse"), 0o700)
@@ -29,8 +32,9 @@ func TestRSIEvolutionHTTP_CSRFActionsAndMobileSanitize(t *testing.T) {
 			ID: "obs-http-1", Fingerprint: "fphttp0000000001", Category: rsi.FrictionPreTool,
 			SkillOrPkg: "internal/hooks", ToolName: "run_command", CommandPattern: "hq hook pre-tool",
 			ErrorExcerpt: "PreToolUse blocked staged digest read", OccurrenceCount: 6, WastedSteps: 2, ImpactScore: 3000,
-			ConversationIDs: []string{"c1", "c2", "c3"}, ConvStartDates: []string{"2026-12-03", "2026-12-10", "2026-12-18"},
-			FirstSeenAt: "2026-12-03T10:00:00Z", LastSeenAt: "2026-12-18T10:00:00Z", Status: "open",
+			ConversationIDs: []string{"c1", "c2", "c3"},
+			ConvStartDates:  []string{d1.Format("2006-01-02"), d2.Format("2006-01-02"), d3.Format("2006-01-02")},
+			FirstSeenAt:     d1.Format(time.RFC3339), LastSeenAt: d3.Format(time.RFC3339), Status: "open",
 		},
 	})
 	fakeGate := func(_ context.Context, _ string) (string, error) {

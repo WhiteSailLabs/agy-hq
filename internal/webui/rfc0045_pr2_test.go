@@ -119,7 +119,7 @@ func TestRFC0045MobileSanitizeRebuildsActionFeedAndScrubsMeta(t *testing.T) {
 
 func TestRFC0045StartTaskPresetEndpointAndLinkRuleTaskVerb(t *testing.T) {
 	vaultDir := t.TempDir()
-	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 
 	cfg := `console:
   link_rules:

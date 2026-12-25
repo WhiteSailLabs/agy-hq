@@ -464,6 +464,9 @@ func TestCIWorkflowAndTestHygieneContracts(t *testing.T) {
 	if strings.Contains(macText, "runs-on: macos-latest") {
 		t.Fatalf("macos.yml regressed to runs-on: macos-latest (starved macos-26-arm64 pool); pin an explicit ARM64 pool such as macos-15")
 	}
+	if strings.Contains(macText, `cron: "0 `) {
+		t.Fatalf("macos.yml schedule uses congested top-of-hour (:00) cron; pick a non-zero off-peak minute to avoid GitHub Actions cron thundering herd")
+	}
 	for _, required := range []string{"go test -race -count=1", `^TestCUJ`, "push:", "pull_request:", "schedule:"} {
 		if !strings.Contains(macText, required) {
 			t.Fatalf("macos.yml missing required coverage/trigger token %q", required)
@@ -499,6 +502,27 @@ func TestCIWorkflowAndTestHygieneContracts(t *testing.T) {
 		txt := string(raw)
 		if strings.Contains(txt, "time.Date(202") && strings.Contains(txt, "Evaluate(") {
 			t.Fatalf("%s mixes hardcoded time.Date(...) with live-clock Evaluate(...); use EvaluateAt(..., now) or relative time.Now() to prevent calendar time-bombs", filepath.Base(p))
+		}
+	}
+
+	webuiTests, err := filepath.Glob(filepath.Join(root, "internal", "webui", "*_test.go"))
+	if err != nil {
+		t.Fatalf("glob internal/webui/*_test.go: %v", err)
+	}
+	for _, p := range webuiTests {
+		base := filepath.Base(p)
+		if base == "pipeline_health_http_test.go" || base == "webui_test.go" {
+			// pipeline_health_http_test.go injects fake clock watchPollNow; webui_test.go only uses time.Date in pure FormatQuietHours unit test.
+			continue
+		}
+		raw, rErr := os.ReadFile(p)
+		if rErr != nil {
+			t.Fatalf("read %s: %v", p, rErr)
+		}
+		txt := string(raw)
+		usesLiveHandler := strings.Contains(txt, "NewHandler(") || strings.Contains(txt, "loadState(") || strings.Contains(txt, "newConsoleMux(") || strings.Contains(txt, "handlePreparedStartTask(")
+		if strings.Contains(txt, "time.Date(202") && usesLiveHandler {
+			t.Fatalf("%s mixes hardcoded time.Date(...) with live-clock webui handler/loadState; seed relative to time.Now().UTC() so fixtures cannot expire after 72h", base)
 		}
 	}
 }

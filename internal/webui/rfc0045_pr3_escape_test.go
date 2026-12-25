@@ -64,7 +64,7 @@ func setupEscapeTestReplyConnector(t *testing.T, vaultDir, connID string) {
 
 func TestRFC0045ReadyToSendEscapeHatchesFailureSafeAtomicDiscardAndDonorMeta(t *testing.T) {
 	vaultDir := t.TempDir()
-	now := time.Date(2026, 12, 22, 16, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	setupEscapeTestReplyConnector(t, vaultDir, "work-mail")
 
 	// Register an active untainted task so routing candidates and EligibleTasks are non-empty.
