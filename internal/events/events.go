@@ -1858,6 +1858,10 @@ func AckDelegateEvents(vaultDir, convID, requestID string, now time.Time) (int, 
 	return acked, err
 }
 
+// minLeaseRenewInterval debounces redundant disk writes during rapid PreToolUse bursts
+// (e.g. 80 consecutive tool calls within <1s) while keeping leases fresh well within DefaultLeaseTTL.
+const minLeaseRenewInterval = 15 * time.Second
+
 // TryRenewLeaseByConversation performs a non-blocking lease renewal (LOCK_NB) suitable for hot PreToolUse hooks
 // so active tool calls never stall waiting behind background batch dispatchers.
 func TryRenewLeaseByConversation(vaultDir, convID string, now time.Time, leaseTTL time.Duration) (bool, error) {
@@ -1881,7 +1885,14 @@ func TryRenewLeaseByConversation(vaultDir, convID string, now time.Time, leaseTT
 		for i := range active {
 			if active[i].Status == StatusLeased && strings.EqualFold(strings.TrimSpace(active[i].LeaseConvID), convID) {
 				evTTL := resolveEventLeaseTTL(active[i], leaseTTL)
-				active[i].LeaseExpiresAt = now.Add(evTTL).UTC().Format(time.RFC3339)
+				newExp := now.Add(evTTL).UTC()
+				if curExp, pErr := time.Parse(time.RFC3339, strings.TrimSpace(active[i].LeaseExpiresAt)); pErr == nil && curExp.After(now) {
+					// Skip redundant fsync when existing lease is already fresh and does not need narrowing.
+					if delta := newExp.Sub(curExp); delta >= 0 && delta < minLeaseRenewInterval {
+						continue
+					}
+				}
+				active[i].LeaseExpiresAt = newExp.Format(time.RFC3339)
 				active[i].UpdatedAt = nowStr
 				changed = true
 			}

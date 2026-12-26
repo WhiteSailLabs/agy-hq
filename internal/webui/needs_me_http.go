@@ -109,7 +109,7 @@ func renderNeedsMeState(st *DashboardState) {
 	}
 }
 
-type vaultStateFingerprint [33]int64
+type vaultStateFingerprint [34]int64
 
 func computeVaultStateFingerprint(vaultDir string) vaultStateFingerprint {
 	var fp vaultStateFingerprint
@@ -160,6 +160,7 @@ func computeVaultStateFingerprint(vaultDir string) vaultStateFingerprint {
 		fp[24] ^= mst.ModTime().UnixNano() ^ (mst.Size() << 7)
 	}
 	statAt(32, filepath.Join(mem, "events_archive.jsonl"))
+	statAt(33, filepath.Join(mem, "findings", "findings.jsonl"))
 	return fp
 }
 
@@ -169,22 +170,53 @@ func isProposalAlreadyApproved(vaultDir, id string) bool {
 		return false
 	}
 	for i := len(recs) - 1; i >= 0; i-- {
-		if strings.TrimSpace(recs[i].Proposal.ID) == id && recs[i].Decision == "approved" {
+		if strings.TrimSpace(recs[i].Proposal.ID) == id && recs[i].ExecutionSucceeded() {
 			return true
 		}
 	}
 	return false
 }
 
+func findPriorProposalExecutionProblem(vaultDir, id string) (detail string, outcome string, found bool) {
+	recs, err := approvals.LoadInterventions(vaultDir)
+	if err != nil {
+		return "", "", false
+	}
+	for i := len(recs) - 1; i >= 0; i-- {
+		if strings.TrimSpace(recs[i].Proposal.ID) != id {
+			continue
+		}
+		if recs[i].ExecutionUnknown() || recs[i].ExecutionFailed() {
+			d := strings.TrimSpace(recs[i].Error)
+			if out := strings.TrimSpace(recs[i].Output); out != "" {
+				if len(out) > 200 {
+					out = out[:200] + "..."
+				}
+				if d != "" {
+					d += ": " + out
+				} else {
+					d = out
+				}
+			}
+			return d, recs[i].Outcome, true
+		}
+	}
+	return "", "", false
+}
+
 func handleApproveProposalPost(vaultDir string, p postActionPayload) csrfPostResult {
+	return handleApproveProposalPostWithSource(vaultDir, p, "desktop_console")
+}
+
+func handleApproveProposalPostWithSource(vaultDir string, p postActionPayload, source string) csrfPostResult {
 	return finishApproveProposalPost(vaultDir, p.ID, func(id string) (string, error) {
-		return approvals.ApproveFromTrustedDaemon(vaultDir, id, p.SHA256)
+		return approvals.ApproveFromTrustedDaemonWithSource(vaultDir, id, p.SHA256, source)
 	})
 }
 
 func handleEditApproveProposalPost(vaultDir string, p postActionPayload) csrfPostResult {
 	return finishApproveProposalPost(vaultDir, p.ID, func(id string) (string, error) {
-		return approvals.ApproveOfferWithEditedBody(vaultDir, id, p.SHA256, p.Body)
+		return approvals.ApproveOfferWithEditedBodyWithSource(vaultDir, id, p.SHA256, p.Body, "desktop_console")
 	})
 }
 
@@ -214,14 +246,40 @@ func finishApproveProposalPost(vaultDir, rawID string, run func(id string) (stri
 		msg := fmt.Sprintf("Error approving %s: %v", id, err)
 		return csrfPostResult{OK: false, StatusCode: http.StatusBadRequest, Message: msg, ErrMsg: err.Error(), Extra: map[string]interface{}{"output": out}}
 	}
-	if (errors.Is(err, approvals.ErrApprovalNotFound) || errors.Is(err, approvals.ErrApprovalConflict)) && isProposalAlreadyApproved(vaultDir, id) {
-		_, _ = outbox.ReconcileSettledProposals(vaultDir, time.Now())
-		return csrfPostResult{
-			OK:             true,
-			StatusCode:     http.StatusOK,
-			Message:        fmt.Sprintf("Proposal %s was already approved", id),
-			SyncOnConflict: true,
-			Extra:          map[string]interface{}{"alreadyApproved": true, "output": out},
+	if errors.Is(err, approvals.ErrApprovalNotFound) || errors.Is(err, approvals.ErrApprovalConflict) {
+		if isProposalAlreadyApproved(vaultDir, id) {
+			_, _ = outbox.ReconcileSettledProposals(vaultDir, time.Now())
+			return csrfPostResult{
+				OK:             true,
+				StatusCode:     http.StatusOK,
+				Message:        fmt.Sprintf("Proposal %s was already approved", id),
+				SyncOnConflict: true,
+				Extra:          map[string]interface{}{"alreadyApproved": true, "output": out},
+			}
+		}
+		if probDetail, probOutcome, foundProb := findPriorProposalExecutionProblem(vaultDir, id); foundProb {
+			isUnknown := probOutcome == approvals.OutcomeUnknown
+			errText := fmt.Sprintf("proposal %s previously failed execution", id)
+			if isUnknown {
+				errText = fmt.Sprintf("proposal %s timed out with uncertain delivery — verify whether it already sent before retrying", id)
+			}
+			if probDetail != "" {
+				errText += " (" + probDetail + ")"
+			}
+			extra := map[string]interface{}{"conflict": true, "output": out}
+			if isUnknown {
+				extra["executionUnknown"] = true
+			} else {
+				extra["executionFailed"] = true
+			}
+			return csrfPostResult{
+				OK:             false,
+				StatusCode:     http.StatusConflict,
+				Message:        errText,
+				ErrMsg:         errText,
+				SyncOnConflict: true,
+				Extra:          extra,
+			}
 		}
 	}
 	status := http.StatusConflict
@@ -235,13 +293,15 @@ func finishApproveProposalPost(vaultDir, rawID string, run func(id string) (stri
 	extra := map[string]interface{}{"output": out}
 	if status == http.StatusConflict {
 		extra["conflict"] = true
+	} else {
+		extra["executionFailed"] = true
 	}
 	return csrfPostResult{
 		OK:             false,
 		StatusCode:     status,
 		Message:        msg,
 		ErrMsg:         err.Error(),
-		SyncOnConflict: status == http.StatusConflict,
+		SyncOnConflict: true,
 		Extra:          extra,
 	}
 }
@@ -299,6 +359,7 @@ func handleRejectProposalPost(vaultDir string, p postActionPayload) csrfPostResu
 		err = approvals.RejectProposalWithOptions(vaultDir, id, approvals.RejectOptions{
 			Reason:         reason,
 			SuppressResume: !p.Resume,
+			Source:         "desktop_console",
 		})
 	}
 	if err != nil {

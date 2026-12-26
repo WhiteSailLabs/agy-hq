@@ -108,6 +108,7 @@ type Step struct {
 	Content    string
 	ToolName   string
 	CmdLine    string
+	ArgsKey    string `json:"-"` // In-memory comparison only. Never persist raw arguments.
 	TargetPath string
 	ToolCalls  []ToolCall
 	IsError    bool
@@ -299,6 +300,7 @@ func ParseSteps(transcriptPath string, minStepIdx int) ([]Step, bool, error) {
 		}
 
 		toolName := ""
+		argsKey := ""
 		cmdLine := ""
 		targetPath := ""
 		isRunCmd := false
@@ -327,6 +329,20 @@ func ParseSteps(transcriptPath string, minStepIdx int) ([]Step, bool, error) {
 			pendingCalls = append(pendingCalls[:pickIdx], pendingCalls[pickIdx+1:]...)
 			toolName = paired.Name
 			cmdLine = paired.CmdLine
+			if paired.Name != "run_command" {
+				args := make(map[string]interface{})
+				for k, v := range paired.Args {
+					switch k {
+					case "toolSummary", "WaitMsBeforeAsync", "NotificationTimeoutSeconds":
+						continue
+					}
+					args[k] = v
+				}
+				if len(args) > 0 {
+					encoded, _ := json.Marshal(args)
+					argsKey = string(encoded)
+				}
+			}
 			targetPath = paired.TargetPath
 			isRunCmd = paired.Name == "run_command"
 			hasPairedTool = true
@@ -346,6 +362,7 @@ func ParseSteps(transcriptPath string, minStepIdx int) ([]Step, bool, error) {
 			Status:     raw.Status,
 			Content:    raw.Content,
 			ToolName:   toolName,
+			ArgsKey:    argsKey,
 			CmdLine:    cmdLine,
 			TargetPath: targetPath,
 			ToolCalls:  calls,

@@ -23,6 +23,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/doctor"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/findings"
 	"github.com/zjshen14/agy-hq/internal/gchat"
 	"github.com/zjshen14/agy-hq/internal/hooks"
 	"github.com/zjshen14/agy-hq/internal/kernel"
@@ -30,6 +31,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/needsme"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
+	"github.com/zjshen14/agy-hq/internal/offer"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/store"
 	"github.com/zjshen14/agy-hq/internal/timers"
@@ -84,6 +86,7 @@ type DashboardState struct {
 	Delegates            delegates.DashboardSummary     `json:"delegates,omitempty"`
 	TodayTurns           []hooks.JournalEntry           `json:"todayTurns"`
 	Health               []doctor.CheckResult           `json:"health"`
+	OpenFindings         []findings.Finding             `json:"openFindings,omitempty"`
 	PipelineHealth       kernel.PipelineHealthReport    `json:"pipelineHealth"`
 	RSIEvolution         RSIEvolutionDashboard          `json:"rsiEvolution,omitempty"`
 	ProactiveV3          ProactiveV3State               `json:"proactiveV3,omitempty"`
@@ -154,6 +157,11 @@ func validCSRFToken(expected, candidate string) bool {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
+	if oc := inferJSONOutcome(v); oc != "" {
+		if ow, ok := w.(interface{ SetHTTPOutcome(string) }); ok {
+			ow.SetHTTPOutcome(oc)
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	if status != http.StatusOK {
 		w.WriteHeader(status)
@@ -326,7 +334,7 @@ func NewHandlerWithOptions(vaultDir string, opts HandlerOptions) http.Handler {
 	})
 }
 
-func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) *http.ServeMux {
+func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -344,7 +352,7 @@ func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) *http.ServeM
 		_, _ = w.Write([]byte(preloadBridgeJS))
 	})
 
-	mux.HandleFunc("/api/state", observeHTTPHandler(vaultDir, "api_state", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
 		if !isAllowedSameOriginRequest(r) {
 			writeForbidden(w, r, "cross_origin", "forbidden cross-origin request")
 			return
@@ -360,15 +368,15 @@ func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) *http.ServeM
 		state.CSRFToken = ""
 		w.Header().Set("ETag", computeStateETag(vaultDir, false, false))
 		writeJSON(w, http.StatusOK, state)
-	}))
+	})
 
-	mux.HandleFunc("/api/obs", observeHTTPHandler(vaultDir, "api_obs", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/obs", func(w http.ResponseWriter, r *http.Request) {
 		if !isAllowedSameOriginRequest(r) {
 			writeForbidden(w, r, "cross_origin", "forbidden cross-origin request")
 			return
 		}
 		writeJSON(w, http.StatusOK, obs.BuildDashboardSummaryCachedWithMetrics(vaultDir, time.Now(), 15*time.Second, false))
-	}))
+	})
 	registerConsoleSyncRoute(mux, vaultDir, csrfToken, opts.ReadOnly)
 
 	requireDaemonBearer := func(w http.ResponseWriter, r *http.Request) bool {
@@ -587,9 +595,9 @@ func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) *http.ServeM
 		msg := fmt.Sprintf("Schedule %s: %s", p.ID, p.Action)
 		switch p.Action {
 		case "pause":
-			_, _, err = extension.SetSchedulePaused(context.Background(), vaultDir, p.ID, true, p.Reason, "", now)
+			_, _, err = extension.SetSchedulePaused(context.Background(), vaultDir, p.ID, true, p.Reason, now)
 		case "resume":
-			_, _, err = extension.SetSchedulePaused(context.Background(), vaultDir, p.ID, false, p.Reason, "", now)
+			_, _, err = extension.SetSchedulePaused(context.Background(), vaultDir, p.ID, false, p.Reason, now)
 		case "fire":
 			_, err = kernel.FireScheduleOnce(vaultDir, p.ID, false, false, now)
 		case "remove", "delete", "dismiss":
@@ -615,6 +623,7 @@ func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) *http.ServeM
 	registerMemoryRoutes(mux, vaultDir, csrfToken)
 	registerVoiceCallRoutes(mux, vaultDir, csrfToken)
 	registerRSIEvolutionRoutes(mux, vaultDir, csrfToken)
+	registerFindingsRoutes(mux, vaultDir, csrfToken)
 	mux.HandleFunc("/api/watch/poll", handleWatchPoll(vaultDir, csrfToken))
 	mux.HandleFunc("/api/prepared/research", handlePreparedResearch(vaultDir, csrfToken))
 	registerCSRFPost(mux, vaultDir, csrfToken, "/api/mobile/revoke-all", false, func(_ postActionPayload) csrfPostResult {
@@ -632,7 +641,7 @@ func newConsoleMux(vaultDir, csrfToken string, opts HandlerOptions) *http.ServeM
 		renderHTML(w, state)
 	})
 
-	return mux
+	return observeAPIMux(vaultDir, mux)
 }
 
 //go:embed assets/preload.js
@@ -829,6 +838,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		MatchLinkRuleURL: func(rawAnchor string) (string, string, string, bool) {
 			return MatchAndRenderTrustedRefURL(rawAnchor, linkRules, trustedHosts)
 		},
+		BrokenOfferActions: offer.BrokenOfferActions(vaultDir),
 	})
 	pending := nmView.Pending
 	ideas := nmView.IdeaItems
@@ -847,6 +857,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 	schedules := buildScheduleSummaries(vaultDir, tasks, fd, hasFD)
 	bridgeSummaries, _ := channels.ListBridgeSummaries(vaultDir)
 	pipelineHealth := kernel.EvaluatePipelineHealth(vaultDir, now)
+	openFindings, _ := findings.ListOpen(vaultDir, 5)
 	st := DashboardState{
 		VaultDir:       vaultDir,
 		UpdatedAt:      now.Format("15:04:05"),
@@ -869,6 +880,7 @@ func loadStateWithObsMaxAgeTimed(vaultDir, flashMsg string, obsCacheMaxAge time.
 		Delegates:      delegates.LoadDashboardSummary(vaultDir),
 		TodayTurns:     turns,
 		Health:         health,
+		OpenFindings:   openFindings,
 		PipelineHealth: pipelineHealth,
 		NeedsMe:        buildNeedsMePayload(vaultDir, nmView, wsEntries, pipelineHealth),
 		NeedsMeView:    nmView,

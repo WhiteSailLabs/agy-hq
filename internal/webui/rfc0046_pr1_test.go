@@ -16,7 +16,7 @@ import (
 
 func TestRFC0046StartTaskLinkCreationAndPostUnlinkRespawn(t *testing.T) {
 	vaultDir := t.TempDir()
-	now := time.Date(2026, 12, 22, 14, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 
 	card, _, err := outbox.AddWithOptions(vaultDir, outbox.OutboxItem{
 		ID:               "card-spawn-1",

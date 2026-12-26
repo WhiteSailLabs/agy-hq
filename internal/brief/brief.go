@@ -15,6 +15,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/findings"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/outbox"
@@ -220,6 +221,7 @@ type Packet struct {
 	ActivePriorities           string                         `json:"active_priorities,omitempty"`
 	NightlyConsolidation       string                         `json:"nightly_consolidation,omitempty"`
 	PipelineHealth             *kernel.PipelineHealthReport   `json:"pipelineHealth,omitempty"`
+	OpenFindings               []findings.BriefFindingSummary `json:"open_findings,omitempty"`
 	TokenTelemetry             *TokenDigest                   `json:"token_telemetry,omitempty"`
 	Connectors                 []ConnectorBriefSection        `json:"connectors"`
 	Extensions                 []ExtensionBriefSection        `json:"extensions"`
@@ -903,6 +905,11 @@ func Collect(parentCtx context.Context, vaultDir string, opts CollectOptions) (P
 				Content: strings.TrimSpace(string(rawMD)),
 			})
 		}
+	}
+
+	// Surface new or reopened live findings (Ring-0 fields only; tainted AgentNote never enters prompts).
+	if openF, fErr := findings.ListNewOrReopenedSince(vaultDir, now.Add(-24*time.Hour), 5); fErr == nil && len(openF) > 0 {
+		pkt.OpenFindings = openF
 	}
 
 	// Mint per-(connector, account) <=16-ID child reader tokens in lease mode only (never peek, never ext:, RFC-0040 §3.3).

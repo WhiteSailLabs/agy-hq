@@ -280,6 +280,7 @@ func runRejectCLI(vaultDir string, args []string) {
 	if err := approvals.RejectProposalWithOptions(vaultDir, id, approvals.RejectOptions{
 		Reason:         *reason,
 		SuppressResume: suppressResume,
+		Source:         "cli",
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "hq reject error: %v\n", err)
 		os.Exit(1)

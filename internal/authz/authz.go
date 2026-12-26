@@ -173,6 +173,7 @@ var (
 		"gchat read-quarantined",
 		"gchat read",
 		"gchat triage-result",
+		"report-problem",
 	}
 
 	forbiddenDelegateVerbPrefixes = map[string]bool{
@@ -313,7 +314,7 @@ func BuildClassifier(rec taint.Record) SessionPolicy {
 		},
 		Exec: ExecPolicy{
 			Mode:                 ExecStrictHQOnly,
-			AllowedHQVerbs:       []string{"delegate read-request", "delegate route"},
+			AllowedHQVerbs:       []string{"delegate read-request", "delegate route", "report-problem"},
 			PreToolAutoApproveHQ: true,
 		},
 		Egress: EgressPolicy{},
@@ -357,6 +358,9 @@ func BuildQuarantinedReader(rec taint.Record) SessionPolicy {
 		if len(narrowed) == 0 {
 			return BuildFailClosed("empty_quarantined_reader_grant_verbs")
 		}
+		if !seen["report-problem"] {
+			narrowed = append(narrowed, "report-problem")
+		}
 		verbs = narrowed
 		offerStageBound = seen["offer stage"]
 	}
@@ -398,9 +402,9 @@ func BuildQuarantinedReader(rec taint.Record) SessionPolicy {
 // CompileDelegateVerbs derives the exact AllowedHQVerbs for a Scoped Delegate grant.
 func CompileDelegateVerbs(g taint.SessionGrant) []string {
 	if g.Profile == string(ProfileClassifier) {
-		return []string{"delegate read-request", "delegate route"}
+		return []string{"delegate read-request", "delegate route", "report-problem"}
 	}
-	verbs := []string{"delegate read-request", "delegate escalate"}
+	verbs := []string{"delegate read-request", "delegate escalate", "report-problem"}
 	if len(g.Tasks) > 0 {
 		verbs = append(verbs, "delegate read-task")
 	}

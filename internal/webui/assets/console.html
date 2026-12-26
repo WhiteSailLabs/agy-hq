@@ -615,7 +615,7 @@
     <span class="live-pill" id="live-status-pill"><span class="live-dot" id="live-status-dot"></span><span id="live-status-text">LIVE</span></span>
     <span class="badge {{if .IDEReachable}}badge-pass{{else}}badge-warn{{end}}" id="ide-status-pill" title="Antigravity Desktop IDE reachability">{{if .IDEReachable}}IDE On{{else}}IDE Off{{end}}</span>
     <span class="muted" id="last-updated">Updated {{.UpdatedAt}}</span>
-    <button type="button" class="btn btn-secondary" onclick="manualRefreshState(this)" style="padding:4px 8px;font-size:11px">🔄 Refresh</button>
+    <button type="button" class="btn btn-secondary" id="btn-refresh" title="Shortcut: r" onclick="manualRefreshState(this)" style="padding:4px 8px;font-size:11px">🔄 Refresh</button>
     {{if .MobileMode}}<button type="button" class="btn btn-secondary" data-hq-action="mobile-logout" style="padding:4px 8px;font-size:11px">Sign Out</button>{{end}}
   </div>
 </header>
@@ -681,19 +681,19 @@
 </div>
 
 <nav class="tab-nav" role="tablist" aria-label="Console Sections" data-default-tab="{{$defTab}}">
-  <button type="button" class="tab-btn {{if eq $defTab "needs_me"}}active{{end}}" role="tab" data-tab="needs_me">
+  <button type="button" class="tab-btn {{if eq $defTab "needs_me"}}active{{end}}" role="tab" data-tab="needs_me" title="Shortcut: 1">
     Needs Me <span class="tab-count{{if eq $actTone "danger"}} danger{{else if eq $actTone "warn"}} warn{{end}}" id="tab-badge-needs">{{$actCnt}}</span>
   </button>
-  <button type="button" class="tab-btn {{if eq $defTab "work"}}active{{end}}" role="tab" data-tab="work">
+  <button type="button" class="tab-btn {{if eq $defTab "work"}}active{{end}}" role="tab" data-tab="work" title="Shortcut: 2">
     Work <span class="tab-count" id="tab-badge-work">{{len .Tasks}}</span>
   </button>
-  <button type="button" class="tab-btn" role="tab" data-tab="memory">
+  <button type="button" class="tab-btn" role="tab" data-tab="memory" title="Shortcut: 3">
     Memory <span class="tab-count {{if or .Memory.OverBudget (gt (len .Memory.HealthWarnings) 0)}}warn{{end}}" id="tab-badge-memory">{{.Memory.ActiveFactCount}}</span>
   </button>
-  <button type="button" class="tab-btn" role="tab" data-tab="tokens">
+  <button type="button" class="tab-btn" role="tab" data-tab="tokens" title="Shortcut: 4">
     Tokens <span class="tab-count {{if gt .Observability.TotalAnomalies 0}}warn{{end}}" id="tab-badge-tokens">{{fmtTokens .Observability.TodayUncachedTokens}}</span>
   </button>
-  <button type="button" class="tab-btn" role="tab" data-tab="ops">
+  <button type="button" class="tab-btn" role="tab" data-tab="ops" title="Shortcut: 5">
     Ops <span class="tab-count" id="tab-badge-ops">{{len .Schedules}}</span>
   </button>
 </nav>
@@ -1217,6 +1217,34 @@
       {{- end}}
     </div>
 
+    <div id="ops-live-findings-section"{{if not .OpenFindings}} hidden{{end}}>
+      <h2>
+        <span>Live Findings</span>
+        <span class="muted h2-sub">Host Invariants &amp; Agent Problem Reports</span>
+      </h2>
+      <div id="ops-live-findings-body">
+        {{- range .OpenFindings}}
+        <div class="card" style="margin-bottom:6px">
+          <div class="meta-row">
+            <div>
+              <span class="badge {{if eq .Severity "critical"}}badge-danger{{else if eq .Status "reopened"}}badge-danger{{else}}badge-warn{{end}}">{{.Status}} · {{.Severity}}</span>
+              <strong>{{.Category}}</strong>{{if .Component}} <code>{{.Component}}</code>{{end}}{{if .RuleID}} <code>{{.RuleID}}</code>{{end}}
+              <span class="muted">×{{.Count}}</span>
+            </div>
+            <div>
+              <button type="button" class="btn btn-secondary btn-sm" data-hq-action="finding-resolve" data-id="{{.ID}}">Mark fixed</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-hq-action="finding-dismiss" data-id="{{.ID}}">Dismiss</button>
+            </div>
+          </div>
+          <div class="muted" style="margin-top:4px">{{.Summary}}</div>
+          {{- if .AgentNote}}
+          <blockquote class="muted" style="margin:6px 0 0;padding-left:8px;border-left:2px solid var(--hq-border)">Agent note (untrusted): {{.AgentNote}}</blockquote>
+          {{- end}}
+        </div>
+        {{- end}}
+      </div>
+    </div>
+
     <h2>
       <span>Connector Liveness (OBS-1)</span>
       <span class="muted h2-sub">Coverage, Freshness &amp; Silent-Zero Probe</span>
@@ -1701,11 +1729,16 @@ function isCardPinned(card) {
 function unpinCard(cardEl) {
   if (!cardEl) return;
   const cid = cardEl.dataset && cardEl.dataset.cardId;
-  if (cid) pendingCardUpdates.delete(cid);
+  const hadPending = Boolean(cid && pendingCardUpdates.has(cid));
   cardEl.querySelectorAll('.brief-panel, .brief-frame, .hq-popover').forEach(el => el.remove());
   const active = document.activeElement;
   if (active && cardEl.contains(active) && typeof active.blur === 'function') {
     active.blur();
+  }
+  if (hadPending) {
+    flushPendingCard(cid);
+    lastNeedsMeHash = '';
+    latestStateETag = '';
   }
 }
 
@@ -1729,14 +1762,14 @@ function flushPendingCard(cardId) {
   }
 }
 
-function closeInlinePopover() {
+function closeInlinePopover(opts) {
   const prevCard = activePopoverCard;
   if (activeInlinePopover && activeInlinePopover.parentElement) {
     activeInlinePopover.remove();
   }
   activeInlinePopover = null;
   activePopoverCard = null;
-  if (prevCard && prevCard.dataset && prevCard.dataset.cardId) {
+  if (!(opts && opts.skipFlush) && prevCard && prevCard.dataset && prevCard.dataset.cardId) {
     flushPendingCard(prevCard.dataset.cardId);
   }
 }
@@ -1744,7 +1777,8 @@ function closeInlinePopover() {
 function mountInlinePopover(anchorBtn, buildFn) {
   const card = anchorBtn && anchorBtn.closest ? anchorBtn.closest('[data-card-id], .card') : null;
   const fallbackParent = anchorBtn && anchorBtn.parentElement;
-  closeInlinePopover();
+  const sameCard = Boolean(card && activePopoverCard && card === activePopoverCard);
+  closeInlinePopover({ skipFlush: sameCard });
   const host = (card && card.isConnected ? card : null) || (fallbackParent && fallbackParent.isConnected ? fallbackParent : null) || document.body;
   const pop = document.createElement('div');
   pop.className = 'hq-popover';
@@ -1759,16 +1793,19 @@ function mountInlinePopover(anchorBtn, buildFn) {
   return pop;
 }
 
-function hqInlineConfirm(anchorBtn, message, confirmLabel, onConfirm) {
+function hqInlineConfirm(anchorBtn, message, confirmLabel, onConfirm, onCancel) {
   mountInlinePopover(anchorBtn, (pop) => {
     pop.innerHTML = '<div>' + escapeHTML(message) + '</div>' +
       '<div class="pop-actions">' +
       '<button type="button" class="btn btn-secondary btn-sm" data-pop-cancel="1">Cancel</button>' +
       '<button type="button" class="btn btn-approve btn-sm" data-pop-ok="1">' + escapeHTML(confirmLabel || 'Confirm') + '</button>' +
       '</div>';
-    pop.querySelector('[data-pop-cancel]').addEventListener('click', closeInlinePopover);
-    pop.querySelector('[data-pop-ok]').addEventListener('click', () => {
+    pop.querySelector('[data-pop-cancel]').addEventListener('click', () => {
       closeInlinePopover();
+      if (typeof onCancel === 'function') onCancel();
+    });
+    pop.querySelector('[data-pop-ok]').addEventListener('click', () => {
+      closeInlinePopover({ skipFlush: true });
       onConfirm();
     });
   });
@@ -2774,34 +2811,60 @@ async function submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, 
       openRouteNotePopover(anchorBtn, id, itemRev, taskSlug, verb, discards, forceResend, dispLabel);
       return;
     }
+    const cardEl = anchorBtn && anchorBtn.closest ? anchorBtn.closest('[data-card-id]') : null;
     if ((r.status === 409 || r.status === 503) && d.code === 'unknown_delivery') {
-      await refreshState();
-      hqInlineConfirm(anchorBtn, 'Previous delivery to ' + dispLabel + ' had an unknown outcome. Check the target task before sending again.', 'Send again', () => {
-        submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, true, refIndices, discards, dispLabel, includeReviewedSummary);
-      });
+      hqInlineConfirm(
+        anchorBtn,
+        'Previous delivery to ' + dispLabel + ' had an unknown outcome. Check the target task before sending again.',
+        'Send again',
+        () => {
+          submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, true, refIndices, discards, dispLabel, includeReviewedSummary);
+        },
+        () => {
+          if (cardEl) unpinCard(cardEl);
+          refreshState(true);
+        }
+      );
       return;
     }
     if (r.status === 409 || d.conflict) {
+      if (cardEl) unpinCard(cardEl);
       closeInlinePopover();
-      showFlash(d.message || ('Card updated since last view — refreshed (' + (d.error || '409') + ')'), true);
-      await refreshState();
+      showFlash('Not sent: ' + (d.message || ('Card updated since last view — refreshed (' + (d.error || '409') + ')')), true);
+      await refreshState(true);
       return;
     }
     if (!d.ok) {
       showFlash(d.message || d.error || 'Route failed', true);
       return;
     }
-    const cardEl = anchorBtn && anchorBtn.closest ? anchorBtn.closest('[data-card-id]') : null;
-    if (cardEl) unpinCard(cardEl);
-    closeInlinePopover();
     if (d.alreadyRouted) {
-      showFlash('Already sent to ' + dispLabel, false);
-      await refreshState();
+      let sentHint = '';
+      if (d.sentAt) {
+        const dt = new Date(d.sentAt);
+        if (!isNaN(dt.getTime())) {
+          sentHint = ' at ' + dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        }
+      }
+      hqInlineConfirm(
+        anchorBtn,
+        'Already sent to ' + dispLabel + sentHint + '. Your new message was NOT sent yet — send it again?',
+        'Send again',
+        () => {
+          submitRouteRequest(anchorBtn, id, itemRev, taskSlug, verb, note, true, refIndices, discards, dispLabel, includeReviewedSummary);
+        },
+        () => {
+          if (cardEl) unpinCard(cardEl);
+          refreshState(true);
+        }
+      );
       return;
     }
+    if (cardEl) unpinCard(cardEl);
+    closeInlinePopover();
     const msg = d.message || (d.cardKept ? ('Sent to ' + dispLabel + ' (card kept open — new update)') : ('Sent to ' + dispLabel));
-    await refreshState();
-    if (!d.cardKept) {
+    await refreshState(true);
+    if (!d.cardKept && !d.alreadyClosed) {
       showUndoToast(
         msg,
         () => hqPost('/api/prepared/undo', { id: id, previousStatus: d.previousStatus || 'delivered' }, 'Reopened card'),
@@ -3438,8 +3501,23 @@ function patchNeedsMe(state) {
       insertAfterHeader(clone);
       hydrateRichText(clone);
       hydrateRelativeTimes(clone);
-    } else if (!nextActionLane && curActionLane && !Array.from(curActionLane.querySelectorAll('[data-card-id]')).some(isCardPinned)) {
-      curActionLane.remove();
+    } else if (!nextActionLane && curActionLane) {
+      const actionCards = Array.from(curActionLane.querySelectorAll('[data-card-id]'));
+      if (!actionCards.some(isCardPinned)) {
+        curActionLane.remove();
+      } else {
+        actionCards.forEach(curEl => {
+          const cid = curEl.dataset && curEl.dataset.cardId;
+          if (!cid) return;
+          if (isCardPinned(curEl)) {
+            pendingCardUpdates.set(cid, null);
+            ensureStalePill(curEl, cid, 'Cleared — Refresh');
+          } else {
+            pendingCardUpdates.delete(cid);
+            curEl.remove();
+          }
+        });
+      }
     }
   } else if (curActionLane && nextActionLane) {
     // Reconcile the collapsed "Show N more" drawer inside #nm-lane-action when unpinned.
@@ -3517,7 +3595,9 @@ function patchNeedsMe(state) {
   if (curFooter && nextFooter) curFooter.replaceWith(nextFooter.cloneNode(true));
   else if (!curFooter && nextFooter) curWrap.appendChild(nextFooter.cloneNode(true));
   else if (curFooter && !nextFooter) curFooter.remove();
-  lastNeedsMeHash = nextHash;
+  // Partial patch while cards are pinned: keep lastNeedsMeHash dirty so the full DOM reconciles
+  // (including calm-state swap) as soon as pinned cards close.
+  lastNeedsMeHash = '';
 }
 
 const FUNNEL_METRIC_SPECS = [
@@ -4162,6 +4242,19 @@ document.addEventListener('click', function(ev) {
   }
   if (act === 'watch-poll') {
     triggerWatchPoll(btn, btn.getAttribute('data-connector') || '');
+    return;
+  }
+  if (act === 'finding-resolve' || act === 'finding-dismiss') {
+    if (!id) return;
+    const ep = act === 'finding-resolve' ? '/api/findings/resolve' : '/api/findings/dismiss';
+    btn.disabled = true;
+    hqPostJSON(ep, { id: id }).then(({ data }) => {
+      showFlash((data && (data.message || data.error)) || (data && data.ok ? 'Updated finding' : 'Failed to update finding'), !(data && data.ok));
+      refreshState();
+    }).catch(err => {
+      btn.disabled = false;
+      showFlash('Error: ' + (err && err.message ? err.message : 'Finding update failed'), true);
+    });
     return;
   }
   if (act === 'rsi-evo-adopt' || act === 'rsi-evo-watch' || act === 'rsi-evo-dismiss' || act === 'rsi-rollback') {
@@ -5176,6 +5269,29 @@ function renderAllFromState(state) {
   if (state.pipelineHealth) {
     renderPipelineHealth(state.pipelineHealth);
   }
+  const lfSec = document.getElementById('ops-live-findings-section');
+  const lfBody = document.getElementById('ops-live-findings-body');
+  if (lfSec && lfBody) {
+    const lfItems = Array.isArray(state.openFindings) ? state.openFindings : [];
+    lfSec.hidden = lfItems.length === 0;
+    let lfHtml = '';
+    for (const f of lfItems) {
+      const bCls = (f.severity === 'critical' || f.status === 'reopened') ? 'badge-danger' : 'badge-warn';
+      const noteHtml = f.agentNote
+        ? '<blockquote class="muted" style="margin:6px 0 0;padding-left:8px;border-left:2px solid var(--hq-border)">Agent note (untrusted): ' + escapeHTML(f.agentNote) + '</blockquote>'
+        : '';
+      lfHtml += '<div class="card" style="margin-bottom:6px"><div class="meta-row"><div>' +
+        '<span class="badge ' + bCls + '">' + escapeHTML(f.status) + ' · ' + escapeHTML(f.severity) + '</span> ' +
+        '<strong>' + escapeHTML(f.category) + '</strong>' +
+        (f.component ? ' <code>' + escapeHTML(f.component) + '</code>' : '') +
+        (f.ruleId ? ' <code>' + escapeHTML(f.ruleId) + '</code>' : '') +
+        ' <span class="muted">×' + escapeHTML(String(f.count || 1)) + '</span></div>' +
+        '<div><button type="button" class="btn btn-secondary btn-sm" data-hq-action="finding-resolve" data-id="' + escapeHTML(f.id) + '">Mark fixed</button> ' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-hq-action="finding-dismiss" data-id="' + escapeHTML(f.id) + '">Dismiss</button></div></div>' +
+        '<div class="muted" style="margin-top:4px">' + escapeHTML(f.summary) + '</div>' + noteHtml + '</div>';
+    }
+    lfBody.innerHTML = lfHtml;
+  }
 
   // 2a. Work: Active Goals
   const goalsSec = document.getElementById('work-goals-section');
@@ -5609,6 +5725,20 @@ async function manualRefreshState(btn) {
     if (btn) btn.disabled = false;
   }
 }
+
+// Keyboard shortcuts: 1-5 open the top-level tabs in order, r refreshes
+document.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+  const el = e.target;
+  if (el && el.closest && el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+  if (/^[1-5]$/.test(e.key)) {
+    const tab = document.querySelectorAll('.tab-btn')[Number(e.key) - 1];
+    if (tab) activateTab(tab.getAttribute('data-tab'), true);
+  } else if (e.key === 'r') {
+    const btn = document.getElementById('btn-refresh');
+    if (btn && !btn.disabled) manualRefreshState(btn);
+  }
+});
 
 async function refreshState(force) {
   if (refreshInFlight) return;

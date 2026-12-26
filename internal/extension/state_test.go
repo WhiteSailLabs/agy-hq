@@ -29,7 +29,7 @@ func TestSchedulePauseResumeAndTrustedDispatchResolve(t *testing.T) {
 	vaultDir := t.TempDir()
 	now := time.Date(2026, 11, 14, 15, 0, 0, 0, time.UTC)
 
-	fqid, ov, err := SetSchedulePaused(context.Background(), vaultDir, "morning-brief", true, "PTO", "none", now)
+	fqid, ov, err := SetSchedulePaused(context.Background(), vaultDir, "morning-brief", true, "PTO", now)
 	if err != nil {
 		t.Fatalf("SetSchedulePaused: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestSchedulePauseResumeAndTrustedDispatchResolve(t *testing.T) {
 		t.Fatal("expected morning-brief to report disabled via both bare ID and FQID")
 	}
 
-	_, _, err = SetSchedulePaused(context.Background(), vaultDir, "core/morning-brief", false, "", "last", now.Add(time.Hour))
+	_, _, err = SetSchedulePaused(context.Background(), vaultDir, "core/morning-brief", false, "", now.Add(time.Hour))
 	if err != nil {
 		t.Fatalf("resume failed: %v", err)
 	}

@@ -18,11 +18,7 @@ import (
 )
 
 func TestTasksCLIRetiredAndUnknownSubcommands(t *testing.T) {
-	binPath := filepath.Join(t.TempDir(), "hq-test-bin")
-	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build cmd/hq failed: %v (%s)", err, string(out))
-	}
+	binPath := sharedTestHQBinary(t)
 
 	wsRoot := t.TempDir()
 	vaultDir := filepath.Join(wsRoot, "local")
@@ -199,11 +195,7 @@ func TestShortPrefix(t *testing.T) {
 }
 
 func TestCompleteCLICallerTrustGuards(t *testing.T) {
-	binPath := filepath.Join(t.TempDir(), "hq-test-bin")
-	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build cmd/hq failed: %v (%s)", err, string(out))
-	}
+	binPath := sharedTestHQBinary(t)
 
 	wsRoot := t.TempDir()
 	vaultDir := filepath.Join(wsRoot, "local")
@@ -338,10 +330,7 @@ func TestCompleteCLICallerTrustGuards(t *testing.T) {
 }
 
 func TestRFC0046ArchiveCLICallerTrustAndResolveCascade(t *testing.T) {
-	binPath := filepath.Join(t.TempDir(), "hq-test-bin")
-	if out, err := exec.Command("go", "build", "-o", binPath, ".").CombinedOutput(); err != nil {
-		t.Fatalf("go build cmd/hq failed: %v (%s)", err, string(out))
-	}
+	binPath := sharedTestHQBinary(t)
 
 	wsRoot := t.TempDir()
 	vaultDir := filepath.Join(wsRoot, "local")

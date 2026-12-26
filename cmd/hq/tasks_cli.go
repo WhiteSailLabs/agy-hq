@@ -468,7 +468,7 @@ func runSpawnCLI(rootDir, vaultDir string, args []string) {
 		return
 	}
 	if strings.TrimSpace(*workspaceSpec) != "" {
-		wsTitle := fmt.Sprintf("[Task:%s] %s (%s/%s)", scope, *taskName, resolvedTier, resolvedModel)
+		wsTitle := fmt.Sprintf("[Task:%s] %s", scope, *taskName)
 		if *titleOverride != "" {
 			wsTitle = *titleOverride
 		}
@@ -517,7 +517,7 @@ func runSpawnCLI(rootDir, vaultDir string, args []string) {
 		}
 		fullPrompt = fmt.Sprintf("Work inside the isolated git worktree at %s.\n\nTask: %s", wtDir, *prompt)
 	}
-	title := fmt.Sprintf("[Task:%s] %s (%s/%s)", scope, *taskName, resolvedTier, resolvedModel)
+	title := fmt.Sprintf("[Task:%s] %s", scope, *taskName)
 	if *titleOverride != "" {
 		title = *titleOverride
 	}

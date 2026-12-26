@@ -62,7 +62,7 @@ func TestHeartbeatRespectsPausedAndCronGatedWatcherSchedules(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(vaultDir, "triggers.yaml"), []byte(enabledTrig), 0o600); err != nil {
 		t.Fatalf("write enabled triggers.yaml: %v", err)
 	}
-	if _, _, err := extension.SetSchedulePaused(context.Background(), vaultDir, "core/gmail-inbox-watch", true, "maintenance", "none", dueSlot); err != nil {
+	if _, _, err := extension.SetSchedulePaused(context.Background(), vaultDir, "core/gmail-inbox-watch", true, "maintenance", dueSlot); err != nil {
 		t.Fatalf("SetSchedulePaused(pause): %v", err)
 	}
 	if _, err := RunHeartbeatAt(vaultDir, dueSlot, false); err != nil {
@@ -73,7 +73,7 @@ func TestHeartbeatRespectsPausedAndCronGatedWatcherSchedules(t *testing.T) {
 	}
 
 	// 3. Resume schedule, but run heartbeat off-cron (14:07 UTC and 03:00 UTC) -> must NOT poll outside cron window
-	if _, _, err := extension.SetSchedulePaused(context.Background(), vaultDir, "core/gmail-inbox-watch", false, "", "none", dueSlot); err != nil {
+	if _, _, err := extension.SetSchedulePaused(context.Background(), vaultDir, "core/gmail-inbox-watch", false, "", dueSlot); err != nil {
 		t.Fatalf("SetSchedulePaused(resume): %v", err)
 	}
 	for _, offTime := range []time.Time{
@@ -140,14 +140,14 @@ func TestTickScheduleOnceHonorsPauseCronDueFrontDeskLeaseAndTierRouting(t *testi
 	sleepDue := time.Date(2026, 11, 15, 23, 30, 0, 0, time.UTC)
 
 	// 1. Paused schedule: TickScheduleOnce exits cleanly with skipReason="paused", 0 actions
-	_, _, _ = extension.SetSchedulePaused(context.Background(), vaultDir, "core/morning-brief", true, "vacation", "none", morningDue)
+	_, _, _ = extension.SetSchedulePaused(context.Background(), vaultDir, "core/morning-brief", true, "vacation", morningDue)
 	acts, skip, err := TickScheduleOnce(vaultDir, "core/morning-brief", true, morningDue)
 	if err != nil || skip != "paused" || len(acts) != 0 {
 		t.Fatalf("expected paused TickScheduleOnce to skip with 'paused', got acts=%v skip=%q err=%v", acts, skip, err)
 	}
 
 	// 2. Resume morning-brief; off-cron minute returns skipReason="not_due"
-	_, _, _ = extension.SetSchedulePaused(context.Background(), vaultDir, "core/morning-brief", false, "", "none", morningDue)
+	_, _, _ = extension.SetSchedulePaused(context.Background(), vaultDir, "core/morning-brief", false, "", morningDue)
 	actsOff, skipOff, err := TickScheduleOnce(vaultDir, "core/morning-brief", true, morningOff)
 	if err != nil || skipOff != "not_due" || len(actsOff) != 0 {
 		t.Fatalf("expected off-minute TickScheduleOnce to skip with 'not_due', got acts=%v skip=%q err=%v", actsOff, skipOff, err)

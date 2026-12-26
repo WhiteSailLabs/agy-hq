@@ -43,11 +43,10 @@ type ScheduleTrigger struct {
 	DedupMode              string   `json:"dedupMode,omitempty"` // none | exit_zero_nonempty | stdout_sha256
 	Delivery               string   `json:"delivery,omitempty"`  // interrupt | interrupt_on_breach | brief_rollup | ideas_feed | silent_ledger
 	Enabled                *bool    `json:"enabled,omitempty"`
-	IgnoreIdle             bool     `json:"ignoreIdle,omitempty"`      // RFC-0038: keep running during idle sleep / OOO
+	IgnoreIdle             bool     `json:"ignoreIdle,omitempty"`      // RFC-0041 D4=4A: bypass idle_sleep while still honoring out_of_office (IsOOO)
 	DeclaredEnabled        *bool    `json:"declaredEnabled,omitempty"` // Original triggers.yaml state before extensions.json overrides (RFC-0033 §6)
 	HasScheduleOverride    bool     `json:"hasScheduleOverride,omitempty"`
 	ResumedAt              string   `json:"resumedAt,omitempty"` // RFC-0041: post-resume grace anchor copied from ScheduleOverride
-	CatchUp                string   `json:"catchUp,omitempty"`   // none (default) | last
 	Source                 string   `json:"source,omitempty"`    // "core" | "pack:<name>"
 }
 
@@ -247,8 +246,6 @@ func parseScheduleField(s *ScheduleTrigger, line string) {
 		s.TZMode = strings.ToLower(strings.TrimSpace(val))
 	case "delivery":
 		s.Delivery = val
-	case "catch_up":
-		s.CatchUp = val
 	case "compact_before_run":
 		v := strings.ToLower(val)
 		if v == "true" || v == "1" || v == "yes" {
@@ -434,7 +431,6 @@ func loadPackTriggersDefault(vaultDir string) ([]ScheduleTrigger, []InboxRuleTri
 				Delivery:               strings.TrimSpace(ps.Delivery),
 				Enabled:                ps.Enabled,
 				IgnoreIdle:             ps.IgnoreIdle,
-				CatchUp:                strings.TrimSpace(ps.CatchUp),
 				Source:                 "pack:" + dp.ID,
 			}
 			if ps.Precheck != nil && len(ps.Precheck.Argv) > 0 {
@@ -516,9 +512,6 @@ func LoadEffectiveTriggers(vaultDir string) (*TriggersConfig, error) {
 			}
 			if strings.TrimSpace(ov.Tier) != "" {
 				schedules[i].Tier = strings.TrimSpace(ov.Tier)
-			}
-			if strings.TrimSpace(ov.CatchUp) != "" {
-				schedules[i].CatchUp = strings.TrimSpace(ov.CatchUp)
 			}
 			if strings.TrimSpace(ov.ResumedAt) != "" {
 				schedules[i].ResumedAt = strings.TrimSpace(ov.ResumedAt)

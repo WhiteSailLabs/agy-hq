@@ -1332,6 +1332,11 @@ func turnEffectiveTime(t TurnMetrics) time.Time {
 	return ts
 }
 
+// TurnEffectiveTime returns the turn's effective timestamp (EndedAt, falling back to StartedAt).
+func TurnEffectiveTime(t TurnMetrics) time.Time {
+	return turnEffectiveTime(t)
+}
+
 func turnMatchesCutoff(t TurnMetrics, cutoff time.Time) bool {
 	if cutoff.IsZero() {
 		return true

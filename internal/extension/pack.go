@@ -126,7 +126,6 @@ type PackSchedule struct {
 	Delivery               string        `json:"delivery,omitempty"`
 	Enabled                *bool         `json:"enabled,omitempty"`
 	IgnoreIdle             bool          `json:"ignore_idle,omitempty"`
-	CatchUp                string        `json:"catch_up,omitempty"`
 	Precheck               *PackPrecheck `json:"precheck,omitempty"`
 }
 

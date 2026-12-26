@@ -220,16 +220,27 @@ func TestCUJ60_VoiceCallApprovalGateBargeInAndTransportParity(t *testing.T) {
 	if err := json.Unmarshal([]byte(approveOut), &started); err != nil || started.CallID != staged.Plan.CallID || started.WorkerPID <= 0 {
 		t.Fatalf("unexpected approve output: %s (err=%v)", approveOut, err)
 	}
-	defer func() {
+	t.Cleanup(func() {
+		// Kill the detached Setsid process group and wait until exit before t.TempDir() RemoveAll runs.
+		_ = syscall.Kill(-started.WorkerPID, syscall.SIGTERM)
 		_ = syscall.Kill(started.WorkerPID, syscall.SIGTERM)
-		deadline := time.Now().Add(2 * time.Second)
+		deadline := time.Now().Add(1500 * time.Millisecond)
 		for time.Now().Before(deadline) {
 			if err := syscall.Kill(started.WorkerPID, 0); err != nil {
-				break
+				return
 			}
 			time.Sleep(15 * time.Millisecond)
 		}
-	}()
+		_ = syscall.Kill(-started.WorkerPID, syscall.SIGKILL)
+		_ = syscall.Kill(started.WorkerPID, syscall.SIGKILL)
+		killDeadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(killDeadline) {
+			if err := syscall.Kill(started.WorkerPID, 0); err != nil {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+	})
 
 	// Wait briefly for initial mock Gemini Live turns & scrubbed transcript to flush.
 	time.Sleep(150 * time.Millisecond)

@@ -29,10 +29,10 @@ func TestLoadEffectiveTriggersCopiesResumedAt(t *testing.T) {
 	pauseAt := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 	resumeAt := time.Date(2026, 12, 20, 12, 30, 0, 0, time.UTC)
 
-	if _, _, err := extension.SetSchedulePaused(context.Background(), vaultDir, "gmail-inbox-watch", true, "maint", "none", pauseAt); err != nil {
+	if _, _, err := extension.SetSchedulePaused(context.Background(), vaultDir, "gmail-inbox-watch", true, "maint", pauseAt); err != nil {
 		t.Fatalf("SetSchedulePaused(pause): %v", err)
 	}
-	if _, _, err := extension.SetSchedulePaused(context.Background(), vaultDir, "gmail-inbox-watch", false, "", "none", resumeAt); err != nil {
+	if _, _, err := extension.SetSchedulePaused(context.Background(), vaultDir, "gmail-inbox-watch", false, "", resumeAt); err != nil {
 		t.Fatalf("SetSchedulePaused(resume): %v", err)
 	}
 

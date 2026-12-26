@@ -91,7 +91,7 @@ func LinkDraftOffer(vaultDir, targetCardID string, prop approvals.Proposal, now 
 		if pendSet[fwd] {
 			return false
 		}
-		return sum.Rejected[fwd] || sum.SupersededTerminal[fwd] || sum.ExpiredAll[fwd]
+		return sum.Rejected[fwd] || sum.SupersededTerminal[fwd] || sum.ExpiredAll[fwd] || sum.Failed[fwd]
 	}
 
 	propConn := strings.TrimSpace(prop.TargetConnector)

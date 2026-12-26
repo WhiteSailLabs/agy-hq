@@ -38,6 +38,8 @@ var (
 	daemonStopChs         = make(map[string]chan struct{})
 	generalDailyFileBytes = GeneralDailyFileBytes
 	maxDailyFileBytes     = MaxDailyFileBytes
+	// OnCapReached is an optional host callback invoked once per UTC day when general telemetry shedding begins.
+	OnCapReached func(vaultDir, tier, dateKey string)
 )
 
 // IsCriticalMetric reports whether name belongs to a low-volume operational/funnel metric family
@@ -282,6 +284,9 @@ func writeRecordsAppend(vaultDir string, recs []Record) {
 			if sb, err := json.Marshal(sentinel); err == nil {
 				buf.Write(sb)
 				buf.WriteByte('\n')
+			}
+			if cb := OnCapReached; cb != nil {
+				cb(vaultDir, "general", dateKey)
 			}
 		}
 		if buf.Len() == 0 {

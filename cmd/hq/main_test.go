@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -69,11 +68,7 @@ func TestFormatBodyVerificationSummary(t *testing.T) {
 }
 
 func TestPreToolHookConcurrencyAndWatchPruneCLI(t *testing.T) {
-	binPath := filepath.Join(t.TempDir(), "hq-test-bin")
-	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build cmd/hq failed: %v (%s)", err, string(out))
-	}
+	binPath := sharedTestHQBinary(t)
 
 	wsRoot := t.TempDir()
 	vaultDir := filepath.Join(wsRoot, "local")
@@ -256,14 +251,7 @@ func TestPreToolHookConcurrencyAndWatchPruneCLI(t *testing.T) {
 }
 
 func TestStatusCLIJSONAndQuiet(t *testing.T) {
-	binPath := filepath.Join(t.TempDir(), "hq-status-test-bin")
-	if runtime.GOOS == "windows" {
-		binPath += ".exe"
-	}
-	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build cmd/hq failed: %v (%s)", err, string(out))
-	}
+	binPath := sharedTestHQBinary(t)
 
 	wsRoot := t.TempDir()
 	vaultDir := filepath.Join(wsRoot, "local")

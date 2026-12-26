@@ -32,6 +32,8 @@ var backgroundReadOnlyVerbs = []string{
 	"offer stage",
 	// Layer B daemon research broker
 	"research",
+	// Live harness problem self-report (taint-isolated diagnostic sink)
+	"report-problem",
 }
 
 func backgroundReadOnlyVerbsCopy() []string {
@@ -81,6 +83,11 @@ func BuildBackgroundReadOnly(rec taint.Record) SessionPolicy {
 			allowedVerbs = intersectBackgroundReadOnlyVerbs(rec.Grant.AllowedHQVerbs)
 			if len(allowedVerbs) == 0 {
 				return BuildFailClosed("empty_background_read_only_verbs")
+			}
+			// Always retain the Ring-0 taint-isolated diagnostic sink (`report-problem`,
+			// capped at 3/session, zero egress) even for pre-upgrade or narrowed grants.
+			if !containsHQVerb(allowedVerbs, "report-problem") {
+				allowedVerbs = append(allowedVerbs, "report-problem")
 			}
 		}
 		g := *rec.Grant

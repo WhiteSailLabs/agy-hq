@@ -15,10 +15,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/approvals"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/routing"
 	"github.com/zjshen14/agy-hq/internal/store"
 )
+
+func init() {
+	approvals.RegisteredLSEnvProvider = func(vaultDir string) (string, string, string, bool) {
+		creds, ok := discoverLSCredentials(vaultDir)
+		if !ok || strings.TrimSpace(creds.RawAddress) == "" || strings.TrimSpace(creds.CSRFToken) == "" {
+			return "", "", "", false
+		}
+		return strings.TrimSpace(creds.RawAddress), strings.TrimSpace(creds.CSRFToken), strings.TrimSpace(creds.AgentAPIExe), true
+	}
+}
 
 var staticModelEnumMap = map[string]string{
 	"gemini-4-neon-xhigh":      "MODEL_PLACEHOLDER_M535",

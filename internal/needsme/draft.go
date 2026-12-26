@@ -27,38 +27,10 @@ type ReplyOfferSpec struct {
 }
 
 // IsNoReplyActor reports whether a canonical actor key (e.g., "gmail|comments-noreply@example.com"
-// or bare "no-reply@example.com") represents an automated/no-reply email address that cannot receive
-// meaningful human email replies. Non-email actors (no '@') always return false.
+// or bare "ticket-nobounce@example.com") represents an automated/no-reply/no-bounce email address
+// that cannot receive meaningful human email replies. Non-email actors (no '@') always return false.
 func IsNoReplyActor(actorKey string) bool {
-	s := strings.ToLower(strings.TrimSpace(actorKey))
-	if s == "" {
-		return false
-	}
-	// Strip canonical "<connector>|" prefix and optional "|repo:..." suffix from GuardrailActorKey.
-	if parts := strings.Split(s, "|"); len(parts) >= 2 {
-		s = strings.TrimSpace(parts[1])
-	}
-	local, _, hasAt := strings.Cut(s, "@")
-	if !hasAt || local == "" {
-		return false
-	}
-	switch local {
-	case "noreply", "no-reply", "no_reply", "donotreply", "do-not-reply", "do_not_reply",
-		"mailer-daemon", "postmaster", "bounce", "bounces", "notifications", "notification",
-		"automated", "auto-reply", "autoreply":
-		return true
-	}
-	for _, frag := range []string{"noreply", "no-reply", "no_reply", "donotreply", "do-not-reply", "[bot]"} {
-		if strings.Contains(local, frag) {
-			return true
-		}
-	}
-	for _, pref := range []string{"notifications+", "notification+", "mailer-daemon+", "bounce+", "bounces+"} {
-		if strings.HasPrefix(local, pref) {
-			return true
-		}
-	}
-	return false
+	return connector.IsAutomatedNoReplyEmail(actorKey)
 }
 
 // ResolveReplyOfferForItem resolves whether a specific outbox item is genuinely replyable

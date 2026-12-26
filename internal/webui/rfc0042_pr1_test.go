@@ -74,7 +74,8 @@ func TestRFC0042_PR1_ConfiguredLinkHostsAndRedirectorConfirm(t *testing.T) {
 
 func TestRFC0042_PR1_SSRNoDuplicateBodyKnownHostAndToggleFallback(t *testing.T) {
 	vaultDir := t.TempDir()
-	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	// loadState uses the live clock, so the ask must stay inside AskFreshWindow.
+	now := time.Now().UTC()
 
 	cfg := `console:
   link_rules:

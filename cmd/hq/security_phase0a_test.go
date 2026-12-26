@@ -16,11 +16,7 @@ import (
 
 func TestPhase0aCLISecurityGuards(t *testing.T) {
 	tmp := t.TempDir()
-	bin := filepath.Join(tmp, "hq")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build cmd/hq: %v (%s)", err, string(out))
-	}
+	bin := sharedTestHQBinary(t)
 	vaultDir := filepath.Join(tmp, "local")
 	if err := os.MkdirAll(filepath.Join(vaultDir, "memory"), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)

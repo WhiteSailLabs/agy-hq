@@ -4,10 +4,12 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/obs"
+	"github.com/zjshen14/agy-hq/internal/taint"
 	"github.com/zjshen14/agy-hq/internal/vault"
 )
 
@@ -24,6 +26,10 @@ type EvalSplitMetrics struct {
 	DenialRatePer100Turns float64 `json:"denialRatePer100Turns"`
 	MeanTokensPerTurn     float64 `json:"meanTokensPerTurn"`
 	MedianUncachedTokens  float64 `json:"medianUncachedTokens,omitempty"`
+	MaxTokensPerSession   int64   `json:"maxTokensPerSession"`
+	P95TokensPerSession   int64   `json:"p95TokensPerSession"`
+	P99TokensPerSession   int64   `json:"p99TokensPerSession"`
+	MaxTokensSessionID    string  `json:"maxTokensSessionId,omitempty"`
 }
 
 // MutationEvalDelta compares pre- vs. post-apply held-out telemetry for an applied RSI rule.
@@ -67,16 +73,26 @@ type EvalReport struct {
 }
 
 // IsHeldOutConversation deterministically assigns 50% of conversations to the Held-Out split
-// using SHA-256(convID)[0] & 1 == 1 so selection vs. validation never leak across runs.
+// using SHA-256(lowercase(convID))[0] & 1 == 1 so selection vs. validation never leak across runs.
 func IsHeldOutConversation(convID string) bool {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(convID)))
+	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(convID))))
 	return (sum[0] & 1) == 1
 }
 
 // Evaluate computes the deterministic 0-token held-out RSI evaluation report across journals,
-// token observability telemetry, hypotheses, and archive records.
+// token observability telemetry, hypotheses, and archive records as of the current UTC clock.
 func Evaluate(vaultDir string, since time.Duration) (*EvalReport, error) {
-	now := time.Now().UTC()
+	return EvaluateAt(vaultDir, since, time.Now().UTC())
+}
+
+// EvaluateAt computes the deterministic 0-token held-out RSI evaluation report as of an
+// explicit reference clock `now` (falling back to time.Now().UTC() when zero).
+func EvaluateAt(vaultDir string, since time.Duration, now time.Time) (*EvalReport, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
 	if since <= 0 {
 		since = 14 * 24 * time.Hour
 	}
@@ -90,17 +106,34 @@ func Evaluate(vaultDir string, since time.Duration) (*EvalReport, error) {
 	vaultSkills := listInstalledVaultSkillSlugs(vaultDir)
 
 	type turnSample struct {
-		ts      time.Time
-		convID  string
-		heldOut bool
-		skill   string
-		errors  int
-		denials int
-		tokens  int64
+		ts               time.Time
+		convID           string
+		heldOut          bool
+		skill            string
+		errors           int
+		denials          int
+		tokens           int64
+		turnUncachedToks int64
+		journalToks      int64
 	}
 	var samples []turnSample
-	selConvs := make(map[string]bool)
-	heldConvs := make(map[string]bool)
+	selConvs := make(map[string]int64)
+	heldConvs := make(map[string]int64)
+
+	taintChecker := taint.NewBatchChecker(vaultDir)
+	taintCache := make(map[string]bool)
+	isLedgerTainted := func(rawCID, normCID string) bool {
+		if normCID == "" {
+			return false
+		}
+		if v, ok := taintCache[normCID]; ok {
+			return v
+		}
+		v := taintChecker.IsTainted(rawCID)
+		taintCache[normCID] = v
+		return v
+	}
+	taintedConvs := make(map[string]bool)
 
 	var sel, held EvalSplitMetrics
 	var selTokSum, heldTokSum int64
@@ -108,11 +141,13 @@ func Evaluate(vaultDir string, since time.Duration) (*EvalReport, error) {
 	var selUncached, heldUncached []int64
 
 	_ = vault.WalkJournals(vaultDir, cutoff, true, func(_ string, rec vault.JournalRecord) bool {
-		if rec.TaintedSession {
+		rawCID := strings.TrimSpace(rec.ConversationID)
+		cid := strings.ToLower(rawCID)
+		if cid == "" {
 			return true
 		}
-		cid := strings.TrimSpace(rec.ConversationID)
-		if cid == "" {
+		if taintedConvs[cid] || rec.TaintedSession || isLedgerTainted(rawCID, cid) {
+			taintedConvs[cid] = true
 			return true
 		}
 		ts, _ := time.Parse(time.RFC3339, rec.Timestamp)
@@ -127,47 +162,70 @@ func Evaluate(vaultDir string, since time.Duration) (*EvalReport, error) {
 			skill = inferSkillOrPkg(rec.UserPrompt+" "+rec.ResponseSummary, rec.FilesModified, vaultSkills)
 		}
 		samples = append(samples, turnSample{
-			ts:      ts,
-			convID:  cid,
-			heldOut: isHeld,
-			skill:   skill,
-			errors:  errs,
-			denials: rec.PreToolDenials,
-			tokens:  toks,
+			ts:               ts,
+			convID:           cid,
+			heldOut:          isHeld,
+			skill:            skill,
+			errors:           errs,
+			denials:          rec.PreToolDenials,
+			tokens:           toks,
+			turnUncachedToks: rec.TurnUncachedTokens,
+			journalToks:      journalTurnTokens(rec),
 		})
-		if isHeld {
-			heldConvs[cid] = true
-			held.Turns++
-			held.TotalErrors += errs
-			if errs > 0 {
-				held.ErrorTurns++
-			}
-			held.PreToolDenials += rec.PreToolDenials
-			if toks > 0 {
-				heldTokSum += toks
-				heldTokTurns++
-			}
-			if rec.TurnUncachedTokens > 0 {
-				heldUncached = append(heldUncached, rec.TurnUncachedTokens)
-			}
-		} else {
-			selConvs[cid] = true
-			sel.Turns++
-			sel.TotalErrors += errs
-			if errs > 0 {
-				sel.ErrorTurns++
-			}
-			sel.PreToolDenials += rec.PreToolDenials
-			if toks > 0 {
-				selTokSum += toks
-				selTokTurns++
-			}
-			if rec.TurnUncachedTokens > 0 {
-				selUncached = append(selUncached, rec.TurnUncachedTokens)
-			}
-		}
 		return true
 	})
+
+	// Evict any earlier untainted turns belonging to sessions marked tainted on a later turn.
+	filteredSamples := samples[:0]
+	for _, s := range samples {
+		if taintedConvs[s.convID] {
+			continue
+		}
+		filteredSamples = append(filteredSamples, s)
+		if s.heldOut {
+			heldConvs[s.convID] += s.journalToks
+			held.Turns++
+			held.TotalErrors += s.errors
+			if s.errors > 0 {
+				held.ErrorTurns++
+			}
+			held.PreToolDenials += s.denials
+			if s.tokens > 0 {
+				heldTokSum += s.tokens
+				heldTokTurns++
+			}
+			if s.turnUncachedToks > 0 {
+				heldUncached = append(heldUncached, s.turnUncachedToks)
+			}
+		} else {
+			selConvs[s.convID] += s.journalToks
+			sel.Turns++
+			sel.TotalErrors += s.errors
+			if s.errors > 0 {
+				sel.ErrorTurns++
+			}
+			sel.PreToolDenials += s.denials
+			if s.tokens > 0 {
+				selTokSum += s.tokens
+				selTokTurns++
+			}
+			if s.turnUncachedToks > 0 {
+				selUncached = append(selUncached, s.turnUncachedToks)
+			}
+		}
+	}
+	samples = filteredSamples
+
+	for cid := range selConvs {
+		if wTok := conversationWindowGrossTokens(obsIdx, cid, cutoff); wTok > 0 {
+			selConvs[cid] = wTok
+		}
+	}
+	for cid := range heldConvs {
+		if wTok := conversationWindowGrossTokens(obsIdx, cid, cutoff); wTok > 0 {
+			heldConvs[cid] = wTok
+		}
+	}
 
 	sel.Conversations = len(selConvs)
 	held.Conversations = len(heldConvs)
@@ -193,6 +251,8 @@ func Evaluate(vaultDir string, since time.Duration) (*EvalReport, error) {
 	if len(heldUncached) > 0 {
 		held.MedianUncachedTokens = roundEval2(medianInt64(heldUncached))
 	}
+	populateSessionTokenTail(&sel, selConvs)
+	populateSessionTokenTail(&held, heldConvs)
 
 	// Funnel metrics
 	obsList, _ := LoadObservations(vaultDir)
@@ -319,4 +379,80 @@ func targetSkillFromFiles(targetFiles []string) string {
 
 func roundEval2(v float64) float64 {
 	return math.Round(v*100) / 100
+}
+
+func journalTurnTokens(rec vault.JournalRecord) int64 {
+	if rec.TurnGrossTokens > 0 {
+		return rec.TurnGrossTokens
+	}
+	if rec.TurnUncachedTokens > 0 {
+		return rec.TurnUncachedTokens
+	}
+	return 0
+}
+
+func conversationWindowGrossTokens(obsIdx *obs.ObsIndex, normCID string, cutoff time.Time) int64 {
+	if obsIdx == nil || normCID == "" {
+		return 0
+	}
+	cm, ok := obsIdx.Conversations[normCID]
+	if !ok {
+		return 0
+	}
+	var sum int64
+	for _, t := range cm.Turns {
+		ts := obs.TurnEffectiveTime(t)
+		if !cutoff.IsZero() && (ts.IsZero() || ts.Before(cutoff)) {
+			continue
+		}
+		tok := t.GrossTokens
+		if tok <= 0 {
+			tok = t.InputTokens + t.CacheReadTokens + t.OutputTokens
+		}
+		if tok > 0 {
+			sum += tok
+		}
+	}
+	return sum
+}
+
+func populateSessionTokenTail(m *EvalSplitMetrics, convTokens map[string]int64) {
+	if len(convTokens) == 0 {
+		return
+	}
+	totals := make([]int64, 0, len(convTokens))
+	var maxTok int64
+	var maxCID string
+	for cid, toks := range convTokens {
+		if toks < 0 {
+			toks = 0
+		}
+		totals = append(totals, toks)
+		if toks > 0 && (toks > maxTok || (toks == maxTok && (maxCID == "" || cid < maxCID))) {
+			maxTok = toks
+			maxCID = cid
+		}
+	}
+	if maxTok <= 0 {
+		return
+	}
+	slices.Sort(totals)
+	m.MaxTokensPerSession = maxTok
+	m.MaxTokensSessionID = maxCID
+	m.P95TokensPerSession = nearestRankPercentile(totals, 95)
+	m.P99TokensPerSession = nearestRankPercentile(totals, 99)
+}
+
+func nearestRankPercentile(sorted []int64, p int) int64 {
+	if len(sorted) == 0 {
+		return 0
+	}
+	idx := int((int64(p)*int64(len(sorted))+99)/100 - 1)
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(sorted) {
+		idx = len(sorted) - 1
+	}
+	return sorted[idx]
 }

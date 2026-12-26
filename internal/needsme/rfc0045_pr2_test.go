@@ -153,6 +153,34 @@ func TestRFC0045DirectApproveEligibleTargetRecipientsFullBodyAndContextUpdated(t
 		t.Fatalf("empty TargetThreadKey must disable DirectApproveEligible")
 	}
 
+	// Missing explicit recipient metadata on reply/send_reply offer (falling back Target to "gmail · work")
+	// MUST disable DirectApproveEligible and fall back primary button label to "Approve" (never 1-click "Send reply").
+	noRecip := baseOffer
+	noRecip.TargetConnector = "gmail"
+	noRecip.TargetAccount = "work"
+	noRecip.Metadata = map[string]string{
+		"action":       "reply",
+		"deliveryMode": "direct_send",
+		"bodyPreview":  "Hi, confirmed!",
+	}
+	scNoRecip := buildSignCard(vaultDir, noRecip, nil, nil, now)
+	if scNoRecip.Target != "gmail · work" {
+		t.Fatalf("expected display Target fallback 'gmail · work', got %q", scNoRecip.Target)
+	}
+	if scNoRecip.DirectApproveEligible {
+		t.Fatalf("reply offer without explicit recipients must NOT be DirectApproveEligible")
+	}
+	if scNoRecip.Actions[0].Label != "Approve" {
+		t.Fatalf("reply offer without explicit recipients must NOT show 'Send reply', got %q", scNoRecip.Actions[0].Label)
+	}
+
+	// Automated no-bounce / noreply email actors are non-replyable.
+	for _, actor := range []string{"gmail|ticket-nobounce@example.com", "no-bounce@example.org", "alerts-no_bounce@example.net"} {
+		if !IsNoReplyActor(actor) {
+			t.Fatalf("expected IsNoReplyActor(%q) == true", actor)
+		}
+	}
+
 	// gchat_send with existing threadId -> eligible ("Send message"); without threadId (new room message) -> NOT eligible.
 	gcThread := approvals.Proposal{
 		ID:         "prop-gc-1",

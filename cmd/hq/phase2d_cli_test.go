@@ -16,10 +16,7 @@ import (
 
 func TestPhase2DSidecarFastPathWatchOutboxIDAndBundleBin(t *testing.T) {
 	tmp := t.TempDir()
-	bin := filepath.Join(tmp, "hq")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v (%s)", err, string(out))
-	}
+	bin := sharedTestHQBinary(t)
 	missingVault := filepath.Join(tmp, "never-created-vault")
 	runEnv := func(extra ...string) []string {
 		var env []string

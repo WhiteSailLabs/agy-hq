@@ -1013,7 +1013,7 @@ func handlePreparedDraftReply(vaultDir, csrfToken string) http.HandlerFunc {
 		} else {
 			prompt.WriteString("2. Optionally check relevant owner memory/rules (`hq memory search`, `read_file`) and, if the thread cites a linked issue, PR, CL, or doc covered by an installed verb (`hq research --list`), run bounded `hq research <verb-id> -- <args>` to verify current status before drafting.\n")
 		}
-		fmt.Fprintf(&prompt, "3. Stage exactly one offer via `hq offer stage --connector=%s --account=%s --action=%s --thread=%s --summary=\"...\" --body=\"...\"`.\n", conn, acct, offerSpec.Action, tk)
+		fmt.Fprintf(&prompt, "3. Stage exactly one offer via `hq offer stage --item=%s --summary=\"...\" --body=\"...\"` (Ring-0 resolves connector, thread, action, and authenticated reply-sender target; if the thread is automated/no-reply or ambiguous, exit cleanly without staging).\n", it.ID)
 		prompt.WriteString("4. Do NOT call `hq watch ack`, `hq outbox add`, or `hq outbox settle` — Ring-0 links and acks automatically. If you cannot safely draft, exit cleanly without staging.\n")
 		if direction != "" {
 			prompt.WriteString("\nOwner direction (follow strictly):\n")

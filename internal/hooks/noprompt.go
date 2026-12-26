@@ -89,6 +89,8 @@ func isAllowedSleepConsolidateHQArgv(argv []string) bool {
 	switch verb {
 	case "status":
 		return sub == ""
+	case "report-problem":
+		return true
 	case "dispatch":
 		return sub == "resolve"
 	case "memory":

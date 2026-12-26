@@ -564,10 +564,11 @@ func turnErrorCount(rec vault.JournalRecord) int {
 }
 
 func conversationGrossTokens(obsIdx *obs.ObsIndex, convID string) int64 {
-	if obsIdx == nil || convID == "" {
+	normCID := strings.ToLower(strings.TrimSpace(convID))
+	if obsIdx == nil || normCID == "" {
 		return 0
 	}
-	if cm, ok := obsIdx.Conversations[convID]; ok {
+	if cm, ok := obsIdx.Conversations[normCID]; ok {
 		if cm.Self.GrossTokens > 0 {
 			return cm.Self.GrossTokens
 		}
@@ -1294,7 +1295,7 @@ func mineTranscriptSteps(
 
 	if !tainted {
 		forEachCleanExitLoop(steps, 8, 3, func(s transcript.Step, sig string, wasted int) {
-			skill := inferSkillForStep(s.ToolName, s.CmdLine, s.TargetPath, s.Content, turnFiles, defaultSkill, vaultSkills)
+			skill := inferSkillForStep(s.ToolName, s.CmdLine, s.TargetPath, "", turnFiles, defaultSkill, vaultSkills)
 			observedFPs[computeFingerprint(FrictionWorkflowBloat, skill, s.ToolName, sig)] = true
 			upsert(FrictionWorkflowBloat, FaultWorkerACIOrSkill, skill, s.ToolName, sig,
 				"Repeated successful action without observable progress", "Bound retries or wait for a state change.", "auto_mined", wasted,
@@ -1420,121 +1421,132 @@ func inferSkillForStep(toolName, cmdLine, targetPath, content string, turnFiles 
 
 // Only explicit state transitions indicate progress. Timestamps, PIDs, duration
 // headers and other changing output are neither compared nor persisted.
-var loopState = regexp.MustCompile(`(?im)^\s*(?:status:\s*)?(pending|running|queued|ready|completed|success|failed)\s*$`)
+var (
+	loopTiming     = regexp.MustCompile(`(?im)^[ \t]*(?:Created At|Completed At|Duration):[^\n]*\n?|\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)`)
+	loopSleep      = regexp.MustCompile(`^(?:sleep [0-9.]+[smhd]? *(?:&&|;) *)+|(?: *(?:&&|;) *sleep [0-9.]+[smhd]?)+$`)
+	waitOnly       = regexp.MustCompile(`^sleep [0-9.]+[smhd]?$`)
+	loopCredential = regexp.MustCompile(`(?i)(?:\b(?:[\w-]*(?:token|secret|password|passwd|api[_-]?key)|authorization|bearer|basic)\b["']?\s*[:= ]|(?:^| )-u |://[^/\s]+@)`)
+)
 
-// forEachCleanExitLoop counts retries in overlapping windows once per action.
-// Planner copies and UI updates do not consume slots. A sleep consumes a slot
-// but is not itself a poll. Mutations and recovery start fresh windows.
+// loopAction keeps exact argument identity separate from the human-readable pattern.
+func loopAction(s transcript.Step) (key, pattern string, reset bool) {
+	switch s.ToolName {
+	case "run_command":
+		raw := strings.Join(strings.Fields(s.CmdLine), " ")
+		if waitOnly.MatchString(raw) {
+			return "", "", false
+		}
+		pattern = strings.TrimSpace(loopSleep.ReplaceAllString(raw, ""))
+		if pattern == "" || transcript.HasCommandExitNonZeroLine(s.Content) {
+			return "", "", true
+		}
+		for line := range strings.SplitSeq(s.Content, "\n") {
+			if strings.TrimSuffix(strings.TrimSpace(line), ".") == "Command exited with code 0" {
+				return s.ToolName + "\x00" + pattern, pattern, false
+			}
+		}
+		return "", "", true
+	case "manage_task":
+		var args struct{ Action string }
+		if json.Unmarshal([]byte(s.ArgsKey), &args) != nil || !strings.EqualFold(args.Action, "status") {
+			return "", "", true
+		}
+	case "read_file", "view_file", "grep_search", "find_by_name", "list_dir", "search_web":
+	default:
+		return "", "", true
+	}
+	id := s.ArgsKey
+	if id == "" {
+		id = s.TargetPath
+	}
+	if id == "" {
+		return "", "", false
+	}
+	pattern = s.TargetPath
+	if pattern == "" {
+		pattern = s.ToolName
+	}
+	return s.ToolName + "\x00" + id, pattern, false
+}
+
+// Retire a stable sequence once its last hit leaves the window. A change
+// before then cancels only that action, even when other polls are interleaved.
 func forEachCleanExitLoop(steps []transcript.Step, window, minimum int, emit func(transcript.Step, string, int)) {
 	if minimum < 2 || window < minimum {
 		return
 	}
-	type action struct {
-		step    transcript.Step
-		pattern string
-		wasted  int
-		last    int
+	type series struct {
+		step         transcript.Step
+		pattern      string
+		digest       [32]byte
+		hits         []int
+		last, wasted int
 	}
-	type hit struct {
-		key             string
-		pos             int
-		state, stepPath string
-	}
-	var recent []hit
-	var ordered []*action
-	events := map[string]*action{}
-	flush := func() {
-		for _, a := range ordered {
-			emit(a.step, a.pattern, a.wasted)
+	active := map[string]*series{}
+	totals := map[string]*series{}
+	retire := func(key string, a *series) {
+		if a.wasted > 0 {
+			if prev := totals[key]; prev != nil {
+				prev.wasted += a.wasted
+			} else {
+				totals[key] = a
+			}
 		}
-		clear(events)
-		ordered = ordered[:0]
-		recent = recent[:0]
+		delete(active, key)
 	}
 	pos := 0
 	for _, s := range steps {
 		if s.Type == "PLANNER_RESPONSE" || s.ToolName == "update_focus" || s.ToolName == "update_steps" {
 			continue
 		}
-		if s.Type == "USER_INPUT" || s.IsError || s.IsDenial || s.Transient || strings.EqualFold(s.Status, "ERROR") {
-			flush()
-			continue
-		}
-		if s.ToolName == "" {
+		reset := s.Type == "USER_INPUT" || s.IsError || s.IsDenial || s.Transient || strings.EqualFold(s.Status, "ERROR")
+		if !reset && s.ToolName == "" {
 			continue
 		}
 		pos++
-		for len(recent) > 0 && pos-recent[0].pos >= window {
-			recent = recent[1:]
+		key, pattern, boundary := loopAction(s)
+		for k, a := range active {
+			if reset || boundary || pos-a.hits[len(a.hits)-1] >= window {
+				retire(k, a)
+			}
 		}
-		pattern := strings.TrimSpace(s.CmdLine)
-		switch s.ToolName {
-		case "run_command":
-			clean := false
-			for line := range strings.SplitSeq(s.Content, "\n") {
-				if strings.TrimSuffix(strings.TrimSpace(line), ".") == "Command exited with code 0" {
-					clean = true
-					break
+		if reset || boundary || key == "" {
+			continue
+		}
+		// Preserve JSON and tabular statuses, ignoring only timing noise.
+		digest := sha256.Sum256([]byte(strings.TrimSpace(loopTiming.ReplaceAllString(s.Content, ""))))
+		a := active[key]
+		if a == nil || a.digest != digest || a.step.TargetPath != s.TargetPath {
+			a = &series{step: s, pattern: pattern, digest: digest}
+			active[key] = a
+		}
+		for len(a.hits) > 0 && pos-a.hits[0] >= window {
+			a.hits = a.hits[1:]
+		}
+		a.hits = append(a.hits, pos)
+		if len(a.hits) >= minimum {
+			for _, hit := range a.hits[1:] {
+				if hit > a.last {
+					a.wasted++
 				}
 			}
-			if !clean || pattern == "" || transcript.HasCommandExitNonZeroLine(s.Content) || isDevTDDOrBenignNoMatch(pattern, s.Content) {
-				flush()
-				continue
-			}
-			if strings.HasPrefix(pattern, "sleep ") {
-				continue
-			}
-		case "read_file", "view_file", "grep_search", "find_by_name":
-			if pattern == "" {
-				pattern = s.TargetPath
-			}
-			if pattern == "" {
-				flush()
-				continue
-			}
-		default:
-			flush()
-			continue
+			a.last = pos
 		}
-		key := computeFingerprint(FrictionWorkflowBloat, "", s.ToolName, pattern)
-		state := strings.ToLower(strings.TrimSpace(loopState.FindString(s.Content)))
-		for _, prev := range recent {
-			sameAction := prev.key == key
-			newTarget := (sameAction || (s.TargetPath != "" && prev.stepPath != "")) && prev.stepPath != s.TargetPath
-			changedState := sameAction && prev.state != "" && state != "" && prev.state != state
-			if newTarget || changedState {
-				flush()
-				break
-			}
-		}
-		recent = append(recent, hit{key: key, pos: pos, state: state, stepPath: s.TargetPath})
-		count := 0
-		for _, h := range recent {
-			if h.key == key {
-				count++
-			}
-		}
-		if count < minimum {
-			continue
-		}
-		a := events[key]
-		if a == nil {
-			a = &action{step: s, pattern: pattern}
-			events[key] = a
-			ordered = append(ordered, a)
-		}
-		// Only count retries not already charged to a previous qualifying window.
-		first := true
-		for _, h := range recent {
-			if h.key != key {
-				continue
-			}
-			if !first && h.pos > a.last {
-				a.wasted++
-			}
-			first = false
-		}
-		a.last = pos
 	}
-	flush()
+	for k, a := range active {
+		retire(k, a)
+	}
+	keys := make([]string, 0, len(totals))
+	for k := range totals {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		a := totals[k]
+		pattern := redact.ScrubForUntrustedOutput("", a.pattern)
+		if loopCredential.MatchString(pattern) {
+			pattern = "[REDACTED]"
+		}
+		emit(a.step, pattern, a.wasted)
+	}
 }

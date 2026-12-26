@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/zjshen14/agy-hq/internal/events"
+	"github.com/zjshen14/agy-hq/internal/findings"
 	"github.com/zjshen14/agy-hq/internal/redact"
 	"github.com/zjshen14/agy-hq/internal/store"
 )
@@ -136,14 +137,67 @@ func (p Proposal) IsExpired(now time.Time) bool {
 	return now.After(t)
 }
 
+const (
+	// OutcomeSucceeded marks an approved proposal whose deterministic command exited 0.
+	OutcomeSucceeded = "succeeded"
+	// OutcomeFailed marks an approved proposal whose deterministic command failed cleanly (non-zero exit).
+	OutcomeFailed = "failed"
+	// OutcomeUnknown marks an approved proposal whose execution timed out (remote side effect may have landed;
+	// requires reconciliation before re-drafting or re-sending to prevent double-send).
+	OutcomeUnknown = "unknown"
+)
+
 // InterventionRecord logs an approved, rejected, or expired proposal in local/memory/interventions.jsonl.
 type InterventionRecord struct {
 	Timestamp string   `json:"timestamp"`
 	Decision  string   `json:"decision"`
+	Outcome   string   `json:"outcome,omitempty"`
+	Source    string   `json:"source,omitempty"`
 	Dismissed bool     `json:"dismissed,omitempty"`
 	Proposal  Proposal `json:"proposal"`
 	Output    string   `json:"output,omitempty"`
 	Error     string   `json:"error,omitempty"`
+}
+
+// NormalizeIntervention populates Outcome canonically for both v2 records and legacy records
+// (where failed or timed-out executions were historically written with Decision="approved" + Error!="").
+func NormalizeIntervention(rec InterventionRecord) InterventionRecord {
+	out := strings.ToLower(strings.TrimSpace(rec.Outcome))
+	dec := strings.ToLower(strings.TrimSpace(rec.Decision))
+	if out == "" {
+		switch dec {
+		case "approved":
+			errLow := strings.ToLower(strings.TrimSpace(rec.Error))
+			if errLow == "" {
+				out = OutcomeSucceeded
+			} else if strings.Contains(errLow, "timed out") || strings.Contains(errLow, "deadline exceeded") {
+				out = OutcomeUnknown
+			} else {
+				out = OutcomeFailed
+			}
+		case "execution_failed", "failed":
+			out = OutcomeFailed
+		case "execution_unknown":
+			out = OutcomeUnknown
+		}
+	}
+	rec.Outcome = out
+	return rec
+}
+
+// ExecutionSucceeded reports whether the proposal was approved and executed cleanly to exit 0.
+func (r InterventionRecord) ExecutionSucceeded() bool {
+	return NormalizeIntervention(r).Outcome == OutcomeSucceeded
+}
+
+// ExecutionFailed reports whether an approved proposal failed cleanly without delivery uncertainty.
+func (r InterventionRecord) ExecutionFailed() bool {
+	return NormalizeIntervention(r).Outcome == OutcomeFailed
+}
+
+// ExecutionUnknown reports whether an approved proposal timed out with uncertain remote delivery.
+func (r InterventionRecord) ExecutionUnknown() bool {
+	return NormalizeIntervention(r).Outcome == OutcomeUnknown
 }
 
 func generateID() string {
@@ -742,10 +796,16 @@ func SanitizedApprovalEnv(vaultDir string) []string {
 // (using CommandArgv without sh -c when available and a scrubbed environment), logs to interventions.jsonl,
 // and enqueues a continuation event if ResumeOnDecide is enabled.
 func ApproveProposal(vaultDir, id, shaPrefix string) (string, error) {
-	return approveProposalInternal(vaultDir, id, shaPrefix, false)
+	return approveProposalInternal(vaultDir, id, shaPrefix, false, "cli")
 }
 
-func approveProposalInternal(vaultDir, id, shaInput string, requireExactFullSHA bool) (string, error) {
+// ApproveProposalWithSource behaves like ApproveProposal and records the approval surface source
+// (e.g. "cli", "desktop_console", "mobile:<deviceId>", "channel_callback", "daemon_pulse").
+func ApproveProposalWithSource(vaultDir, id, shaPrefix, source string) (string, error) {
+	return approveProposalInternal(vaultDir, id, shaPrefix, false, source)
+}
+
+func approveProposalInternal(vaultDir, id, shaInput string, requireExactFullSHA bool, source string) (string, error) {
 	id = strings.TrimSpace(id)
 	if err := ValidateProposalID(id); err != nil {
 		return "", fmt.Errorf("%w: %v", ErrInvalidApprovalRequest, err)
@@ -803,7 +863,7 @@ func approveProposalInternal(vaultDir, id, shaInput string, requireExactFullSHA 
 		}
 	}
 
-	return executeClaimedProposal(vaultDir, prop, verifiedPayload, needsPayloadPipe, now)
+	return executeClaimedProposal(vaultDir, prop, verifiedPayload, needsPayloadPipe, source, now)
 }
 
 func proposalUsesPayloadFile(argv []string) bool {
@@ -873,13 +933,15 @@ func readAndConsumeVerifiedPayload(vaultDir string, prop Proposal) ([]byte, erro
 // executeClaimedProposal runs apply preconditions, executes the claimed proposal deterministically
 // (piping verifiedPayload over /dev/fd/3 when needed), records the intervention audit entry, and
 // enqueues ResumeOnDecide continuations when requested.
-func executeClaimedProposal(vaultDir string, prop Proposal, verifiedPayload []byte, needsPayloadPipe bool, now time.Time) (string, error) {
+func executeClaimedProposal(vaultDir string, prop Proposal, verifiedPayload []byte, needsPayloadPipe bool, source string, now time.Time) (string, error) {
+	source = strings.TrimSpace(source)
 	if RegisteredApplyPrecondition != nil {
 		if preErr := RegisteredApplyPrecondition(vaultDir, prop); preErr != nil {
 			prop.Status = "stale_conflict"
 			appendIntervention(vaultDir, InterventionRecord{
 				Timestamp: now.Format(time.RFC3339),
 				Decision:  "stale_conflict",
+				Source:    source,
 				Proposal:  prop,
 				Error:     preErr.Error(),
 			})
@@ -892,7 +954,16 @@ func executeClaimedProposal(vaultDir string, prop Proposal, verifiedPayload []by
 
 	var cmd *exec.Cmd
 	var pipeReader *os.File
-	if len(prop.CommandArgv) > 0 && strings.TrimSpace(prop.CommandArgv[0]) != "" {
+	if binTok, apiArgs, unsetVars, isAgentAPI := parseStrictAgentAPIProposal(prop); isAgentAPI {
+		var rawAddr, csrfTok, agentAPIExe string
+		hasLS := false
+		if RegisteredLSEnvProvider != nil {
+			rawAddr, csrfTok, agentAPIExe, hasLS = RegisteredLSEnvProvider(vaultDir)
+		}
+		binPath := resolveAgentAPIExecPath(binTok, agentAPIExe)
+		cmd = exec.CommandContext(execCtx, binPath, apiArgs...)
+		cmd.Env = buildAgentAPIApprovalEnv(vaultDir, unsetVars, rawAddr, csrfTok, agentAPIExe, hasLS)
+	} else if len(prop.CommandArgv) > 0 && strings.TrimSpace(prop.CommandArgv[0]) != "" {
 		argv := append([]string(nil), prop.CommandArgv...)
 		if needsPayloadPipe {
 			pr, pw, pErr := os.Pipe()
@@ -913,13 +984,14 @@ func executeClaimedProposal(vaultDir string, prop Proposal, verifiedPayload []by
 		if pipeReader != nil {
 			cmd.ExtraFiles = []*os.File{pipeReader}
 		}
+		cmd.Env = SanitizedApprovalEnv(vaultDir)
 	} else {
 		cmd = exec.CommandContext(execCtx, "sh", "-c", prop.Command)
+		cmd.Env = SanitizedApprovalEnv(vaultDir)
 	}
 	if prop.WorkDir != "" {
 		cmd.Dir = prop.WorkDir
 	}
-	cmd.Env = SanitizedApprovalEnv(vaultDir)
 	if shouldMintWorkspaceExecCap(prop) {
 		execID, execTok, execCapPath, capErr := mintWorkspaceExecCap(vaultDir, prop, defaultApprovalExecTimeout+30*time.Second)
 		if capErr != nil {
@@ -933,7 +1005,8 @@ func executeClaimedProposal(vaultDir string, prop Proposal, verifiedPayload []by
 	}
 
 	outBytes, execErr := cmd.CombinedOutput()
-	if errors.Is(execCtx.Err(), context.DeadlineExceeded) {
+	timedOut := errors.Is(execCtx.Err(), context.DeadlineExceeded)
+	if timedOut {
 		execErr = fmt.Errorf("command timed out after %s: %w", defaultApprovalExecTimeout, execCtx.Err())
 	}
 	if pipeReader != nil {
@@ -942,10 +1015,24 @@ func executeClaimedProposal(vaultDir string, prop Proposal, verifiedPayload []by
 	cleanupForwardTempDir(prop)
 	output := string(outBytes)
 
-	prop.Status = "approved"
+	decision := "approved"
+	outcome := OutcomeSucceeded
+	if timedOut {
+		prop.Status = "unknown"
+		decision = "execution_unknown"
+		outcome = OutcomeUnknown
+	} else if execErr != nil {
+		prop.Status = "failed"
+		decision = "execution_failed"
+		outcome = OutcomeFailed
+	} else {
+		prop.Status = "approved"
+	}
 	rec := InterventionRecord{
 		Timestamp: now.Format(time.RFC3339),
-		Decision:  "approved",
+		Decision:  decision,
+		Outcome:   outcome,
+		Source:    source,
 		Proposal:  prop,
 		Output:    output,
 	}
@@ -954,16 +1041,44 @@ func executeClaimedProposal(vaultDir string, prop Proposal, verifiedPayload []by
 	}
 	appendIntervention(vaultDir, rec)
 
+	if execErr != nil {
+		cat := findings.CategoryApprovalFailed
+		if timedOut {
+			cat = findings.CategoryApprovalTimeout
+		}
+		comp := strings.TrimSpace(prop.ActionType)
+		if strings.TrimSpace(prop.TargetConnector) != "" {
+			comp = "connector:" + strings.TrimSpace(prop.TargetConnector)
+		}
+		sum := fmt.Sprintf("Approved proposal %s failed: %v", prop.ID, execErr)
+		if trimmedOut := strings.TrimSpace(output); trimmedOut != "" {
+			sum += " — " + trimmedOut
+		}
+		_, _ = findings.Record(vaultDir, findings.RecordInput{
+			Producer:       findings.ProducerHost,
+			Category:       cat,
+			Severity:       findings.SeverityCritical,
+			Component:      comp,
+			RuleID:         strings.TrimSpace(prop.Metadata["action"]),
+			Skill:          prop.OriginSkill,
+			Source:         source,
+			Summary:        sum,
+			ConversationID: prop.ConversationID,
+			Now:            now,
+		})
+	}
+
 	if prop.ResumeOnDecide && strings.TrimSpace(prop.ConversationID) != "" {
-		enqueueApprovalDecisionEvent(vaultDir, prop, "approved", output, execErr, now)
+		enqueueApprovalDecisionEvent(vaultDir, prop, decision, output, execErr, now)
 	}
 	return output, execErr
 }
 
-// RejectOptions configures rejection reason and optional suppression of LLM resumption events (`--dismiss` / `--no-resume`).
+// RejectOptions configures rejection reason, audit source, and optional suppression of LLM resumption events (`--dismiss` / `--no-resume`).
 type RejectOptions struct {
 	Reason         string
 	SuppressResume bool
+	Source         string
 }
 
 // RejectProposalWithOptions atomically claims and removes the proposal from pending/, logs the rejection to interventions.jsonl,
@@ -1004,6 +1119,7 @@ func RejectProposalWithOptions(vaultDir, id string, opts RejectOptions) error {
 	rec := InterventionRecord{
 		Timestamp: now.Format(time.RFC3339),
 		Decision:  "rejected",
+		Source:    strings.TrimSpace(opts.Source),
 		Dismissed: opts.SuppressResume,
 		Proposal:  prop,
 		Output:    reason,
@@ -1078,8 +1194,14 @@ func enqueueApprovalDecisionEvent(vaultDir string, prop Proposal, decision, deta
 		snippet = string(runes[:600]) + "..."
 	}
 	var prompt strings.Builder
-	if decision == "approved" {
-		prompt.WriteString(fmt.Sprintf("[Deferred Proposal Approved & Executed: `%s` (%s)]\n", prop.ID, prop.ActionType))
+	if decision == "approved" || decision == "execution_failed" || decision == "execution_unknown" {
+		if decision == "execution_unknown" {
+			prompt.WriteString(fmt.Sprintf("[Deferred Proposal Timed Out — Delivery Uncertain: `%s` (%s)]\n", prop.ID, prop.ActionType))
+		} else if decision == "execution_failed" {
+			prompt.WriteString(fmt.Sprintf("[Deferred Proposal Approved but Execution Failed: `%s` (%s)]\n", prop.ID, prop.ActionType))
+		} else {
+			prompt.WriteString(fmt.Sprintf("[Deferred Proposal Approved & Executed: `%s` (%s)]\n", prop.ID, prop.ActionType))
+		}
 		prompt.WriteString(fmt.Sprintf("- Summary: %s\n", prop.Summary))
 		if execErr != nil {
 			prompt.WriteString(fmt.Sprintf("- Execution Error: %v\n", execErr))
@@ -1108,8 +1230,13 @@ func enqueueApprovalDecisionEvent(vaultDir string, prop Proposal, decision, deta
 	}
 
 	decisionLabel := "Rejected"
-	if decision == "approved" {
+	switch decision {
+	case "approved":
 		decisionLabel = "Approved"
+	case "execution_failed":
+		decisionLabel = "Execution Failed"
+	case "execution_unknown":
+		decisionLabel = "Execution Unknown (Timeout)"
 	}
 	_, _, _ = events.Enqueue(vaultDir, events.Event{
 		Source:    "approval_decided",
@@ -1155,7 +1282,7 @@ func LoadInterventions(vaultDir string) ([]InterventionRecord, error) {
 		if len(line) > 0 {
 			var rec InterventionRecord
 			if json.Unmarshal(line, &rec) == nil {
-				out = append(out, rec)
+				out = append(out, NormalizeIntervention(rec))
 			}
 		}
 		if rErr != nil {

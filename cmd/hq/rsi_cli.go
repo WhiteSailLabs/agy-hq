@@ -13,6 +13,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
+	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/proactive"
 	"github.com/zjshen14/agy-hq/internal/rsi"
 	"github.com/zjshen14/agy-hq/internal/vault"
@@ -335,10 +336,8 @@ func runRSICLI(rootDir, vaultDir string, args []string) {
 			return
 		}
 		fmt.Printf("RSI Held-Out Ratchet Evaluation (since %s)\n", rep.Since)
-		fmt.Printf("  Selection Split: %d convs · %d turns · %.1f err/100t · %.0f tok/turn\n",
-			rep.Selection.Conversations, rep.Selection.Turns, rep.Selection.ErrorRatePer100Turns, rep.Selection.MeanTokensPerTurn)
-		fmt.Printf("  Held-Out Split:  %d convs · %d turns · %.1f err/100t · %.0f tok/turn\n",
-			rep.HeldOut.Conversations, rep.HeldOut.Turns, rep.HeldOut.ErrorRatePer100Turns, rep.HeldOut.MeanTokensPerTurn)
+		fmt.Println(formatEvalSplitLine("Selection Split:", rep.Selection))
+		fmt.Println(formatEvalSplitLine("Held-Out Split:", rep.HeldOut))
 		fmt.Printf("  Funnel:          obs=%d (%d open) · draft=%d · verified=%d · proposed=%d · canary=%d · promoted=%d · rejected=%d · reverted=%d\n",
 			rep.Funnel.ObservationsTotal, rep.Funnel.ObservationsOpen, rep.Funnel.HypothesesDraft, rep.Funnel.HypothesesVerified,
 			rep.Funnel.HypothesesProposed, rep.Funnel.CanariesActive, rep.Funnel.PromotedCount, rep.Funnel.RejectedCount, rep.Funnel.RevertedCount)
@@ -772,4 +771,25 @@ func parseRSIIDAndJSONFlag(name, usage string, args []string, extra func(*flag.F
 		os.Exit(1)
 	}
 	return id, fs, asJSON
+}
+
+func stripASCIIControl(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func formatEvalSplitLine(label string, s rsi.EvalSplitMetrics) string {
+	tail := fmt.Sprintf("p95=%s · p99=%s · max=%s/sess",
+		obs.FormatTokensCompact(s.P95TokensPerSession),
+		obs.FormatTokensCompact(s.P99TokensPerSession),
+		obs.FormatTokensCompact(s.MaxTokensPerSession))
+	if safeID := shortPrefix(stripASCIIControl(s.MaxTokensSessionID), 8); safeID != "" {
+		tail += fmt.Sprintf(" (%s)", safeID)
+	}
+	return fmt.Sprintf("  %-16s %d convs · %d turns · %.1f err/100t · %.0f tok/turn · %s",
+		label, s.Conversations, s.Turns, s.ErrorRatePer100Turns, s.MeanTokensPerTurn, tail)
 }

@@ -2400,16 +2400,15 @@ func runTriggersCLI(vaultDir string, args []string) {
 		targetID, flagArgs := splitFirstPositionalAndFlags(rest)
 		fs := flag.NewFlagSet("triggers "+sub, flag.ExitOnError)
 		reason := fs.String("reason", "", "Optional pause reason")
-		catchUp := fs.String("catch-up", "", "Optional catch-up policy on resume (none or last)")
 		dropQueued := fs.Bool("drop-queued", false, "Also drop any pending unleased events for this schedule")
 		asJSON := fs.Bool("json", false, "Output JSON")
 		_ = fs.Parse(flagArgs)
 		if targetID == "" {
-			fmt.Fprintf(os.Stderr, "usage: hq triggers %s <schedule-id> [--reason=...] [--catch-up=none|last] [--drop-queued] [--json]\n", sub)
+			fmt.Fprintf(os.Stderr, "usage: hq triggers %s <schedule-id> [--reason=...] [--drop-queued] [--json]\n", sub)
 			os.Exit(1)
 		}
 		paused := sub == "pause"
-		fqid, ov, err := extension.SetSchedulePaused(context.Background(), vaultDir, targetID, paused, *reason, *catchUp, now)
+		fqid, ov, err := extension.SetSchedulePaused(context.Background(), vaultDir, targetID, paused, *reason, now)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq triggers %s failed: %v\n", sub, err)
 			os.Exit(1)
@@ -2435,7 +2434,7 @@ func runTriggersCLI(vaultDir string, args []string) {
 		if paused {
 			fmt.Printf("Paused schedule %s (droppedQueued=%d)\n", fqid, dropped)
 		} else {
-			fmt.Printf("Resumed schedule %s (catch_up=%s)\n", fqid, ov.CatchUp)
+			fmt.Printf("Resumed schedule %s\n", fqid)
 		}
 
 	case "fire":

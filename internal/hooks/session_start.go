@@ -222,7 +222,9 @@ func HandleSessionStart(r io.Reader, w io.Writer, vaultDir string) error {
 		leanAuto = isSubagent || isAutoWorker || isTaintedStart || attemptSuperseded
 		isFrontDesk = !leanAuto && !hasQueuedArchive && (strings.EqualFold(strings.TrimSpace(existing.ConversationID), strings.TrimSpace(payload.ConversationID)) || (!ok && shouldAutoClaimVacantFrontDesk(payload, vaultDir)))
 		if isTaintedStart && authzPol.Profile == authz.ProfileQuarantinedReader {
-			zone2Sections = append(zone2Sections, "## 🛡️ Active Role: Quarantined Triage Worker (TAINTED)\n- Untrusted external channel content is in scope. Private Vault memory (`MEMORY.md`, wiki topics, facts) is withheld, and outbound commands are restricted to `hq offer stage` and `hq outbox add`.")
+			zone2Sections = append(zone2Sections, "## 🛡️ Active Role: Quarantined Triage Worker (TAINTED)\n- Untrusted external channel content is in scope. Private Vault memory (`MEMORY.md`, wiki topics, facts) is withheld, and outbound commands are restricted to `hq offer stage`, `hq outbox add`, and `hq report-problem`.\n- "+UnattendedReportProblemCue)
+		} else if isAutoWorker && !isTaintedStart && !attemptSuperseded {
+			zone2Sections = append(zone2Sections, "- "+UnattendedReportProblemCue)
 		}
 
 		if isFrontDesk {

@@ -318,6 +318,7 @@ var (
 		"pulse": true, "space": true, "cancel": true, "approvals": true,
 		"models": true, "tz": true, "monitor": true, "call": true,
 		"radar": true, "rules": true, "completion": true,
+		"report-problem": true, "findings": true,
 		// Prose words that can follow `hq` in descriptive sentences
 		"daemon_gatekeeper": true, "binary": true, "cli": true, "microkernel": true,
 	}

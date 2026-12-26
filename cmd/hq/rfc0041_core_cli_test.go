@@ -215,10 +215,7 @@ func TestRFC0041ResearchCLIOfflineUnavailableAndBrokerRoundTrip(t *testing.T) {
 
 func TestRFC0041MemoryCLIBackgroundReadOnlyIsolation(t *testing.T) {
 	tmp := t.TempDir()
-	bin := filepath.Join(tmp, "hq")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v (%s)", err, string(out))
-	}
+	bin := sharedTestHQBinary(t)
 	vaultDir := filepath.Join(tmp, "local")
 	for _, sub := range []string{
 		filepath.Join("memory", "topics"),
@@ -501,11 +498,8 @@ func TestRFC0041InitCallbacksStatusParityAndDreamCommitClearsErrors(t *testing.T
 		t.Fatalf("unexpected RegisteredDreamLivenessEvaluator snapshot: %+v", snapBefore)
 	}
 
-	// Build binary and invoke `hq memory dream commit` (and verify `hq status --json` pipelineHealth parity).
-	bin := filepath.Join(tmp, "hq")
-	if out, bErr := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); bErr != nil {
-		t.Fatalf("go build: %v (%s)", bErr, string(out))
-	}
+	// Reuse shared compiled binary and invoke `hq memory dream commit` (and verify `hq status --json` pipelineHealth parity).
+	bin := sharedTestHQBinary(t)
 	runBin := func(convID string, args ...string) (string, error) {
 		var env []string
 		for _, kv := range os.Environ() {
@@ -610,10 +604,7 @@ func TestConnectorSetSpacesCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hqBin := filepath.Join(tmp, "hq")
-	if out, bErr := exec.Command("go", "build", "-o", hqBin, ".").CombinedOutput(); bErr != nil {
-		t.Fatalf("go build: %v (%s)", bErr, string(out))
-	}
+	hqBin := sharedTestHQBinary(t)
 	runBin := func(convID string, args ...string) (string, error) {
 		var env []string
 		for _, kv := range os.Environ() {

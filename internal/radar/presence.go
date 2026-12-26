@@ -250,10 +250,13 @@ func IsOOO(vaultDir string, now time.Time) (bool, string) {
 }
 
 // ShouldSuppressRoutineSchedule gates scheduled proactive triggers (wired into kernel.RegisteredPresenceSuppressed).
-// Triggers tagged `ignore_idle: true` bypass this callback in the caller; `sleep-consolidate` is always exempt.
+// Per RFC-0041 D4=4A, triggers tagged `ignore_idle: true` in triggers.yaml are the single source of truth
+// for bypassing `idle_sleep` in the caller while still honoring `out_of_office` (IsOOO).
+// Only `sleep-consolidate` is hardcoded exempt from OOO so nightly vault hygiene continues during PTO.
 func ShouldSuppressRoutineSchedule(vaultDir, schedID, skill string, now time.Time) (bool, string) {
-	if strings.EqualFold(strings.TrimSpace(schedID), "sleep-consolidate") ||
-		strings.EqualFold(strings.TrimSpace(skill), "sleep-consolidate") {
+	bareID := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(schedID)), "core/")
+	skillLow := strings.ToLower(strings.TrimSpace(skill))
+	if bareID == "sleep-consolidate" || skillLow == "sleep-consolidate" {
 		return false, ""
 	}
 	cfg := LoadConfig(vaultDir)

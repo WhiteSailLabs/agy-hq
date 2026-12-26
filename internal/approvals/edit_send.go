@@ -27,6 +27,11 @@ const maxEditedOfferBodyBytes = 16000
 //   - Atomically claims `pending/<id>.json` via `os.Rename` before deleting and piping the edited
 //     payload strictly via `/dev/fd/3` (zero double-send TOCTOU, zero disk residue).
 func ApproveOfferWithEditedBody(vaultDir, id, expectedFullSHA, editedBody string) (string, error) {
+	return ApproveOfferWithEditedBodyWithSource(vaultDir, id, expectedFullSHA, editedBody, "desktop_console")
+}
+
+// ApproveOfferWithEditedBodyWithSource behaves like ApproveOfferWithEditedBody and records the caller surface source.
+func ApproveOfferWithEditedBodyWithSource(vaultDir, id, expectedFullSHA, editedBody, source string) (string, error) {
 	id = strings.TrimSpace(id)
 	if err := ValidateProposalID(id); err != nil {
 		return "", fmt.Errorf("%w: %v", ErrInvalidApprovalRequest, err)
@@ -128,5 +133,8 @@ func ApproveOfferWithEditedBody(vaultDir, id, expectedFullSHA, editedBody string
 	prop.Metadata["bodyPreview"] = trimmedBody
 	prop.PayloadSHA256 = hex.EncodeToString(editedPaySum[:])
 
-	return executeClaimedProposal(vaultDir, prop, editedPayload, true, now)
+	if strings.TrimSpace(source) == "" {
+		source = "desktop_console"
+	}
+	return executeClaimedProposal(vaultDir, prop, editedPayload, true, source, now)
 }

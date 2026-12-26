@@ -130,7 +130,7 @@ func ExecuteDecisionWithContext(vaultDir, itemID, optID string, ctx DecisionExec
 		if !decisionExactSHAMatches(pendingSHA, wantSHA) {
 			return res, fmt.Errorf("%w: proposal %q requires exact 64-hex renderedProposalSHA256 match", ErrDecisionConflict, opt.ProposalID)
 		}
-		outStr, aErr := approvals.ApproveFromTrustedDaemon(vaultDir, opt.ProposalID, pendingSHA)
+		outStr, aErr := approvals.ApproveFromTrustedDaemonWithSource(vaultDir, opt.ProposalID, pendingSHA, "daemon_pulse")
 		if aErr != nil {
 			return res, aErr
 		}
@@ -158,6 +158,7 @@ func ExecuteDecisionWithContext(vaultDir, itemID, optID string, ctx DecisionExec
 		}
 		if rErr := approvals.RejectProposalWithOptions(vaultDir, opt.ProposalID, approvals.RejectOptions{
 			Reason:         reason,
+			Source:         "daemon_pulse",
 			SuppressResume: true,
 		}); rErr != nil {
 			return res, rErr

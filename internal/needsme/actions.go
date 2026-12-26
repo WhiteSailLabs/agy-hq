@@ -383,6 +383,42 @@ func buildSignGroups(
 	return groups
 }
 
+// suppressBrokenOfferCTAs hides the primary approve CTA on any pending connector_offer whose
+// live manifest contract currently fails validation, preventing 1-click HTTP 500s on broken packs.
+func suppressBrokenOfferCTAs(groups []SignGroup, broken map[string]string) {
+	if len(broken) == 0 {
+		return
+	}
+	for gi := range groups {
+		for ri := range groups[gi].Rows {
+			row := &groups[gi].Rows[ri]
+			if !strings.EqualFold(strings.TrimSpace(row.Proposal.ActionType), "connector_offer") {
+				continue
+			}
+			conn := strings.ToLower(strings.TrimSpace(row.Proposal.TargetConnector))
+			act := ""
+			if row.Proposal.Metadata != nil {
+				act = strings.ToLower(strings.TrimSpace(row.Proposal.Metadata["action"]))
+			}
+			if conn == "" || act == "" {
+				continue
+			}
+			if _, isBroken := broken[conn+":"+act]; !isBroken {
+				continue
+			}
+			row.DirectApproveEligible = false
+			filtered := make([]CardAction, 0, len(row.Actions))
+			for _, a := range row.Actions {
+				if a.Verb == "approve_proposal" {
+					continue
+				}
+				filtered = append(filtered, a)
+			}
+			row.Actions = filtered
+		}
+	}
+}
+
 func donorBetter(a, b ItemEntry) bool {
 	if a.Item.PrepCompleted != b.Item.PrepCompleted {
 		return a.Item.PrepCompleted
@@ -431,7 +467,7 @@ func donorContextUpdatedAfter(donor *ItemEntry, propCreatedAt string) (bool, *ou
 	return updated, latest
 }
 
-func isDirectApproveEligible(p approvals.Proposal, untrusted bool, bodyPreview, target, rsiID string) bool {
+func isDirectApproveEligible(p approvals.Proposal, untrusted bool, bodyPreview, explicitTarget, target, rsiID string) bool {
 	if strings.TrimSpace(bodyPreview) == "" || len(p.RiskFlags) > 0 || strings.TrimSpace(rsiID) != "" || strings.TrimSpace(target) == "" {
 		return false
 	}
@@ -445,11 +481,20 @@ func isDirectApproveEligible(p approvals.Proposal, untrusted bool, bodyPreview, 
 			return false
 		}
 		offerAct := ""
+		replyTargetState := ""
 		if p.Metadata != nil {
 			offerAct = strings.ToLower(strings.TrimSpace(p.Metadata["action"]))
+			replyTargetState = strings.ToLower(strings.TrimSpace(p.Metadata["replyTargetState"]))
+		}
+		if replyTargetState == "needs_owner" || replyTargetState == "not_replyable" {
+			return false
 		}
 		switch offerAct {
-		case "reply", "send_reply", "comment":
+		case "reply", "send_reply":
+			// Reply offers MUST carry an explicit verified recipient/channel target
+			// (never qualify via the "connector · account" display fallback).
+			return strings.TrimSpace(explicitTarget) != ""
+		case "comment":
 			return true
 		default:
 			return false
@@ -471,6 +516,9 @@ func isDirectApproveEligible(p approvals.Proposal, untrusted bool, bodyPreview, 
 }
 
 func signPrimaryApproveLabel(p approvals.Proposal, directEligible bool) string {
+	if !directEligible {
+		return "Approve"
+	}
 	actionType := strings.ToLower(strings.TrimSpace(p.ActionType))
 	if actionType == "connector_offer" && p.Metadata != nil {
 		offerAct := strings.ToLower(strings.TrimSpace(p.Metadata["action"]))
@@ -488,7 +536,7 @@ func signPrimaryApproveLabel(p approvals.Proposal, directEligible bool) string {
 			return "Send reply"
 		}
 	}
-	if actionType == "gchat_send" && directEligible {
+	if actionType == "gchat_send" {
 		return "Send message"
 	}
 	return "Approve"
@@ -502,7 +550,7 @@ func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, rela
 	}
 	bodyPreview := ""
 	rsiID := ""
-	target := ""
+	explicitTarget := ""
 	if p.Metadata != nil {
 		draftPayload := strings.TrimSpace(p.Metadata["draftPayload"])
 		bodyPreview = strings.TrimSpace(p.Metadata["bodyPreview"])
@@ -522,11 +570,12 @@ func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, rela
 		rsiID = strings.TrimSpace(p.Metadata["rsiId"])
 		for _, k := range []string{"recipients", "spaceName", "recipient", "to", "target", "spaceId", "targetFiles"} {
 			if v := strings.TrimSpace(p.Metadata[k]); v != "" {
-				target = v
+				explicitTarget = v
 				break
 			}
 		}
 	}
+	target := explicitTarget
 	if target == "" && strings.TrimSpace(p.TargetConnector) != "" {
 		target = strings.TrimSpace(p.TargetConnector)
 		if strings.TrimSpace(p.TargetAccount) != "" && !strings.EqualFold(p.TargetAccount, "default") {
@@ -559,7 +608,7 @@ func buildSignCard(vaultDir string, p approvals.Proposal, donor *ItemEntry, rela
 			rev += ":u"
 		}
 	}
-	directEligible := isDirectApproveEligible(p, untrusted, bodyPreview, target, rsiID)
+	directEligible := isDirectApproveEligible(p, untrusted, bodyPreview, explicitTarget, target, rsiID)
 	// Strictly sign|nav actions on SIGN (RFC-0039 + RT-9).
 	rejectLabel := "Reject"
 	rejectCLI := "hq reject " + p.ID + " --dismiss"
@@ -1189,7 +1238,7 @@ func buildAskMeta(entry ItemEntry, card Card, kind string) ItemMeta {
 	}
 }
 
-func buildItemMeta(entry ItemEntry, kind string) ItemMeta {
+func buildItemMeta(entry ItemEntry, kind string, matchLinkRuleURL func(string) (string, string, string, bool)) ItemMeta {
 	it := entry.Item
 	body := strings.TrimSpace(it.InShort)
 	if body == "" {
@@ -1199,19 +1248,21 @@ func buildItemMeta(entry ItemEntry, kind string) ItemMeta {
 		body = store.TruncateRunesWithSuffix(strings.TrimSpace(it.Summary), 280, "...")
 	}
 	return ItemMeta{
-		ID:        it.ID,
-		Rev:       entry.Rev,
-		ItemRev:   it.Revision,
-		Kind:      kind,
-		Title:     strings.TrimSpace(it.Title),
-		Summary:   body,
-		Status:    it.Status,
-		Tainted:   it.Tainted,
-		Connector: it.Connector,
-		Account:   it.Account,
-		ThreadKey: it.ThreadKey,
-		EntityKey: it.EntityKey,
-		Detector:  it.Detector,
+		ID:                 it.ID,
+		Rev:                entry.Rev,
+		ItemRev:            it.Revision,
+		Kind:               kind,
+		Title:              strings.TrimSpace(it.Title),
+		Summary:            body,
+		Status:             it.Status,
+		Tainted:            it.Tainted,
+		Connector:          it.Connector,
+		Account:            it.Account,
+		ThreadKey:          it.ThreadKey,
+		EntityKey:          it.EntityKey,
+		Detector:           it.Detector,
+		StartTaskTrustTier: StartTaskTrustTier(it),
+		StartTaskRefs:      ExtractStartTaskRefs(it, matchLinkRuleURL),
 	}
 }
 

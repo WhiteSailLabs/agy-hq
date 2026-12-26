@@ -1,6 +1,10 @@
 package rsi
 
 import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/zjshen14/agy-hq/internal/transcript"
@@ -38,17 +42,16 @@ func TestCleanExitLoops(t *testing.T) {
 	check(t, []transcript.Step{poll, poll}, 0)
 	check(t, []transcript.Step{poll, poll, {ToolName: "edit_file", TargetPath: "main.go"}, poll, poll}, 0)
 	for name, change := range map[string]func(*transcript.Step){
-		"target":      func(s *transcript.Step) { s.TargetPath = "other.go" },
-		"output":      func(s *transcript.Step) { s.Content = "ready\nCommand exited with code 0" },
-		"user":        func(s *transcript.Step) { s.Type = "USER_INPUT" },
-		"no exit":     func(s *transcript.Step) { s.Content = "pending" },
-		"development": func(s *transcript.Step) { s.CmdLine = "go test ./..." },
+		"target":  func(s *transcript.Step) { s.TargetPath = "other.go" },
+		"output":  func(s *transcript.Step) { s.Content = "ready\nCommand exited with code 0" },
+		"user":    func(s *transcript.Step) { s.Type = "USER_INPUT" },
+		"no exit": func(s *transcript.Step) { s.Content = "pending" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			other := poll
 			change(&other)
 			check(t, []transcript.Step{poll, poll, other, poll, poll}, 0)
-			if name == "development" || name == "no exit" {
+			if name == "no exit" {
 				check(t, []transcript.Step{other, other, other}, 0)
 			}
 		})
@@ -94,7 +97,63 @@ func TestInterleavedLoops(t *testing.T) {
 		b := a
 		b.TargetPath = "b.go"
 		check([]transcript.Step{a, sleep, a, sleep, a}, map[string]int{"a.go": 2})
-		check([]transcript.Step{a, a, b, a, a}, nil)
+		check([]transcript.Step{a, b, a, b, a}, map[string]int{"a.go": 2})
 		check([]transcript.Step{a, a, {ToolName: "write_file", TargetPath: "a.go"}, a, a}, nil)
 	}
+}
+
+func TestParsedPolls(t *testing.T) {
+	type call struct{ tool, args, output string }
+	cmd := func(line, out string) call {
+		return call{"run_command", fmt.Sprintf(`{"CommandLine":%q}`, line), out + "\nCommand exited with code 0."}
+	}
+	repeat := func(c call) []call { return []call{c, c, c} }
+	check := func(name string, calls []call, want int) {
+		t.Run(name, func(t *testing.T) {
+			var b strings.Builder
+			for i, c := range calls {
+				fmt.Fprintf(&b, `{"step_index":%d,"type":"PLANNER_RESPONSE","tool_calls":[{"name":%q,"args":%s}]}`+"\n", 2*i, c.tool, c.args)
+				out, _ := json.Marshal(fmt.Sprintf("Duration: %ds\nCreated At: 2026-12-01T00:00:0%dZ\n%s", i, i, c.output))
+				fmt.Fprintf(&b, `{"step_index":%d,"type":"TOOL_RESULT","status":"DONE","content":%s}`+"\n", 2*i+1, out)
+			}
+			path := t.TempDir() + "/transcript_full.jsonl"
+			if err := os.WriteFile(path, []byte(b.String()), 0600); err != nil {
+				t.Fatal(err)
+			}
+			steps, _, err := transcript.ParseSteps(path, 0)
+			if err != nil || len(steps) != 2*len(calls) {
+				t.Fatal(err, len(steps))
+			}
+			got := 0
+			forEachCleanExitLoop(steps, 8, 3, func(_ transcript.Step, sig string, n int) {
+				if strings.Contains(sig, "sample-value") || strings.Contains(sig, "username") {
+					t.Error("unsafe pattern")
+				}
+				got += n
+			})
+			if got != want {
+				t.Fatalf("got %d wasted, want %d", got, want)
+			}
+		})
+	}
+	var pages, queries, ids, task []call
+	for i := 1; i <= 3; i++ {
+		pages = append(pages, call{"read_file", fmt.Sprintf(`{"Path":"f","StartLine":%d,"EndLine":%d}`, 800*i-799, 800*i), ""})
+		queries = append(queries, call{"grep_search", fmt.Sprintf(`{"SearchPath":"src","Query":"word%d"}`, i), ""})
+		ids = append(ids, cmd(fmt.Sprintf("hq memory verify-transcript 00000000-1234-4567-8901-%012d", i), "ok"))
+		task = append(task, call{"manage_task", fmt.Sprintf(`{"Action":"status","Id":"1","toolSummary":"check %d"}`, i), "running"})
+	}
+	check("unchanged tests", repeat(cmd("go test ./...", "ok")), 2)
+	wait := call{"run_command", `{"CommandLine":"sleep 30"}`, "Background task"}
+	check("background", []call{cmd("hq status", "pending"), wait, cmd("hq status", "pending"), wait, cmd("hq status", "pending")}, 2)
+	check("pages", pages, 0)
+	check("queries", queries, 0)
+	check("ids", ids, 0)
+	check("task", task, 2)
+	poll := cmd("sleep 30 && gh pr checks 55", "build\tpending")
+	check("compound", append(repeat(poll), cmd("gh pr checks 55; sleep 1", "build\tpending")), 3)
+	check("tabular", append(repeat(poll), cmd("gh pr checks 55", "build\tpass")), 0)
+	check("json", append(repeat(cmd("gh run view", `{"status":"in_progress"}`)), cmd("gh run view", `{"status":"completed"}`)), 0)
+	check("redaction", repeat(cmd("client --token sample-value /Users/username/file", "ok")), 2)
+	check("segments", append(append(repeat(poll), call{"edit_file", "{}", ""}), repeat(poll)...), 4)
 }

@@ -44,6 +44,8 @@ type ClassifyContext struct {
 	Expired7d          map[string]bool
 	ExpiredAll         map[string]bool
 	Approved           map[string]bool
+	Failed             map[string]bool
+	Unknown            map[string]bool
 	Reconciled         map[string]bool
 	Rejected           map[string]bool   // includes stale_conflict
 	SupersededTerminal map[string]bool   // superseded with empty SupersededBy
@@ -320,7 +322,7 @@ func Classify(it OutboxItem, ctx ClassifyContext, now time.Time) ClassifyResult 
 			if !inApp && !inRec {
 				allApprovedOrReconciled = false
 			}
-			if !ctx.Pending[r] && !ctx.ExpiredAll[r] && !inApp && !inRec && !ctx.Rejected[r] && !ctx.SupersededTerminal[r] {
+			if !ctx.Pending[r] && !ctx.ExpiredAll[r] && !inApp && !inRec && !ctx.Rejected[r] && !ctx.SupersededTerminal[r] && !ctx.Failed[r] && !ctx.Unknown[r] {
 				anyUnknown = true
 			}
 		}

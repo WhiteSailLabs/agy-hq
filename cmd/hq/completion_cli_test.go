@@ -71,11 +71,7 @@ func TestCompletionScriptsCoverAllTopLevelCommands(t *testing.T) {
 }
 
 func TestHQCompletionCLI(t *testing.T) {
-	binPath := filepath.Join(t.TempDir(), "hq-completion-test-bin")
-	buildCmd := exec.Command("go", "build", "-o", binPath, ".")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build cmd/hq failed: %v (%s)", err, string(out))
-	}
+	binPath := sharedTestHQBinary(t)
 
 	run := func(args ...string) (string, error) {
 		cmd := exec.Command(binPath, args...)

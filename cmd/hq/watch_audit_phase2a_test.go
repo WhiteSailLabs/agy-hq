@@ -13,10 +13,7 @@ import (
 
 func TestPhase2AWatchAuditCLI(t *testing.T) {
 	tmp := t.TempDir()
-	bin := filepath.Join(tmp, "hq")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v (%s)", err, string(out))
-	}
+	bin := sharedTestHQBinary(t)
 	vaultDir := filepath.Join(tmp, "local")
 	if err := os.MkdirAll(filepath.Join(vaultDir, "memory"), 0o755); err != nil {
 		t.Fatal(err)

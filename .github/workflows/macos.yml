@@ -23,8 +23,9 @@ on:
       - "AGENTS.md"
       - "templates/**/*.md"
   schedule:
-    # Daily off-peak run (09:00 UTC / 01:00 PST).
-    - cron: "0 9 * * *"
+    # Daily off-peak non-top-of-hour run (11:37 UTC / 03:37 PST) to avoid GitHub's :00
+    # cron thundering herd that delays scheduled macOS jobs into US morning peak traffic.
+    - cron: "37 11 * * *"
   workflow_dispatch:
 
 permissions:
@@ -36,9 +37,11 @@ concurrency:
 
 jobs:
   test-macos:
-    name: Unit (-race) & CUJ E2E (macos-latest)
-    runs-on: macos-latest
-    timeout-minutes: 15
+    name: Unit (-race) & CUJ E2E (macos-15)
+    # Pin macos-15 (ARM64) rather than macos-latest (macos-26-arm64) which suffers chronic
+    # 15m runner-acquisition starvation while preserving 100% macOS ARM64 -race + CUJ coverage.
+    runs-on: macos-15
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

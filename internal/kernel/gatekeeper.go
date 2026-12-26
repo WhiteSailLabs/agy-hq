@@ -15,6 +15,7 @@ import (
 
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/findings"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/routing"
 	"github.com/zjshen14/agy-hq/internal/store"
@@ -32,6 +33,7 @@ type TriggerCursor struct {
 	LastStdoutSHA256  string `json:"lastStdoutSha256,omitempty"`
 	LastStatus        string `json:"lastStatus,omitempty"`
 	SkipsCount        int    `json:"skipsCount"`
+	ConsecutiveSkips  int    `json:"consecutiveSkips,omitempty"`
 	ConsecutiveErrors int    `json:"consecutiveErrors,omitempty"`
 	LastError         string `json:"lastError,omitempty"`
 	LastErrorAt       string `json:"lastErrorAt,omitempty"`
@@ -565,6 +567,23 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 					statusNote: reason,
 					skipped:    true,
 				})
+				if !dryRun && reason == "idle_sleep" {
+					sev := findings.SeverityWarn
+					bare := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s.ID)), "core/")
+					if bare == "morning-brief" || bare == "sleep-consolidate" {
+						sev = findings.SeverityCritical
+					}
+					_, _ = findings.Record(vaultDir, findings.RecordInput{
+						Producer:  findings.ProducerHost,
+						Category:  findings.CategoryCronSkipped,
+						Severity:  sev,
+						Component: s.ID,
+						RuleID:    reason,
+						Skill:     s.Skill,
+						Summary:   fmt.Sprintf("Scheduled automation %q skipped due to %s (slot %s)", s.ID, reason, slotKey),
+						Now:       now,
+					})
+				}
 				continue
 			}
 		}
@@ -766,10 +785,28 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 				}
 				if sessionID == "" && scheduledMode {
 					mutations = append(mutations, cursorMutation{
-						id:      s.ID,
-						slotKey: slotKey,
-						skipped: true,
+						id:         s.ID,
+						slotKey:    slotKey,
+						statusNote: "front_desk_unavailable",
+						skipped:    true,
 					})
+					if !dryRun {
+						sev := findings.SeverityWarn
+						bare := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s.ID)), "core/")
+						if bare == "morning-brief" || bare == "sleep-consolidate" {
+							sev = findings.SeverityCritical
+						}
+						_, _ = findings.Record(vaultDir, findings.RecordInput{
+							Producer:  findings.ProducerHost,
+							Category:  findings.CategoryCronSkipped,
+							Severity:  sev,
+							Component: s.ID,
+							RuleID:    "front_desk_unavailable",
+							Skill:     s.Skill,
+							Summary:   fmt.Sprintf("Scheduled automation %q skipped: Front Desk session unavailable (slot %s)", s.ID, slotKey),
+							Now:       now,
+						})
+					}
 					continue
 				}
 			}
@@ -864,6 +901,7 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 							cur.LastStatus = "ok"
 						}
 						cur.SkipsCount++
+						cur.ConsecutiveSkips++
 					} else if m.spawned {
 						cur.LastCronSlot = m.slotKey
 						if m.clearLocalDate {
@@ -874,6 +912,7 @@ func evaluateGatekeepersCore(vaultDir, onlyFQID string, now time.Time, forceChec
 						if !m.preserveErrors || cur.ConsecutiveErrors == 0 {
 							cur.LastStatus = "ok"
 						}
+						cur.ConsecutiveSkips = 0
 						cur.LastStdoutSHA256 = m.nextStdoutSHA
 						cur.LastTriggeredAt = now.UTC().Format(time.RFC3339)
 					}

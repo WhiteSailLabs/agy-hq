@@ -201,6 +201,7 @@ func executeDiscardProposals(vaultDir string, ids []string, reason string, now t
 		err := approvals.RejectProposalWithOptions(vaultDir, id, approvals.RejectOptions{
 			Reason:         reason,
 			SuppressResume: true,
+			Source:         "desktop_console",
 		})
 		if err != nil {
 			raceLost = append(raceLost, id)

@@ -34,6 +34,7 @@ type JournalRecord struct {
 	PreToolDenials     int      `json:"preToolDenials,omitempty"`
 	TaintedSession     bool     `json:"taintedSession,omitempty"`
 	TurnUncachedTokens int64    `json:"turnUncachedTokens,omitempty"`
+	TurnGrossTokens    int64    `json:"turnGrossTokens,omitempty"`
 	UserPrompt         string   `json:"userPrompt,omitempty"`
 	ToolsUsed          []string `json:"toolsUsed,omitempty"`
 	InvokedSkills      []string `json:"invokedSkills,omitempty"`

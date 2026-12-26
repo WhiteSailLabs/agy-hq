@@ -112,6 +112,7 @@ type ViewOptions struct {
 	IsConnectorHealthy outbox.ConnectorHealthFunc
 	EnrichProposal     func(*approvals.Proposal)
 	MatchLinkRuleURL   func(rawAnchor string) (canonicalURL, label, taskVerb string, ok bool)
+	BrokenOfferActions map[string]string
 }
 
 // Counts holds the single-source-of-truth KPI formulas computed once in Go (RFC-0039 §6.1).
@@ -563,6 +564,8 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 		Expired7d:          intSum.Expired7d,
 		ExpiredAll:         intSum.ExpiredAll,
 		Approved:           intSum.Approved,
+		Failed:             intSum.Failed,
+		Unknown:            intSum.Unknown,
 		Reconciled:         intSum.Reconciled,
 		Rejected:           intSum.Rejected,
 		SupersededTerminal: intSum.SupersededTerminal,
@@ -641,7 +644,7 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 		case outbox.DispAskStale:
 			view.RenderedItemCount++
 			view.Stale = append(view.Stale, entry)
-			view.MetaByID[it.ID] = buildItemMeta(entry, "stale")
+			view.MetaByID[it.ID] = buildItemMeta(entry, "stale", opts.MatchLinkRuleURL)
 		case outbox.DispSignoffContext:
 			view.RenderedItemCount++
 			var pendRefs []string
@@ -667,20 +670,20 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 		case outbox.DispFYI:
 			view.RenderedItemCount++
 			view.Briefings = append(view.Briefings, entry)
-			view.MetaByID[it.ID] = buildItemMeta(entry, "fyi")
+			view.MetaByID[it.ID] = buildItemMeta(entry, "fyi", opts.MatchLinkRuleURL)
 		case outbox.DispNotice:
 			view.RenderedItemCount++
 			view.Notices = append(view.Notices, entry)
-			view.MetaByID[it.ID] = buildItemMeta(entry, "notice")
+			view.MetaByID[it.ID] = buildItemMeta(entry, "notice", opts.MatchLinkRuleURL)
 		case outbox.DispIdea:
 			view.RenderedItemCount++
 			view.Ideas = append(view.Ideas, entry)
 			view.IdeaItems = append(view.IdeaItems, it)
-			view.MetaByID[it.ID] = buildItemMeta(entry, "idea")
+			view.MetaByID[it.ID] = buildItemMeta(entry, "idea", opts.MatchLinkRuleURL)
 		case outbox.DispSnoozed:
 			view.RenderedItemCount++
 			view.Snoozed = append(view.Snoozed, entry)
-			view.MetaByID[it.ID] = buildItemMeta(entry, "snoozed")
+			view.MetaByID[it.ID] = buildItemMeta(entry, "snoozed", opts.MatchLinkRuleURL)
 		case outbox.DispAbsorbed:
 			view.Hidden["absorbed"]++
 			if strings.HasPrefix(res.AbsorbKey, "pulse:wait:") {
@@ -702,6 +705,9 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 
 	// Build SIGN groups ordered by earliest ExpiresAt.
 	view.SignGroups = buildSignGroups(vaultDir, pending, pendingSet, signDonorsByProp, multiPropDonors, multiPropDonorIDs, now)
+	if len(opts.BrokenOfferActions) > 0 {
+		suppressBrokenOfferCTAs(view.SignGroups, opts.BrokenOfferActions)
+	}
 	// Build TimedOut rows.
 	view.TimedOut = buildTimedOutCards(vaultDir, intSum.ExpiredRecords, expDonorsByProp, now)
 

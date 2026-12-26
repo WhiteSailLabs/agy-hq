@@ -18,6 +18,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/findings"
 	"github.com/zjshen14/agy-hq/internal/gchat"
 	"github.com/zjshen14/agy-hq/internal/githooks"
 	"github.com/zjshen14/agy-hq/internal/hooks"
@@ -27,6 +28,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/monitors"
 	"github.com/zjshen14/agy-hq/internal/obs"
 	"github.com/zjshen14/agy-hq/internal/obs/metrics"
+	"github.com/zjshen14/agy-hq/internal/offer"
 	"github.com/zjshen14/agy-hq/internal/outbox"
 	"github.com/zjshen14/agy-hq/internal/plugin"
 	"github.com/zjshen14/agy-hq/internal/proactive"
@@ -808,7 +810,149 @@ func RunWithObs(vaultDir string, precomputedObs *obs.DashboardSummary) []CheckRe
 	// 26. Mobile Live Console Gateway Safety Check (RFC-0043 MC-2)
 	results = append(results, runMobileGatewayCheck(vaultDir, now))
 
+	// 27. Live Operational & Agent-Reported Findings (WARN-only so upgrades can always ship fixes)
+	results = append(results, runLiveFindingsCheck(vaultDir))
+
+	// 28. Live Connector Offer Contracts (pure computation, zero subprocess execution)
+	results = append(results, runLiveOfferContractsCheck(vaultDir))
+
+	// 29. Schedule Idle-Sleep Dry-Run (8-day window covering Mon-Fri schedules even on Friday)
+	results = append(results, runScheduleIdleDryRunCheck(vaultDir, now))
+
 	return results
+}
+
+// HasFailures reports whether any doctor CheckResult returned Status == "FAIL".
+func HasFailures(results []CheckResult) bool {
+	for _, r := range results {
+		if strings.EqualFold(strings.TrimSpace(r.Status), "FAIL") {
+			return true
+		}
+	}
+	return false
+}
+
+// RunPreflight executes fast, pure-computation pre-swap checks suitable for running with a newly
+// built staging binary BEFORE swapping/migrating/restarting during `hq upgrade`.
+func RunPreflight(vaultDir string) []CheckResult {
+	now := time.Now()
+	results := []CheckResult{
+		runSidecarSandboxCheck(vaultDir),
+		runMobileGatewayCheck(vaultDir, now),
+		runLiveOfferContractsCheck(vaultDir),
+	}
+	return results
+}
+
+func runLiveOfferContractsCheck(vaultDir string) CheckResult {
+	const name = "Connector Offer Contracts"
+	checks := offer.ValidateLiveOfferContracts(vaultDir)
+	if len(checks) == 0 {
+		return CheckResult{
+			Name:   name,
+			Status: "PASS",
+			Detail: "0 enabled connectors with offer actions",
+		}
+	}
+	var failed []string
+	for _, c := range checks {
+		if !c.OK {
+			label := c.Connector
+			if c.Action != "" {
+				label += ":" + c.Action
+			}
+			failed = append(failed, fmt.Sprintf("%s (%s)", label, c.Detail))
+		}
+	}
+	if len(failed) > 0 {
+		return CheckResult{
+			Name:   name,
+			Status: "FAIL",
+			Detail: fmt.Sprintf("%d/%d offer contract(s) broken: %s", len(failed), len(checks), strings.Join(failed, "; ")),
+		}
+	}
+	return CheckResult{
+		Name:   name,
+		Status: "PASS",
+		Detail: fmt.Sprintf("%d/%d enabled live connector offer contract(s) valid", len(checks), len(checks)),
+	}
+}
+
+func runScheduleIdleDryRunCheck(vaultDir string, now time.Time) CheckResult {
+	const name = "Schedule Idle-Sleep Dry-Run (8d)"
+	rows := kernel.DryRunSchedulesIdleSleep(vaultDir, now, 8)
+	if len(rows) == 0 {
+		return CheckResult{
+			Name:   name,
+			Status: "PASS",
+			Detail: "0 enabled schedules",
+		}
+	}
+	var coreFails []string
+	var warns []string
+	for _, r := range rows {
+		if r.Issue == "" {
+			continue
+		}
+		if r.CoreDaily {
+			coreFails = append(coreFails, r.Issue)
+		} else {
+			warns = append(warns, r.Issue)
+		}
+	}
+	if len(coreFails) > 0 {
+		return CheckResult{
+			Name:   name,
+			Status: "FAIL",
+			Detail: strings.Join(coreFails, "; "),
+		}
+	}
+	if len(warns) > 0 {
+		return CheckResult{
+			Name:   name,
+			Status: "WARN",
+			Detail: strings.Join(warns, "; "),
+		}
+	}
+	return CheckResult{
+		Name:   name,
+		Status: "PASS",
+		Detail: fmt.Sprintf("%d enabled schedule(s) verified across next 8 days (0 core schedules 100%% suppressed by idle_sleep)", len(rows)),
+	}
+}
+
+func runLiveFindingsCheck(vaultDir string) CheckResult {
+	open, err := findings.ListOpen(vaultDir, 5)
+	if err != nil {
+		return CheckResult{
+			Name:   "Live Findings",
+			Status: "WARN",
+			Detail: fmt.Sprintf("could not read live findings ledger: %v", err),
+		}
+	}
+	if len(open) == 0 {
+		return CheckResult{
+			Name:   "Live Findings",
+			Status: "PASS",
+			Detail: "0 open live findings",
+		}
+	}
+	parts := make([]string, 0, len(open))
+	for _, f := range open {
+		tag := f.Category
+		if f.Component != "" {
+			tag += ":" + f.Component
+		}
+		if f.Status == findings.StatusReopened {
+			tag = "REOPENED " + tag
+		}
+		parts = append(parts, fmt.Sprintf("%s (x%d)", tag, f.Count))
+	}
+	return CheckResult{
+		Name:   "Live Findings",
+		Status: "WARN",
+		Detail: fmt.Sprintf("%d open finding(s): %s — inspect via 'hq findings list' or Ops tab", len(open), strings.Join(parts, " · ")),
+	}
 }
 
 func isWatchPrecheckSchedule(s kernel.ScheduleTrigger, pollTargets []watcher.ConfiguredPollTarget) bool {

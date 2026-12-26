@@ -19,6 +19,7 @@ schedules:
     tz_mode: active
     mode: front_desk_cron
     tier: routine
+    ignore_idle: true
     compact_before_run: true
     delivery: interrupt
     skill: morning-brief
@@ -27,6 +28,7 @@ schedules:
     tz_mode: active
     mode: daemon_gatekeeper
     tier: deep-medium
+    ignore_idle: true
     precheck_cmd: ["hq", "memory", "dream-plan", "--precheck"]
     precheck_timeout_ms: 45000
     max_attempts: 2

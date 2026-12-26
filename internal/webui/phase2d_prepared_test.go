@@ -30,7 +30,7 @@ func extractCSRFFromHTML(t *testing.T, body string) string {
 
 func TestPhase2DPreparedFeedEndpointsAndSecurity(t *testing.T) {
 	vaultDir := t.TempDir()
-	now := time.Date(2026, 12, 17, 18, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 
 	// Confirm zero native confirm() / prompt() calls remain in console.html.
 	reNativeModal := regexp.MustCompile(`\b(?:window\.)?(?:confirm|prompt)\s*\(`)
@@ -441,7 +441,7 @@ func TestConsoleThemeTokensAvoidHostSurfaceCollisions(t *testing.T) {
 
 func TestPreparedResearchEndpointBifurcationAndGuards(t *testing.T) {
 	vaultDir := t.TempDir()
-	now := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 
 	taintedItem, _, err := outbox.AddWithOptions(vaultDir, outbox.OutboxItem{
 		ID:            "res-tainted-1",

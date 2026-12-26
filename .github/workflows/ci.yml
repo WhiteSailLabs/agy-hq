@@ -28,22 +28,32 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
       - name: Detect whether Go code, hooks, skills, or CI config changed
         id: changes
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || ! git rev-parse HEAD~1 >/dev/null 2>&1; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "code_changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          NON_DOC="$(git diff --name-only HEAD~1 HEAD | grep -vE '^(docs/|assets/|README\.md$|AGENTS\.md$|templates/.*\.md$)' || true)"
+          DIFF_RANGE=""
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "${{ github.event.pull_request.base.sha }}" ] && git cat-file -e "${{ github.event.pull_request.base.sha }}^{commit}" 2>/dev/null; then
+            DIFF_RANGE="${{ github.event.pull_request.base.sha }}...HEAD"
+          elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
+            DIFF_RANGE="${{ github.event.before }}..HEAD"
+          else
+            echo "Base commit unavailable (initial/force push); running full test & cross-build matrix."
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          NON_DOC="$(git diff --name-only "$DIFF_RANGE" | grep -vE '^(docs/|assets/|README\.md$|AGENTS\.md$|templates/.*\.md$)' || true)"
           if [ -n "$NON_DOC" ]; then
-            echo "Code/harness files changed:"
+            echo "Code/harness files changed in $DIFF_RANGE:"
             echo "$NON_DOC"
             echo "code_changed=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Only documentation/Markdown files changed; skipping test & cross-build matrix after guard pass."
+            echo "Only documentation/Markdown files changed in $DIFF_RANGE; skipping test & cross-build matrix after guard pass."
             echo "code_changed=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -97,7 +107,9 @@ jobs:
           git config --global user.email "test@agy-hq.local"
           git config --global user.name "agy-hq CI"
 
-      - name: Run unit & concurrency tests with race detector
+      - name: Run unit & concurrency tests with race detector (including headless Chrome E2E)
+        env:
+          HQ_REQUIRE_BROWSER_E2E: "1"
         run: |
           go test -race -count=1 ./cmd/... $(go list ./internal/... | grep -v '/internal/e2e$')
 

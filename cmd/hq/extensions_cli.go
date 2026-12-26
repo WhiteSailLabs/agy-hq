@@ -18,6 +18,7 @@ import (
 	"github.com/zjshen14/agy-hq/internal/connector"
 	"github.com/zjshen14/agy-hq/internal/events"
 	"github.com/zjshen14/agy-hq/internal/extension"
+	"github.com/zjshen14/agy-hq/internal/findings"
 	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/kernel"
 	"github.com/zjshen14/agy-hq/internal/needsme"
@@ -235,6 +236,20 @@ func runExtensionCLI(rootDir, vaultDir string, args []string) {
 		if err := extension.ApplyTrustBundle(vaultDir, raw); err != nil {
 			fmt.Fprintf(os.Stderr, "hq extension apply-trust failed: %v\n", err)
 			os.Exit(1)
+		}
+		for _, r := range offer.ValidateLiveOfferContracts(vaultDir) {
+			if !r.OK {
+				fmt.Fprintf(os.Stderr, "[WARN] broken connector offer contract %s:%s: %s\n", r.Connector, r.Action, r.Detail)
+				_, _ = findings.Record(vaultDir, findings.RecordInput{
+					Producer:  findings.ProducerHost,
+					Category:  "offer_contract",
+					Severity:  findings.SeverityCritical,
+					Component: "connector:" + r.Connector,
+					RuleID:    r.Action,
+					Source:    "extension_trust",
+					Summary:   fmt.Sprintf("Live connector offer contract %s:%s invalid after trust update: %s", r.Connector, r.Action, r.Detail),
+				})
+			}
 		}
 		_ = webui.SyncMarkdownConsole(vaultDir)
 		fmt.Println("Applied SHA-256 trust bundle to private/trust.json")
@@ -1125,9 +1140,10 @@ func runOfferCLI(vaultDir string, args []string) {
 
 	var kvFlags repeatFlag
 	fs := flag.NewFlagSet("offer stage", flag.ExitOnError)
+	itemFlag := fs.String("item", "", "Outbox item ID (derives connector, account, action, thread, and reply target in Ring-0)")
 	connFlag := fs.String("connector", "", "Connector ID")
 	acctFlag := fs.String("account", "", "Optional account alias")
-	actionFlag := fs.String("action", "reply", "Declared offer action (e.g. reply, send)")
+	actionFlag := fs.String("action", "", "Declared offer action (defaults to connector reply action when --item is set, else reply)")
 	threadFlag := fs.String("thread", "", "Thread key")
 	toFlag := fs.String("to", "", "Optional To recipient(s)")
 	ccFlag := fs.String("cc", "", "Optional Cc recipient(s)")
@@ -1160,6 +1176,7 @@ func runOfferCLI(vaultDir string, args []string) {
 	sup := *supersedeFlag
 	resumeOnDecide := false
 	prop, err := offer.StageOffer(context.Background(), vaultDir, offer.StageRequest{
+		ItemID:         *itemFlag,
 		Connector:      *connFlag,
 		Account:        *acctFlag,
 		Action:         *actionFlag,
