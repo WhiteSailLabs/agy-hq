@@ -93,7 +93,7 @@ func requireAutoDreamHolder(vaultDir, verb string) {
 	_ = vault.TouchDreamRunHeartbeat(vaultDir, callerConv, time.Now().UTC())
 }
 
-func runMemoryDreamCLI(vaultDir string, args []string) {
+func runMemoryDreamCLI(rootDir, vaultDir string, args []string) {
 	sub := "status"
 	rest := args
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -192,11 +192,12 @@ func runMemoryDreamCLI(vaultDir string, args []string) {
 			}
 		}
 		plan, err := vault.BuildDreamPlan(vaultDir, vault.DreamPlanOptions{
-			Since:   since,
-			Until:   planUntil,
-			Now:     planNow,
-			Limit:   *limit,
-			Compact: !*full,
+			RepoRoot: rootDir,
+			Since:    since,
+			Until:    planUntil,
+			Now:      planNow,
+			Limit:    *limit,
+			Compact:  !*full,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq memory dream begin failed: %v\n", err)

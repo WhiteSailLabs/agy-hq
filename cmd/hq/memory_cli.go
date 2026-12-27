@@ -210,7 +210,7 @@ func runMemoryCLI(rootDir, vaultDir string, args []string) {
 		}
 
 	case "dream":
-		runMemoryDreamCLI(vaultDir, rest)
+		runMemoryDreamCLI(rootDir, vaultDir, rest)
 
 	case "dream-stage":
 		runMemoryDreamStageCLI(rootDir, vaultDir, rest)
@@ -230,10 +230,11 @@ func runMemoryCLI(rootDir, vaultDir string, args []string) {
 			os.Exit(1)
 		}
 		plan, err := vault.BuildDreamPlan(vaultDir, vault.DreamPlanOptions{
-			Since:   since,
-			Now:     time.Now().UTC(),
-			Limit:   *limit,
-			Compact: !*full,
+			RepoRoot: rootDir,
+			Since:    since,
+			Now:      time.Now().UTC(),
+			Limit:    *limit,
+			Compact:  !*full,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "hq memory dream-plan failed: %v\n", err)
@@ -254,6 +255,10 @@ func runMemoryCLI(rootDir, vaultDir string, args []string) {
 			len(plan.SalientConversations), plan.SkippedTaintedTurns, plan.SkippedEphemeralConv)
 		fmt.Printf("  MEMORY.md: %d lines, %d bytes (overBudget=%v) · overdueFacts=%d · pendingArchiveDays=%d\n",
 			plan.MemoryLines, plan.MemoryBytes, plan.MemoryOverBudget, plan.OverdueTTLFactCount, plan.PendingArchiveDays)
+		if r := plan.RuleReview; r != nil {
+			fmt.Printf("  Rule review: %d active facts, %d rule files (see --json for references)\n",
+				len(r.FactIDs)+r.OmittedFacts, len(r.RuleFiles)+r.OmittedRules)
+		}
 		if len(plan.WikiAlerts) > 0 {
 			fmt.Printf("  Wiki alerts: %s\n", strings.Join(plan.WikiAlerts, ", "))
 		}

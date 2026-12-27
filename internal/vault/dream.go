@@ -23,11 +23,12 @@ type DreamCursor struct {
 
 // DreamPlanOptions configures BuildDreamPlan.
 type DreamPlanOptions struct {
-	Since   time.Time
-	Until   time.Time // Optional strict upper bound for pinned snapshot plans (RFC-0033 P1-3)
-	Now     time.Time
-	Limit   int
-	Compact bool // RFC-0033: replace filesModified array with filesModifiedCount
+	RepoRoot string // Optional checkout for the rule inventory.
+	Since    time.Time
+	Until    time.Time // Optional strict upper bound for pinned snapshot plans (RFC-0033 P1-3)
+	Now      time.Time
+	Limit    int
+	Compact  bool // RFC-0033: replace filesModified array with filesModifiedCount
 }
 
 // DreamConversationItem summarizes one salient non-ephemeral, untainted conversation since the last cursor.
@@ -48,6 +49,7 @@ type DreamConversationItem struct {
 
 // DreamPlan is the deterministic, 0-token consolidation blueprint emitted by `hq memory dream-plan`.
 type DreamPlan struct {
+	RuleReview           *DreamRuleReview        `json:"ruleReview,omitempty"`
 	GeneratedAt          string                  `json:"generatedAt"`
 	Since                string                  `json:"since"`
 	CursorLastCommitted  string                  `json:"cursorLastCommitted,omitempty"`
@@ -114,6 +116,9 @@ func (p *DreamPlan) PrecheckLine() string {
 		p.PendingRSICount,
 		p.MemoryOverBudget,
 	)
+	if r := p.RuleReview; r != nil {
+		line += fmt.Sprintf(" ruleReview=%d", len(r.FactIDs)+r.OmittedFacts)
+	}
 	return store.TruncateRunesWithSuffix(line, 190, "...")
 }
 
@@ -312,10 +317,31 @@ func BuildDreamPlan(vaultDir string, opts DreamPlanOptions) (*DreamPlan, error) 
 		salient = salient[:limit]
 	}
 
-	audit, err := AuditMemory(vaultDir, completedSlugs)
+	cutoff := now
+	if !opts.Until.IsZero() && opts.Until.Before(cutoff) {
+		cutoff = opts.Until
+	}
+	audit, data, err := auditMemoryInternal(vaultDir, completedSlugs, cutoff)
 	if err != nil {
 		return nil, err
 	}
+
+	// Use the same snapshot and conversation exclusions as the rest of the plan.
+	// Only new facts cause a wake-up. Permanent rules alone never do.
+	var reviewIDs []string
+	for _, f := range data.activeFacts {
+		added, ok := parseAnyTimestamp(f.ValidFrom)
+		if !ok || !added.After(since) || added.After(cutoff) || strings.TrimSpace(f.ID) == "" {
+			continue
+		}
+		cid := strings.TrimSpace(f.SourceConv)
+		key := strings.ToLower(cid)
+		if cid != "" && (ephemeralConvs[key] || taintedJournalConvs[key] || isTaintedStore(cid, key)) {
+			continue
+		}
+		reviewIDs = append(reviewIDs, f.ID)
+	}
+	review := newDreamRuleReview(vaultDir, opts.RepoRoot, reviewIDs)
 
 	var wikiAlerts []string
 	for _, s := range audit.InvalidTopicHeaders {
@@ -337,7 +363,7 @@ func BuildDreamPlan(vaultDir string, opts DreamPlanOptions) (*DreamPlan, error) 
 	pendingArchiveDays := countHotJournalDaysOlderThan(vaultDir, now.AddDate(0, 0, -DefaultHotArchiveDays))
 	negConstraints, pendingRSI := collectDreamConstraintsAndRSI(vaultDir, now.AddDate(0, 0, -30), now, 10)
 
-	hasDelta := len(salient) > 0 ||
+	hasDelta := review != nil || len(salient) > 0 ||
 		audit.OverdueTTLFactCount > 0 ||
 		audit.OverBudget ||
 		len(audit.StaleReferences) > 0 ||
@@ -346,6 +372,7 @@ func BuildDreamPlan(vaultDir string, opts DreamPlanOptions) (*DreamPlan, error) 
 		pendingRSI > 0
 
 	return &DreamPlan{
+		RuleReview:           review,
 		GeneratedAt:          now.UTC().Format(time.RFC3339),
 		Since:                since.UTC().Format(time.RFC3339),
 		CursorLastCommitted:  cur.LastCommittedAt,

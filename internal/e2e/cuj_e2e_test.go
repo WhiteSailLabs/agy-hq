@@ -6737,6 +6737,11 @@ func TestCUJ39_MemoryV2ScopedTopicsSearchDreamPlanAndEval(t *testing.T) {
 		t.Fatalf("hq init failed: %v (%s)", err, out)
 	}
 
+	idlePrecheck, err := env.run("", "memory", "dream-plan", "--precheck")
+	if err != nil || strings.TrimSpace(idlePrecheck) != "" {
+		t.Fatalf("expected empty stdout from idle `dream-plan --precheck`, got err=%v out=%q", err, idlePrecheck)
+	}
+
 	// 1. Add scoped durable facts (--scope, --expires, --pinned) and verify unattended [Auto] worker is denied add-fact
 	if out, err := env.run("", "memory", "add-fact",
 		"--id=f-cuj39-repo", "--topic=architecture", "--scope=repo:blogs",
@@ -6789,14 +6794,14 @@ func TestCUJ39_MemoryV2ScopedTopicsSearchDreamPlanAndEval(t *testing.T) {
 		}
 	}
 
-	// 4. Verify `hq memory dream-plan --precheck` returns empty stdout when idle, non-empty when journal delta arrives,
-	//    and resets to empty ONLY after `hq memory commit` advances dream_cursor.json
+	// 4. Check fact-only and journal deltas separately, without advancing the dream cursor.
 	if out, err := env.run("", "memory", "commit", "--message=chore(vault): cuj39 baseline"); err != nil {
 		t.Fatalf("baseline hq memory commit failed: %v (%s)", err, out)
 	}
-	idlePrecheck, err := env.run("", "memory", "dream-plan", "--precheck")
-	if err != nil || strings.TrimSpace(idlePrecheck) != "" {
-		t.Fatalf("expected empty stdout from idle `dream-plan --precheck`, got err=%v out=%q", err, idlePrecheck)
+	// A plain commit does not review either of the two new facts or move the dream cursor.
+	factsOnly, err := env.run("", "memory", "dream-plan", "--precheck")
+	if err != nil || !strings.Contains(factsOnly, "convs=0") || !strings.Contains(factsOnly, "ruleReview=2") {
+		t.Fatalf("expected facts-only review before journal activity, got err=%v out=%q", err, factsOnly)
 	}
 	today := time.Now().UTC().Format("2006-01-02")
 	_ = os.MkdirAll(filepath.Join(env.vaultDir, "memory", "journal", today), 0o700)

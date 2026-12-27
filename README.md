@@ -247,6 +247,7 @@ agy-hq/                                # LAYER 1: Open-Source Agent OS (Tracked 
 | | `./bin/hq memory lookup / add-entity / profile <get\|set\|unset>` | On-demand dossier lookup (`< 5ms`) and private household profile autofill |
 | | `./bin/hq memory forget "<query>" [--block-pii]` | Cascading 4-layer surgical scrub across facts, `MEMORY.md`, topics, entities, and notes |
 | | `./bin/hq memory dream-plan / eval / verify-transcript / commit` | Dreaming precheck, `F1`–`F4` memory eval, transcript verification, and Vault commit |
+| | `./bin/hq memory dream-plan --since 24h --json` | Inspect `ruleReview` for active fact IDs added in the window and permanent Markdown rule files. Each list shows up to 32 sorted references with overflow counts. The nightly skill checks for conflicts and flags them in the Morning Brief. |
 | | `./bin/hq memory add-fact / prune-fact / compact` | Record, soft-prune, or compact scoped bi-temporal facts with provenance |
 | | `./bin/hq rsi mine / record-correction / context` | Mine 0-token friction events, record user corrections, and inspect scrubbed RSI evidence packets |
 | | `./bin/hq rsi hypothesize / verify / probes / record-probe / propose / apply / stage-nightly / eval / ablate / compact / export / migrate-overlays / status` | Synthesize, 4-gate verify, safety-probe, stage, apply, held-out eval, ablate, and export RSI v2 patches (`RFC-0029`) |
