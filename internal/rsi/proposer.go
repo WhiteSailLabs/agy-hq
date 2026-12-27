@@ -599,6 +599,10 @@ func Ablate(rootDir, vaultDir, currentModel string) ([]RSIHypothesis, error) {
 				}
 			}
 
+			provenance := ""
+			if r.Kind == "guardrail" {
+				provenance = fmt.Sprintf(" (origin=%s, failureSignature=%q, failureSummary=%q, enforcementHits=%d)", origin, r.FailureSignature, r.FailureSummary, r.EnforcementHits)
+			}
 			shouldDeprecate := false
 			reason := ""
 			if harmful > helpful && harmful > 0 {
@@ -609,6 +613,17 @@ func Ablate(rootDir, vaultDir, currentModel string) ([]RSIHypothesis, error) {
 				reason = fmt.Sprintf("rule %s was scoped to model %q; ablated for upgraded model %q", r.ID, modelScope, currentModel)
 			} else if helpful == 0 && r.Added != "" && origin != "user_correction" {
 				if addedTime, err := time.Parse("2006-01-02", r.Added); err == nil && now.Sub(addedTime) > 30*24*time.Hour {
+					// Quiet guardrails may be preventing the failure. Return a
+					// review item only, never a diff that nightly staging could apply.
+					if r.Kind == "guardrail" {
+						staged = append(staged, RSIHypothesis{
+							ID: fmt.Sprintf("rsi-%s-review-%s", today, r.ID), Status: "manual_review",
+							Title:       fmt.Sprintf("Review quiet guardrail %s in %s", r.ID, filepath.Base(filepath.Dir(absPath))),
+							RootCause:   "No helpful activations for over 30 days. Review before removing or promoting this rule." + provenance,
+							TargetFiles: []string{rel}, ObservationIDs: []string{r.Source}, Origin: origin,
+						})
+						continue
+					}
 					shouldDeprecate = true
 					reason = fmt.Sprintf("rule %s has 0 helpful activations >30d after addition (%s)", r.ID, r.Added)
 				}
@@ -636,7 +651,7 @@ func Ablate(rootDir, vaultDir, currentModel string) ([]RSIHypothesis, error) {
 				Ring:               Ring2SkillTrigger,
 				FaultLayer:         FaultWorkerACIOrSkill,
 				Title:              fmt.Sprintf("Ablate obsolete skill rule %s from %s", r.ID, filepath.Base(filepath.Dir(absPath))),
-				RootCause:          reason,
+				RootCause:          reason + provenance,
 				EditRationale:      "Reclaim skill prompt budget by removing obsolete or regressed rule.",
 				PredictedOutcome:   "Lower prompt overhead with no reliability loss.",
 				Origin:             "ablation",

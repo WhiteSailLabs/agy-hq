@@ -3,6 +3,7 @@ package extension
 import (
 	"context"
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -323,13 +324,17 @@ var (
 
 // ParsedRSIRule represents a parsed `<!-- rsi:rule ... -->` metadata block in a SKILL.md or overlay file.
 type ParsedRSIRule struct {
-	ID         string
-	Source     string
-	ModelScope string
-	Added      string
-	Helpful    int
-	Harmful    int
-	Origin     string
+	Kind             string
+	FailureSignature string
+	FailureSummary   string
+	EnforcementHits  int
+	ID               string
+	Source           string
+	ModelScope       string
+	Added            string
+	Helpful          int
+	Harmful          int
+	Origin           string
 }
 
 // ParseRSIRules extracts all `<!-- rsi:rule ... -->` metadata headers from a skill or overlay document.
@@ -342,6 +347,16 @@ func ParseRSIRules(content string) []ParsedRSIRule {
 		var r ParsedRSIRule
 		for _, kv := range kvs {
 			switch kv[1] {
+			case "kind":
+				r.Kind = kv[2]
+			case "failureSignature":
+				r.FailureSignature = html.UnescapeString(kv[2])
+			case "failureSummary":
+				r.FailureSummary = html.UnescapeString(kv[2])
+			case "enforcementHits":
+				if n, err := strconv.Atoi(kv[2]); err == nil && n >= 0 {
+					r.EnforcementHits = n
+				}
 			case "id":
 				r.ID = kv[2]
 			case "source":

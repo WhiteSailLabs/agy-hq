@@ -280,7 +280,19 @@ When approved via `./bin/hq approve <propId> --sha256=<prefix>`:
 
 #### C. Model-Upgrade Scaffolding Ablation (`./bin/hq rsi ablate --model=<new-model>`)
 When a new frontier model is adopted (e.g., upgrading the default model in `USER.md`), running `./bin/hq rsi ablate` evaluates all active `<!-- rsi:rule -->` entries against their historical replay fixtures *with the rule temporarily stripped*:
-- If the new model passes the replay fixture in 1 step *without* the rule (or if a rule has `helpfulCount == 0` over 30 sessions), `hq rsi ablate` stages a `DEPRECATE_SKILL_RULE` cleanup proposal—keeping `.agents/plugins/agy-hq/skills/` lean and immune to scaffolding rot.
+- If the new model passes the replay fixture in 1 step *without* the rule (or if an ordinary auto-mined rule has zero helpful hits after 30 days), `hq rsi ablate` stages a `DEPRECATE_SKILL_RULE` cleanup proposal—keeping `.agents/plugins/agy-hq/skills/` lean and immune to scaffolding rot.
+
+For a preventive rule, include `"kind":"guardrail"` in the input to
+`hq rsi hypothesize --from-json`. Optional `failureSignature` and
+`failureSummary` capture the original incident in up to 160 characters
+each. Supply `enforcementHits` as the observed number of deterministic
+blocks, separate from helpful recoveries. This is a snapshot, not a live
+hook counter. After 30 quiet days, `hq rsi ablate --json` returns a
+`manual_review` item with the evidence and no removal diff. Review the
+rule in its target file before deciding whether to keep, promote or remove
+it. Silence alone never queues a guardrail for removal. Harmful feedback
+and an explicit model upgrade still use the usual proposal process.
+
 
 ---
 

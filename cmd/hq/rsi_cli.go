@@ -411,7 +411,13 @@ func runRSICLI(rootDir, vaultDir string, args []string) {
 			printJSON(staged)
 			return
 		}
-		fmt.Printf("RSI Ablation Sweep: staged %d deprecation hypothesis(es)\n", len(staged))
+		reviews := 0
+		for _, h := range staged {
+			if h.Status == "manual_review" {
+				reviews++
+			}
+		}
+		fmt.Printf("RSI Ablation Sweep: staged %d deprecation hypothesis(es), %d manual review(s)\n", len(staged)-reviews, reviews)
 		for _, h := range staged {
 			fmt.Printf("  - %s: %s (%s)\n", h.ID, h.Title, h.RootCause)
 		}

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zjshen14/agy-hq/internal/extension"
 	"github.com/zjshen14/agy-hq/internal/vault"
 )
 
@@ -602,5 +603,49 @@ func TestMinePerTurnAttributionAndFileToolSubstrate(t *testing.T) {
 	_, subCLI := classifyFailureAndSubstrate(FrictionErrorRecovery, "internal/hooks", "hq hook pre-tool", "panic: nil pointer")
 	if subCLI != "ring1_cli_triage" {
 		t.Fatalf("expected real CLI command error in internal/hooks to route to ring1_cli_triage, got %q", subCLI)
+	}
+}
+
+func TestQuietGuardrailNeedsReview(t *testing.T) {
+	root, v := setupTestRootAndVault(t)
+	file := filepath.Join(v, "skills", "swe-pulse", "SKILL.md")
+	content := LearnedRulesHeading + "\n" + `<!-- rsi:rule id="safe" source="obs" model_scope="all" origin="auto_mined" added="2020-01-01" helpful="0" harmful="0" kind="guardrail" failureSignature="missing-check" failureSummary="Skipped a check" enforcementHits="7" -->` + "\n- Check before acting.\n"
+	if err := os.WriteFile(file, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		rows, err := Ablate(root, v, "")
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("review: %+v, %v", rows, err)
+		}
+		h := rows[0]
+		if h.Status != "manual_review" || h.DeltaOp != nil || h.ProposedDiff != "" {
+			t.Fatalf("unexpected removal: %+v", h)
+		}
+		for _, want := range []string{"auto_mined", "missing-check", "Skipped a check", "enforcementHits=7"} {
+			if !strings.Contains(h.RootCause, want) {
+				t.Errorf("missing %q in %q", want, h.RootCause)
+			}
+		}
+		if _, err := LoadHypothesis(v, h.ID); err == nil {
+			t.Fatal("review entered the mutation queue")
+		}
+	}
+}
+
+func TestGuardrailProvenanceRoundTrip(t *testing.T) {
+	root, v := setupTestRootAndVault(t)
+	spec := HypothesisInput{SkillSlug: "swe-pulse", RuleText: "Check the fixture.", Kind: "guardrail", FailureSignature: "missing-check", FailureSummary: "Skipped \"a\" -->\n check", EnforcementHits: 3}
+	h, err := HypothesizeFromJSON(root, v, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := extension.ParseRSIRules(h.DeltaOp.Content)
+	if len(rows) != 1 || rows[0].Origin != "auto_mined" || rows[0].Kind != "guardrail" || rows[0].FailureSignature != "missing-check" || rows[0].FailureSummary != `Skipped "a" --> check` || rows[0].EnforcementHits != 3 || rows[0].Helpful != 0 {
+		t.Fatalf("metadata: %+v", rows)
+	}
+	spec.EnforcementHits = -1
+	if _, err := HypothesizeFromJSON(root, v, spec); err == nil {
+		t.Fatal("accepted negative count")
 	}
 }

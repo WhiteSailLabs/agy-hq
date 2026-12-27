@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -116,6 +117,10 @@ type ObservationContext struct {
 
 // HypothesisInput is the structured JSON schema accepted by `hq rsi hypothesize --from-json`.
 type HypothesisInput struct {
+	Kind             string `json:"kind,omitempty"`
+	FailureSignature string `json:"failureSignature,omitempty"`
+	FailureSummary   string `json:"failureSummary,omitempty"`
+	EnforcementHits  int    `json:"enforcementHits,omitempty"`
 	ObservationID    string `json:"observationId"`
 	SkillSlug        string `json:"skillSlug"`
 	RuleID           string `json:"ruleId,omitempty"`
@@ -906,6 +911,23 @@ func HypothesizeFromJSON(rootDir, vaultDir string, spec HypothesisInput) (*RSIHy
 		originAttr = ` origin="user_correction"`
 	}
 
+	if spec.Kind != "" && spec.Kind != "guardrail" {
+		return nil, fmt.Errorf("unsupported rule kind %q", spec.Kind)
+	}
+	if spec.EnforcementHits < 0 {
+		return nil, fmt.Errorf("enforcementHits must be non-negative")
+	}
+	if spec.Kind == "guardrail" {
+		if origin != "user_correction" {
+			originAttr = ` origin="` + html.EscapeString(strings.Join(strings.Fields(origin), " ")) + `"`
+		}
+		compact := func(value string) string {
+			value = redact.ScrubForUntrustedOutput(vaultDir, sanitizePIIForTrackedSkill(rootDir, value))
+			chars := []rune(strings.Join(strings.Fields(value), " "))
+			return html.EscapeString(string(chars[:min(len(chars), 160)]))
+		}
+		originAttr += fmt.Sprintf(` kind="guardrail" failureSignature="%s" failureSummary="%s" enforcementHits="%d"`, compact(spec.FailureSignature), compact(spec.FailureSummary), spec.EnforcementHits)
+	}
 	cleanRule := sanitizePIIForTrackedSkill(rootDir, ruleText)
 	if !strings.HasPrefix(cleanRule, "- ") {
 		cleanRule = "- " + cleanRule
