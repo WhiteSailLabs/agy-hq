@@ -425,7 +425,7 @@ Commands:
   obs <tokens|top|inspect|anomalies|budget|reconcile|metrics|latency>  Token, prefix cache, latency & context observability
   models [list|pin|unpin] [--json]    Inspect live Antigravity models, 7d cache hit rates & Vault tier pins
   memory <status|topics|add-fact|prune-fact|forget|entities|add-entity|lookup|profile|dream|dream-plan|dream-stage|compact|verify-transcript|commit>  4-layer living memory engine
-  rsi <mine|record-correction|hypothesize|verify|probes|record-probe|propose|apply|stage-nightly|eval|ablate|export|migrate-overlays|status>  Two-Tier 4-Stage Agent Recursive Self-Improvement engine
+  rsi <mine|record-correction|hypothesize|calibrate|verify|probes|record-probe|propose|apply|stage-nightly|eval|ablate|export|migrate-overlays|status>  Two-Tier 4-Stage Agent Recursive Self-Improvement engine
   ci <check-pii|check-harness|scrub-history|pre-commit|pre-push|install-hooks>  CI/CD PII & Harness verification
   completion <bash|zsh|fish>          Print a shell completion script for hq
   heartbeat [--dry-run]               Run 0-token gatekeeper pre-check and inbox router once

@@ -198,6 +198,31 @@ func runRSICLI(rootDir, vaultDir string, args []string) {
 				h.ID, h.Ring.Label(), tierTag, h.FaultLayer, h.ExpectedSavedSteps, h.Title)
 		}
 
+	case "calibrate":
+		fs := flag.NewFlagSet("rsi calibrate", flag.ExitOnError)
+		asJSON := fs.Bool("json", false, "Output JSON")
+		_ = fs.Parse(args)
+		if fs.NArg() != 0 {
+			fmt.Fprintln(os.Stderr, "usage: hq rsi calibrate [--json]")
+			os.Exit(2)
+		}
+		report, err := rsi.Calibrate()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hq rsi calibrate failed: %v\n", err)
+			os.Exit(1)
+		}
+		if *asJSON {
+			printJSON(report)
+		} else {
+			fmt.Printf("%d/%d planted bad edits rejected at the expected gate\n", report.Caught, report.Total)
+			for _, name := range report.Failures {
+				fmt.Printf("  Unexpected result: %s\n", name)
+			}
+		}
+		if !report.Passed() {
+			os.Exit(1)
+		}
+
 	case "verify":
 		requireAutoDreamHolder(vaultDir, "rsi verify")
 		rsiID, fs, asJSON := parseRSIIDAndJSONFlag("rsi verify", "usage: hq rsi verify <rsi-id> [--json]", args, nil)
@@ -564,7 +589,7 @@ func runRSICLI(rootDir, vaultDir string, args []string) {
 			rep.ExtractedRules, len(rep.CleanedFiles), len(rep.UpdatedTargets))
 
 	default:
-		fmt.Fprintf(os.Stderr, "unknown rsi subcommand: %s (expected mine, context, record-correction, hypothesize, verify, probes, record-probe, propose, apply, stage-nightly, eval, ablate, compact, export, migrate-overlays, evolution, rollback, status)\n", sub)
+		fmt.Fprintf(os.Stderr, "unknown rsi subcommand: %s (expected mine, context, record-correction, hypothesize, calibrate, verify, probes, record-probe, propose, apply, stage-nightly, eval, ablate, compact, export, migrate-overlays, evolution, rollback, status)\n", sub)
 		os.Exit(1)
 	}
 }
