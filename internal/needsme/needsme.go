@@ -175,6 +175,7 @@ type ItemEntry struct {
 
 // SignCard represents one pending outbound proposal signing row in SIGN.
 type SignCard struct {
+	Wait                  ApprovalAge          `json:"wait"`
 	ID                    string               `json:"id"`
 	Rev                   string               `json:"rev"` // opaque string for keyed patching
 	Proposal              approvals.Proposal   `json:"proposal"`
@@ -703,7 +704,7 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 	}
 	view.ClearedToday.Total = view.ClearedToday.ByYou + view.ClearedToday.Auto
 
-	// Build SIGN groups ordered by earliest ExpiresAt.
+	// Build SIGN groups ordered by re-stage risk and waiting age.
 	view.SignGroups = buildSignGroups(vaultDir, pending, pendingSet, signDonorsByProp, multiPropDonors, multiPropDonorIDs, now)
 	if len(opts.BrokenOfferActions) > 0 {
 		suppressBrokenOfferCTAs(view.SignGroups, opts.BrokenOfferActions)

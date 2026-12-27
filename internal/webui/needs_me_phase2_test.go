@@ -386,3 +386,16 @@ func TestNeedsMePhase2RoutesAndUndoSemantics(t *testing.T) {
 		t.Fatalf("mark-replied failed (%d): %s", rr.Code, rr.Body.String())
 	}
 }
+
+func TestApprovalWaitAndRestageChips(t *testing.T) {
+	row := needsme.SignCard{ID: "review", Proposal: approvals.Proposal{CreatedAt: "2026-12-03T10:00:00Z"}, Wait: needsme.ApprovalAge{
+		Since: "2026-12-03T10:00:00Z", Label: "3h 20m", Warn: true, Restaged: true, Original: "2026-12-01T09:00:00Z", Comparison: "inputs changed since original",
+	}}
+	st := DashboardState{NeedsMeView: needsme.View{Counts: needsme.Counts{S: 1, N: 1}, SignGroups: []needsme.SignGroup{{ID: "sg-review", Rows: []needsme.SignCard{row}}}}}
+	renderNeedsMeState(&st)
+	for _, want := range []string{`nm-chip-warn">waiting`, `data-time-mode="wait"`, "3h 20m", "re-staged · verify context", "inputs changed since original", "originally staged 2026-12-01T09:00:00Z", "re-staged 2026-12-03T10:00:00Z"} {
+		if !strings.Contains(st.NeedsMeHTML, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}

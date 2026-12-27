@@ -2602,6 +2602,11 @@ function fallbackCopyText(text, onDone) {
 function fmtRelativeTime(iso, mode) {
   const t = Date.parse(iso);
   if (!iso || isNaN(t)) return '';
+  if (mode === 'wait') {
+    const mins = Math.max(0, Math.floor((Date.now() - t) / 60000));
+    if (mins < 1) return '<1m';
+    return mins < 60 ? mins + 'm' : Math.floor(mins / 60) + 'h ' + String(mins % 60).padStart(2, '0') + 'm';
+  }
   const diffSec = Math.round((t - Date.now()) / 1000);
   const abs = Math.abs(diffSec);
   const unit = (abs < 90) ? 'just now'
@@ -2618,6 +2623,13 @@ function hydrateRelativeTimes(root) {
   scope.querySelectorAll('time.nm-time[datetime]').forEach(el => {
     const iso = el.getAttribute('datetime') || '';
     const mode = el.getAttribute('data-time-mode') || 'age';
+    if (mode === 'wait') {
+      const end = Date.parse(el.dataset.expiry);
+      const start = Date.parse(iso);
+      if (end > start && Date.now() >= (start + end) / 2) {
+        el.parentElement.classList.replace('nm-chip-muted', 'nm-chip-warn');
+      }
+    }
     const rel = fmtRelativeTime(iso, mode);
     if (rel) {
       if (!el.getAttribute('title')) el.setAttribute('title', iso);

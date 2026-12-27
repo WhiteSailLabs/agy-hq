@@ -249,20 +249,9 @@ func buildSignGroups(
 	if len(pending) == 0 {
 		return nil
 	}
-	sorted := append([]approvals.Proposal(nil), pending...)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		ti, ei := store.ParseRFC3339(sorted[i].ExpiresAt)
-		tj, ej := store.ParseRFC3339(sorted[j].ExpiresAt)
-		if ei != ej {
-			return ei
-		}
-		if ei && ej && !ti.Equal(tj) {
-			return ti.Before(tj)
-		}
-		return sorted[i].ID < sorted[j].ID
-	})
-	propByID := make(map[string]approvals.Proposal, len(sorted))
-	for _, p := range sorted {
+	ages := approvalAges(vaultDir, pending, now)
+	propByID := make(map[string]approvals.Proposal, len(pending))
+	for _, p := range pending {
 		propByID[p.ID] = p
 	}
 	sort.SliceStable(multiDonors, func(i, j int) bool {
@@ -284,13 +273,12 @@ func buildSignGroups(
 			continue
 		}
 		sort.SliceStable(groupProps, func(i, j int) bool {
-			ti, ei := store.ParseRFC3339(groupProps[i].ExpiresAt)
-			tj, ej := store.ParseRFC3339(groupProps[j].ExpiresAt)
-			if ei != ej {
-				return ei
+			a, b := ages[groupProps[i].ID], ages[groupProps[j].ID]
+			if olderApproval(a, b) {
+				return true
 			}
-			if ei && ej && !ti.Equal(tj) {
-				return ti.Before(tj)
+			if olderApproval(b, a) {
+				return false
 			}
 			return groupProps[i].ID < groupProps[j].ID
 		})
@@ -308,6 +296,7 @@ func buildSignGroups(
 				}
 			}
 			sc := buildSignCard(vaultDir, p, &cpDonor, nil, now)
+			sc.Wait = ages[p.ID]
 			if sc.ContextUpdated {
 				groupCtxUpdated = true
 			}
@@ -330,7 +319,7 @@ func buildSignGroups(
 		})
 	}
 
-	for _, p := range sorted {
+	for _, p := range pending {
 		if groupedProp[p.ID] {
 			continue
 		}
@@ -359,6 +348,7 @@ func buildSignGroups(
 			related = append(related, cands[i])
 		}
 		sc := buildSignCard(vaultDir, p, primary, related, now)
+		sc.Wait = ages[p.ID]
 		groups = append(groups, SignGroup{
 			ID:           "sg-" + p.ID,
 			IsMulti:      false,
@@ -370,13 +360,12 @@ func buildSignGroups(
 	}
 
 	sort.SliceStable(groups, func(i, j int) bool {
-		ti, ei := store.ParseRFC3339(groups[i].Rows[0].ExpiresAt)
-		tj, ej := store.ParseRFC3339(groups[j].Rows[0].ExpiresAt)
-		if ei != ej {
-			return ei
+		a, b := groups[i].Rows[0].Wait, groups[j].Rows[0].Wait
+		if olderApproval(a, b) {
+			return true
 		}
-		if ei && ej && !ti.Equal(tj) {
-			return ti.Before(tj)
+		if olderApproval(b, a) {
+			return false
 		}
 		return groups[i].ID < groups[j].ID
 	})

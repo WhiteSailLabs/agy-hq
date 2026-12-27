@@ -73,6 +73,16 @@ func TestListReadOnlyNoDiskWritesAndR31Restage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected R3-1 restage to succeed immediately: %v", err)
 	}
+	age := approvalAges(vaultDir, []approvals.Proposal{fresh}, now)[fresh.ID]
+	if !age.Restaged || age.Original != prop.CreatedAt || age.Comparison != "payload unchanged" {
+		t.Fatalf("restaged: %+v", age)
+	}
+	changed := fresh
+	changed.Command = "hq help"
+	age = approvalAges(vaultDir, []approvals.Proposal{changed}, now)[fresh.ID]
+	if age.Comparison != "inputs changed since original" {
+		t.Fatalf("changed: %+v", age)
+	}
 	if fresh.Metadata["restagedFrom"] != prop.ID {
 		t.Fatalf("expected restagedFrom=%s, got %q", prop.ID, fresh.Metadata["restagedFrom"])
 	}
@@ -275,5 +285,35 @@ func TestGmailFallbackEvidenceLink(t *testing.T) {
 	}, outbox.ClassifyResult{Disposition: outbox.DispFYI}, now)
 	if len(entryBad.InlineEvidence) != 0 {
 		t.Fatalf("expected unsafe threadKey skipped, got %+v", entryBad.InlineEvidence)
+	}
+}
+
+func TestApprovalWaitOrder(t *testing.T) {
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	stamp := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339) }
+	rows := []approvals.Proposal{
+		{ID: "new", CreatedAt: stamp(-time.Minute), ExpiresAt: stamp(time.Hour)},
+		{ID: "old", CreatedAt: stamp(-200 * time.Minute), ExpiresAt: stamp(3 * time.Hour)},
+		{ID: "unknown", CreatedAt: "invalid"},
+	}
+	groups := buildSignGroups(t.TempDir(), rows, nil, nil, nil, nil, now)
+	if wait := groups[0].Rows[0].Wait; wait.Label != "3h 20m" || !wait.Warn {
+		t.Fatalf("bad waiting time: %+v", wait)
+	}
+	if groups[1].Rows[0].Wait.Warn || groups[2].Rows[0].Wait.Label != "" {
+		t.Fatal("early warning or invalid age")
+	}
+	if len(groups) != 3 || groups[0].Rows[0].ID != "old" || groups[2].Rows[0].ID != "unknown" {
+		t.Fatalf("wrong approval order: %+v", groups)
+	}
+}
+
+func TestApprovalRestagePriority(t *testing.T) {
+	old := ApprovalAge{Since: "2026-01-01T00:00:00Z"}
+	restaged := ApprovalAge{Since: "2026-01-02T00:00:00Z", Restaged: true, Comparison: "payload unchanged"}
+	changed := restaged
+	changed.Comparison = "inputs changed since original"
+	if !olderApproval(changed, restaged) || !olderApproval(restaged, old) || olderApproval(old, changed) {
+		t.Fatal("review changed re-stages first")
 	}
 }
