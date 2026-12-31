@@ -17,6 +17,7 @@ import (
 // DreamCursor tracks the last committed sleep-consolidate watermark in local/memory/dream_cursor.json.
 // It is advanced ONLY on successful `hq memory commit`, never during `--precheck`.
 type DreamCursor struct {
+	LastRunID       string `json:"lastRunId,omitempty"`
 	LastCommittedAt string `json:"lastCommittedAt"`
 	LastRunConvID   string `json:"lastRunConvId,omitempty"`
 }
@@ -326,9 +327,10 @@ func BuildDreamPlan(vaultDir string, opts DreamPlanOptions) (*DreamPlan, error) 
 		return nil, err
 	}
 
-	// Use the same snapshot and conversation exclusions as the rest of the plan.
+	// Review active facts in this snapshot without exposing their contents.
 	// Only new facts cause a wake-up. Permanent rules alone never do.
 	var reviewIDs []string
+	flagged := make(map[string]bool)
 	for _, f := range data.activeFacts {
 		added, ok := parseAnyTimestamp(f.ValidFrom)
 		if !ok || !added.After(since) || added.After(cutoff) || strings.TrimSpace(f.ID) == "" {
@@ -336,12 +338,27 @@ func BuildDreamPlan(vaultDir string, opts DreamPlanOptions) (*DreamPlan, error) 
 		}
 		cid := strings.TrimSpace(f.SourceConv)
 		key := strings.ToLower(cid)
-		if cid != "" && (ephemeralConvs[key] || taintedJournalConvs[key] || isTaintedStore(cid, key)) {
+		if ephemeralConvs[key] {
 			continue
+		}
+		// Keep the journal cursor pinned to plan time. A concurrent writer's
+		// facts must survive even if they predate the holder's commit.
+		if opts.Since.IsZero() && cur.LastRunID != "" && f.PromotedByRun == cur.LastRunID {
+			continue
+		}
+		if cid != "" && (taintedJournalConvs[key] || isTaintedStore(cid, key)) {
+			flagged[f.ID] = true
 		}
 		reviewIDs = append(reviewIDs, f.ID)
 	}
 	review := newDreamRuleReview(vaultDir, opts.RepoRoot, reviewIDs)
+	if review != nil {
+		for _, id := range review.FactIDs {
+			if flagged[id] {
+				review.TaintedFactIDs = append(review.TaintedFactIDs, id)
+			}
+		}
+	}
 
 	var wikiAlerts []string
 	for _, s := range audit.InvalidTopicHeaders {

@@ -61,8 +61,9 @@ func registerDreamKernelHooks(rootDir string) {
 	kernel.RegisteredDreamHealthSummary = vault.FormatDreamRunHealth
 	kernel.RegisteredDreamPrestage = func(vaultDir, eventID string, now time.Time) (string, error) {
 		_, pktDir, err := vault.StageDreamPacket(vaultDir, vault.StageDreamPacketOptions{
-			EventID: eventID,
-			Now:     now,
+			RepoRoot: rootDir,
+			EventID:  eventID,
+			Now:      now,
 			RunObsReconcile: func() (int, error) {
 				return obs.ReconcileSubagentAttribution(vaultDir)
 			},
@@ -373,10 +374,11 @@ func runMemoryDreamStageCLI(rootDir, vaultDir string, rest []string) {
 	}
 
 	opts := vault.StageDreamPacketOptions{
-		EventID: evID,
-		Since:   since,
-		Now:     now,
-		Limit:   *limit,
+		RepoRoot: rootDir,
+		EventID:  evID,
+		Since:    since,
+		Now:      now,
+		Limit:    *limit,
 	}
 	if !*skipAux {
 		opts.RunObsReconcile = func() (int, error) {

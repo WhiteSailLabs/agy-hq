@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/zjshen14/agy-hq/internal/hostpaths"
 	"github.com/zjshen14/agy-hq/internal/store"
 )
 
@@ -444,6 +445,11 @@ func AddFactWithOptions(vaultDir string, opts AddFactOptions) (Fact, string, err
 			Scopes:     scopes,
 			ExpiresAt:  expStr,
 			Pinned:     opts.Pinned,
+		}
+		// SourceConv names the evidence, not the writer. Record the actual
+		// holder while we still have the memory lock, even for --source.
+		if run, ok := IsDreamRunHolder(vaultDir, hostpaths.ResolveConversationID()); ok {
+			newFact.PromotedByRun = run.RunID
 		}
 		newEffectiveScopes := EffectiveFactScopes(newFact)
 

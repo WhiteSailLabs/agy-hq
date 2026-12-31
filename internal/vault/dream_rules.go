@@ -12,10 +12,12 @@ import (
 // DreamRuleReview names the evidence for the nightly skill, never its contents.
 // The planner cannot decide whether a fact contradicts a rule.
 type DreamRuleReview struct {
-	FactIDs      []string `json:"factIds"`
-	RuleFiles    []string `json:"ruleFiles"`
-	OmittedFacts int      `json:"omittedFacts,omitempty"`
-	OmittedRules int      `json:"omittedRules,omitempty"`
+	TaintedFactIDs   []string `json:"taintedFactIds,omitempty"`
+	GlobalPluginsDir string   `json:"globalPluginsDir,omitempty"`
+	FactIDs          []string `json:"factIds"`
+	RuleFiles        []string `json:"ruleFiles"`
+	OmittedFacts     int      `json:"omittedFacts,omitempty"`
+	OmittedRules     int      `json:"omittedRules,omitempty"`
 }
 
 // Check each directory in the relative name before listing it. In particular,
@@ -78,6 +80,12 @@ func newDreamRuleReview(vaultDir, repoRoot string, ids []string) *DreamRuleRevie
 	if len(files) > maxEntries {
 		review.OmittedRules = len(files) - maxEntries
 		review.RuleFiles = files[:maxEntries]
+	}
+	for _, file := range review.RuleFiles {
+		if strings.HasPrefix(file, "global:") {
+			review.GlobalPluginsDir = hostpaths.Resolve(vaultDir).PluginsDir
+			break
+		}
 	}
 	return review
 }

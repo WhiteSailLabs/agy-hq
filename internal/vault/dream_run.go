@@ -318,6 +318,7 @@ func CommitDreamRunCAS(vaultDir, convID, commitMsg, verification, note string, n
 			}
 		}
 		nextCur = DreamCursor{
+			LastRunID:       run.RunID,
 			LastCommittedAt: nextCurTS,
 			LastRunConvID:   convID,
 		}

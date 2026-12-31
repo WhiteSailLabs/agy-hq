@@ -75,6 +75,7 @@ type DreamPacketDigestEntry struct {
 // DreamPacketManifest describes an immutable per-event staged consolidation packet
 // at <vault>/memory/dream/packets/<eventId>/manifest.json (RFC-0033 §3.4.2).
 type DreamPacketManifest struct {
+	RuleReview      *DreamRuleReview         `json:"ruleReview,omitempty"`
 	SchemaVersion   int                      `json:"schemaVersion"`
 	EventID         string                   `json:"eventId"`
 	StagedAt        string                   `json:"stagedAt"`
@@ -93,6 +94,7 @@ type DreamPacketManifest struct {
 
 // StageDreamPacketOptions configures StageDreamPacket.
 type StageDreamPacketOptions struct {
+	RepoRoot        string
 	EventID         string
 	Since           time.Time
 	Now             time.Time
@@ -547,9 +549,10 @@ func StageDreamPacket(vaultDir string, opts StageDreamPacketOptions) (*DreamPack
 	}
 
 	plan, err := BuildDreamPlan(vaultDir, DreamPlanOptions{
-		Since: opts.Since,
-		Now:   now,
-		Limit: opts.Limit,
+		RepoRoot: opts.RepoRoot,
+		Since:    opts.Since,
+		Now:      now,
+		Limit:    opts.Limit,
 	})
 	if err != nil {
 		return nil, "", err
@@ -576,6 +579,7 @@ func StageDreamPacket(vaultDir string, opts StageDreamPacketOptions) (*DreamPack
 
 	nowStr := now.UTC().Format(time.RFC3339)
 	manifest := &DreamPacketManifest{
+		RuleReview:     plan.RuleReview,
 		SchemaVersion:  DreamPacketSchemaVersion,
 		EventID:        eventID,
 		StagedAt:       nowStr,

@@ -6803,10 +6803,13 @@ func TestCUJ39_MemoryV2ScopedTopicsSearchDreamPlanAndEval(t *testing.T) {
 	if err != nil || !strings.Contains(factsOnly, "convs=0") || !strings.Contains(factsOnly, "ruleReview=2") {
 		t.Fatalf("expected facts-only review before journal activity, got err=%v out=%q", err, factsOnly)
 	}
-	today := time.Now().UTC().Format("2006-01-02")
+	// Journal lookback includes the cursor second. Seed a prior turn,
+	// distinct from the upcoming plan even on a fast machine.
+	turnTime := time.Now().UTC().Add(-time.Minute)
+	today := turnTime.Format("2006-01-02")
 	_ = os.MkdirAll(filepath.Join(env.vaultDir, "memory", "journal", today), 0o700)
 	jRec, _ := json.Marshal(vault.JournalRecord{
-		Timestamp:      time.Now().UTC().Add(time.Second).Format(time.RFC3339),
+		Timestamp:      turnTime.Format(time.RFC3339),
 		ConversationID: "conv-cuj39-salient",
 		ExecutionNum:   1,
 		StepCount:      10,
@@ -6830,11 +6833,19 @@ func TestCUJ39_MemoryV2ScopedTopicsSearchDreamPlanAndEval(t *testing.T) {
 	if out, err := env.runWithEnv("", []string{"ANTIGRAVITY_CONVERSATION_ID=" + dreamCID}, "memory", "dream", "begin", "--json"); err != nil {
 		t.Fatalf("hq memory dream begin failed: %v (%s)", err, out)
 	}
+	if out, err := env.runWithEnv("", []string{"ANTIGRAVITY_CONVERSATION_ID=" + dreamCID}, "memory", "add-fact",
+		"--id=f-cuj39-promoted", "--topic=workflow", "--statement=Use the repository build script", "--source=conv-cuj39-salient", "--verified"); err != nil {
+		t.Fatalf("dream promotion: %v (%s)", err, out)
+	}
 	if out, err := env.runWithEnv("", []string{"ANTIGRAVITY_CONVERSATION_ID=" + dreamCID}, "memory", "commit", "--message=chore(vault): cuj39 consolidated", "--verification=full"); err != nil {
 		t.Fatalf("post-dream hq memory commit failed: %v (%s)", err, out)
 	}
 	if _, err := os.Stat(filepath.Join(env.vaultDir, "memory", "dream_cursor.json")); err != nil {
 		t.Fatalf("expected dream_cursor.json created by dream-holder hq memory commit: %v", err)
+	}
+
+	if out, err := env.run("", "memory", "dream-plan", "--precheck"); err != nil || strings.TrimSpace(out) != "" {
+		t.Fatalf("expected idle precheck after dream commit, got err=%v out=%q", err, out)
 	}
 
 	// 5. Verify `hq memory eval --fixtures --json` passes all F1-F4 fixtures and emits M1-M4 telemetry

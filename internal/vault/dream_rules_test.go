@@ -56,15 +56,26 @@ func TestDreamRuleReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !plan.HasDelta || !strings.Contains(plan.PrecheckLine(), "ruleReview=2") {
+	if !plan.HasDelta || !strings.Contains(plan.PrecheckLine(), "ruleReview=3") {
 		t.Fatalf("facts alone must trigger review: %q", plan.PrecheckLine())
 	}
 	want := &DreamRuleReview{
-		FactIDs:   []string{"recent-a", "recent-z"},
-		RuleFiles: []string{".agents/plugins/agy-hq/rules/AGENTS.md", ".agents/rules/a.md", ".agents/rules/b.md", "AGENTS.md", "global:agy-hq/rules/AGENTS.md"},
+		FactIDs:          []string{"recent-a", "recent-z", "tainted"},
+		TaintedFactIDs:   []string{"tainted"},
+		GlobalPluginsDir: filepath.Join(config, "plugins"),
+		RuleFiles:        []string{".agents/plugins/agy-hq/rules/AGENTS.md", ".agents/rules/a.md", ".agents/rules/b.md", "AGENTS.md", "global:agy-hq/rules/AGENTS.md"},
 	}
 	if !reflect.DeepEqual(plan.RuleReview, want) {
 		t.Fatalf("unexpected review: %+v", plan.RuleReview)
+	}
+	manifest, _, err := StageDreamPacket(vaultDir, StageDreamPacketOptions{
+		EventID: "rules-stage", RepoRoot: root, Since: since, Now: opts.Until,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(manifest.RuleReview, want) {
+		t.Fatalf("staged inventory: %+v", manifest.RuleReview)
 	}
 	opts.Since = opts.Until
 	idle, err := BuildDreamPlan(vaultDir, opts)
@@ -72,7 +83,7 @@ func TestDreamRuleReview(t *testing.T) {
 		t.Fatalf("rules alone woke the plan: %+v %v", idle, err)
 	}
 	raw, _ := json.Marshal(plan)
-	if strings.Contains(string(raw), "private") || strings.Contains(string(raw), root) {
+	if strings.Contains(string(raw), "private instructions") || strings.Contains(string(raw), "private fact") || strings.Contains(string(raw), root) {
 		t.Fatalf("leaked content: %s", raw)
 	}
 }
@@ -118,5 +129,45 @@ func TestDreamReviewSkipsLinkedRulesDirectory(t *testing.T) {
 	}
 	if got := dreamRuleFiles(t.TempDir(), root); len(got) != 0 {
 		t.Fatalf("followed link: %v", got)
+	}
+}
+
+func TestDreamOnlySkipsPromotionsFromTheCommittedRun(t *testing.T) {
+	dir := initTestGitVault(t)
+	now := time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC)
+	const holder = "conv-night"
+	if _, err := BeginDreamRun(dir, BeginDreamRunOptions{HolderConvID: holder, PlanGeneratedAt: now.Format(time.RFC3339), Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", holder)
+	add := func(id, source string, offset time.Duration) {
+		t.Helper()
+		if _, _, err := AddFactWithOptions(dir, AddFactOptions{ID: id, SourceConv: source, Topic: "architecture", Statement: "Fact " + id, Now: now.Add(offset)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("promoted", "original-conversation", time.Minute)
+	if _, _, err := CommitDreamRunCAS(dir, holder, "memory: commit promotions", "full", "", now.Add(3*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	opts := DreamPlanOptions{Now: now.Add(time.Hour)}
+	plan, err := BuildDreamPlan(dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.PrecheckLine() != "" {
+		t.Errorf("promotion triggered another run: %s", plan.PrecheckLine())
+	}
+	// Another writer added a fact in the same plan-to-commit interval.
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "another-writer")
+	add("concurrent", holder, 2*time.Minute)
+	plan, err = BuildDreamPlan(dir, opts)
+	if err != nil || plan.RuleReview == nil || !reflect.DeepEqual(plan.RuleReview.FactIDs, []string{"concurrent"}) {
+		t.Fatalf("want only the concurrent fact, got %+v, %v", plan.RuleReview, err)
+	}
+	opts.Since = now
+	plan, err = BuildDreamPlan(dir, opts)
+	if err != nil || plan.RuleReview == nil || len(plan.RuleReview.FactIDs) != 2 {
+		t.Fatalf("explicit lookback lost facts: %+v, %v", plan.RuleReview, err)
 	}
 }
