@@ -437,7 +437,7 @@
     {{- end}}
     {{- if $r.Wait.Restaged}}
     <span class="nm-chip nm-chip-warn">re-staged · verify context · {{$r.Wait.Comparison}}</span>
-    <span class="muted">{{if $r.Wait.Original}}originally staged {{$r.Wait.Original}} · {{end}}re-staged {{$r.Proposal.CreatedAt}}</span>
+    <span class="muted">{{if $r.Wait.Original}}originally staged <time class="nm-time" datetime="{{$r.Wait.Original}}" data-time-mode="age">{{$r.Wait.OriginalLabel}}</time> · {{end}}re-staged{{if $r.Wait.Since}} <time class="nm-time" datetime="{{$r.Wait.Since}}" data-time-mode="age">{{$r.Wait.SinceLabel}}</time>{{end}}</span>
     {{- end}}
     {{- if $r.ExpiresAt}}
     <span class="nm-chip {{if $r.Urgent}}nm-chip-danger{{else}}nm-chip-muted{{end}}">{{if $r.Urgent}}! {{end}}expires <time class="nm-time" datetime="{{$r.ExpiresAt}}" data-time-mode="due">{{$r.ExpiresLabel}}</time></span>

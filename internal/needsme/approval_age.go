@@ -1,7 +1,9 @@
 package needsme
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,21 +13,53 @@ import (
 
 // ApprovalAge holds display-only timing and re-stage evidence for a pending decision.
 type ApprovalAge struct {
-	Since      string
-	Label      string
-	Warn       bool
-	Restaged   bool
-	Original   string
-	Comparison string
+	Since         string `json:"since"`
+	Label         string `json:"label"`
+	Warn          bool   `json:"warn"`
+	Restaged      bool   `json:"restaged"`
+	Original      string `json:"original"`
+	Comparison    string `json:"comparison"`
+	OriginalLabel string `json:"-"`
+	SinceLabel    string `json:"-"`
+	urgent        bool
 }
 
-func approvalAges(vaultDir string, pending []approvals.Proposal, now time.Time) map[string]ApprovalAge {
-	var history map[string]approvals.Proposal
+// Compare only the material inputs. RestageExpiredProposal drops the payload
+// file digest, resets expiry and normalizes legacy non-interactive offers.
+// This display comparison never changes the approval's execution hash.
+func sameApprovalInputs(a, b approvals.Proposal) bool {
+	resume := func(p approvals.Proposal) bool {
+		return p.ResumeOnDecide && (p.ActionType != "connector_offer" || strings.TrimSpace(p.ContinuationNote) != "")
+	}
+	for _, key := range []string{"draftPayload", "contentHash", "bodyPreview", "canonicalDiffPreview"} {
+		if a.Metadata[key] != b.Metadata[key] {
+			return false
+		}
+	}
+	return a.ActionType == b.ActionType && a.Summary == b.Summary && a.Command == b.Command &&
+		slices.Equal(a.CommandArgv, b.CommandArgv) && a.WorkDir == b.WorkDir &&
+		a.TargetConnector == b.TargetConnector && a.TargetAccount == b.TargetAccount &&
+		a.TargetThreadKey == b.TargetThreadKey && a.ConversationID == b.ConversationID &&
+		resume(a) == resume(b) && a.ContinuationNote == b.ContinuationNote
+}
+
+func (card *SignCard) setWait(age ApprovalAge) {
+	card.Wait = age
+	// The browser refreshes elapsed minutes. Only structural changes need a new key.
+	key := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%t|%t|%t|%s", age.Since, age.Original, age.Warn, age.Restaged, card.Urgent, age.Comparison)))
+	card.Rev += fmt.Sprintf(":w%x", key[:6])
+}
+
+func approvalAges(history map[string]approvals.Proposal, pending []approvals.Proposal, now time.Time) map[string]ApprovalAge {
 	ages := make(map[string]ApprovalAge, len(pending))
 	for _, p := range pending {
 		var age ApprovalAge
+		if end, ok := store.ParseRFC3339(p.ExpiresAt); ok {
+			age.urgent = end.Sub(now) <= 2*time.Hour
+		}
 		if created, ok := store.ParseRFC3339(p.CreatedAt); ok && !created.After(now) {
 			age.Since = p.CreatedAt
+			age.SinceLabel = formatStableTime(created, now.Location())
 			d := now.Sub(created)
 			mins := int(d / time.Minute)
 			switch {
@@ -43,15 +77,6 @@ func approvalAges(vaultDir string, pending []approvals.Proposal, now time.Time) 
 		if from := strings.TrimSpace(p.Metadata["restagedFrom"]); from != "" {
 			age.Restaged = true
 			age.Comparison = "original unavailable"
-			if history == nil {
-				history = make(map[string]approvals.Proposal)
-				records, _ := approvals.LoadInterventions(vaultDir)
-				for _, rec := range records {
-					if rec.Decision == "expired" {
-						history[rec.Proposal.ID] = rec.Proposal
-					}
-				}
-			}
 			// Follow repeated re-stages back to the first expired proposal.
 			for n := 0; n < len(history); n++ {
 				orig, ok := history[from]
@@ -61,15 +86,12 @@ func approvalAges(vaultDir string, pending []approvals.Proposal, now time.Time) 
 				if from = strings.TrimSpace(orig.Metadata["restagedFrom"]); from != "" {
 					continue
 				}
-				if _, ok := store.ParseRFC3339(orig.CreatedAt); ok {
+				if created, ok := store.ParseRFC3339(orig.CreatedAt); ok {
+					age.OriginalLabel = formatStableTime(created, now.Location())
 					age.Original = orig.CreatedAt
 				}
-				// Expiry changes on every re-stage. Compare the remaining inputs on copies.
-				current := p
-				current.ExpiresAt = ""
-				orig.ExpiresAt = ""
 				age.Comparison = "payload unchanged"
-				if approvals.ComputeProposalHashV2(orig) != approvals.ComputeProposalHashV2(current) {
+				if !sameApprovalInputs(orig, p) {
 					age.Comparison = "inputs changed since original"
 				}
 				break
@@ -81,6 +103,9 @@ func approvalAges(vaultDir string, pending []approvals.Proposal, now time.Time) 
 }
 
 func olderApproval(a, b ApprovalAge) bool {
+	if a.urgent != b.urgent {
+		return a.urgent
+	}
 	if a.Restaged != b.Restaged {
 		return a.Restaged
 	}

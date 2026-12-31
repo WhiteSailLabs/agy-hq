@@ -1156,3 +1156,32 @@ func TestConsoleBrowserE2E_TimeoutUnknownBlocksBlindRetryAndKeepsDonorOpen(t *te
 		t.Fatalf("stale-tab retry of timed-out proposal must return 409 conflict with executionUnknown=true, got %+v", staleResp)
 	}
 }
+
+func TestConsoleBrowserE2E_ApprovalWaitHydration(t *testing.T) {
+	vaultDir := t.TempDir()
+	prop, err := approvals.CreateWithOptions(vaultDir, approvals.CreateOptions{
+		ActionType: "external_action", Summary: "Review wait time", Command: "hq status",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(NewHandler(vaultDir))
+	defer srv.Close()
+	cdp := launchHeadlessChromeForTest(t, srv.URL+"/")
+	selector := fmt.Sprintf(`[data-card-id="%s"] time[data-time-mode="wait"]`, prop.ID)
+	cdp.waitFor(t, "wait chip mounted", fmt.Sprintf(`document.querySelector('%s')`, selector), 8*time.Second)
+	// Exercise the production hydration pass without waiting hours or shifting
+	// the browser clock for other cards. Only this row's timestamps are synthetic.
+	cdp.waitFor(t, "elapsed wait and half-life warning", fmt.Sprintf(`(() => {
+        const stamp = document.querySelector('%s');
+        if (!stamp) return false;
+        const chip = stamp.parentElement;
+        if (!chip.classList.contains('nm-chip-muted')) return false;
+        const now = Date.now();
+        stamp.dateTime = new Date(now - 75 * 60000).toISOString();
+        stamp.dataset.expiry = new Date(now + 45 * 60000).toISOString();
+        hydrateRelativeTimes(chip);
+        return stamp.textContent === '1h 15m' &&
+            chip.classList.contains('nm-chip-warn') && !chip.classList.contains('nm-chip-muted');
+    })()`, selector), 5*time.Second)
+}

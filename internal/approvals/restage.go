@@ -19,6 +19,7 @@ type InterventionSummary struct {
 	SupersededTerminal map[string]bool // superseded without SupersededBy
 	ForwardedTo        map[string]string
 	ExpiredRecords     []InterventionRecord
+	RestageHistory     map[string]Proposal `json:"-"`
 }
 
 // SummarizeInterventions reads interventions.jsonl once and merges `pending` and `newlyExpired`
@@ -42,6 +43,14 @@ func SummarizeInterventions(vaultDir string, pending, newlyExpired []Proposal, w
 	if err != nil {
 		return sum, err
 	}
+	// Only retain ancestry for pending re-stages. The same log read supplies
+	// ancestors older than the expired lane's display window.
+	for _, p := range pending {
+		if strings.TrimSpace(p.Metadata["restagedFrom"]) != "" {
+			sum.RestageHistory = make(map[string]Proposal)
+			break
+		}
+	}
 	restagedOrResolved := make(map[string]bool)
 	for _, r := range recs {
 		pid := strings.TrimSpace(r.Proposal.ID)
@@ -54,6 +63,9 @@ func SummarizeInterventions(vaultDir string, pending, newlyExpired []Proposal, w
 		}
 		if pid == "" {
 			continue
+		}
+		if sum.RestageHistory != nil && (dec == "expired" || dec == "restaged" || dec == "superseded") {
+			sum.RestageHistory[pid] = r.Proposal
 		}
 		switch {
 		case r.ExecutionSucceeded():
@@ -104,6 +116,9 @@ func SummarizeInterventions(vaultDir string, pending, newlyExpired []Proposal, w
 		}
 		if pid != "" {
 			sum.ExpiredAll[pid] = true
+			if sum.RestageHistory != nil {
+				sum.RestageHistory[pid] = p
+			}
 		}
 	}
 

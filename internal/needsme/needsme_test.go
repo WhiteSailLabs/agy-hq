@@ -73,13 +73,17 @@ func TestListReadOnlyNoDiskWritesAndR31Restage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected R3-1 restage to succeed immediately: %v", err)
 	}
-	age := approvalAges(vaultDir, []approvals.Proposal{fresh}, now)[fresh.ID]
+	summary, err := approvals.SummarizeInterventions(vaultDir, []approvals.Proposal{fresh}, nil, 7*24*time.Hour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	age := approvalAges(summary.RestageHistory, []approvals.Proposal{fresh}, now)[fresh.ID]
 	if !age.Restaged || age.Original != prop.CreatedAt || age.Comparison != "payload unchanged" {
 		t.Fatalf("restaged: %+v", age)
 	}
 	changed := fresh
 	changed.Command = "hq help"
-	age = approvalAges(vaultDir, []approvals.Proposal{changed}, now)[fresh.ID]
+	age = approvalAges(summary.RestageHistory, []approvals.Proposal{changed}, now)[fresh.ID]
 	if age.Comparison != "inputs changed since original" {
 		t.Fatalf("changed: %+v", age)
 	}
@@ -292,11 +296,11 @@ func TestApprovalWaitOrder(t *testing.T) {
 	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	stamp := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339) }
 	rows := []approvals.Proposal{
-		{ID: "new", CreatedAt: stamp(-time.Minute), ExpiresAt: stamp(time.Hour)},
+		{ID: "new", CreatedAt: stamp(-time.Minute), ExpiresAt: stamp(4 * time.Hour)},
 		{ID: "old", CreatedAt: stamp(-200 * time.Minute), ExpiresAt: stamp(3 * time.Hour)},
 		{ID: "unknown", CreatedAt: "invalid"},
 	}
-	groups := buildSignGroups(t.TempDir(), rows, nil, nil, nil, nil, now)
+	groups := buildSignGroups(t.TempDir(), nil, rows, nil, nil, nil, nil, now)
 	if wait := groups[0].Rows[0].Wait; wait.Label != "3h 20m" || !wait.Warn {
 		t.Fatalf("bad waiting time: %+v", wait)
 	}

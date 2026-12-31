@@ -239,6 +239,7 @@ func buildItemEntry(it outbox.OutboxItem, res outbox.ClassifyResult, now time.Ti
 
 func buildSignGroups(
 	vaultDir string,
+	history map[string]approvals.Proposal,
 	pending []approvals.Proposal,
 	pendingSet map[string]bool,
 	donorsByProp map[string][]ItemEntry,
@@ -249,7 +250,7 @@ func buildSignGroups(
 	if len(pending) == 0 {
 		return nil
 	}
-	ages := approvalAges(vaultDir, pending, now)
+	ages := approvalAges(history, pending, now)
 	propByID := make(map[string]approvals.Proposal, len(pending))
 	for _, p := range pending {
 		propByID[p.ID] = p
@@ -296,7 +297,7 @@ func buildSignGroups(
 				}
 			}
 			sc := buildSignCard(vaultDir, p, &cpDonor, nil, now)
-			sc.Wait = ages[p.ID]
+			sc.setWait(ages[p.ID])
 			if sc.ContextUpdated {
 				groupCtxUpdated = true
 			}
@@ -348,7 +349,7 @@ func buildSignGroups(
 			related = append(related, cands[i])
 		}
 		sc := buildSignCard(vaultDir, p, primary, related, now)
-		sc.Wait = ages[p.ID]
+		sc.setWait(ages[p.ID])
 		groups = append(groups, SignGroup{
 			ID:           "sg-" + p.ID,
 			IsMulti:      false,

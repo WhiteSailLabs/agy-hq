@@ -705,7 +705,7 @@ func LoadView(vaultDir string, now time.Time, opts ViewOptions) (View, error) {
 	view.ClearedToday.Total = view.ClearedToday.ByYou + view.ClearedToday.Auto
 
 	// Build SIGN groups ordered by re-stage risk and waiting age.
-	view.SignGroups = buildSignGroups(vaultDir, pending, pendingSet, signDonorsByProp, multiPropDonors, multiPropDonorIDs, now)
+	view.SignGroups = buildSignGroups(vaultDir, intSum.RestageHistory, pending, pendingSet, signDonorsByProp, multiPropDonors, multiPropDonorIDs, now)
 	if len(opts.BrokenOfferActions) > 0 {
 		suppressBrokenOfferCTAs(view.SignGroups, opts.BrokenOfferActions)
 	}
